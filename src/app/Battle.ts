@@ -156,21 +156,6 @@ export class Battle {
   /** Один фиксированный тик игровых часов. */
   private tick(): void {
     this.heroIntent();
-    // подбор/бросок по намерению
-    for (const f of this.sim.fighters) {
-      if (f.status !== 'active') continue;
-      if (f.intent.pickup && !f.arms.reachItem) {
-        const r = reachableItem(this.sim, f);
-        if (r) f.arms.startPickup(r.item, r.hand);
-      }
-      if (f.intent.drop) {
-        const hnd = f.caps.weaponHand ?? f.caps.shieldHand;
-        if (hnd) {
-          f.releaseItem(hnd, this.sim.time);
-          f.refreshCaps(this.sim.time);
-        }
-      }
-    }
     this.enc.preTick(DT);
     this.sim.tick();
     this.enc.postTick(DT);

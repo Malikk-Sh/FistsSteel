@@ -8,6 +8,7 @@ import { ITEM_PROFILES, ItemKind } from './items/profiles';
 import { ARM_CHAIN, LimbSide, SegId } from './body/skeleton';
 import { Combat } from './combat/Combat';
 import { Rng } from './math';
+import { reachableItem } from './ai/AIBrain';
 
 export type SimEvent =
   | { type: 'clash'; pos: Vector3; intensity: number; parry: boolean; attacker: number; defender: number; material: 'metal' | 'shield' | 'wood' }
@@ -169,6 +170,21 @@ export class Simulation implements SimContext {
     for (const f of this.fighters) f.rag.readAll();
     for (const it of this.items) it.cache.read();
     this.updateFocus();
+    // Подбор и бросок по намерению.
+    for (const f of this.fighters) {
+      if (f.status !== 'active') continue;
+      if (f.intent.pickup && !f.arms.reachItem) {
+        const r = reachableItem(this, f);
+        if (r) f.arms.startPickup(r.item, r.hand);
+      }
+      if (f.intent.drop) {
+        const hnd = f.caps.weaponHand ?? f.caps.shieldHand;
+        if (hnd) {
+          f.releaseItem(hnd, this.time);
+          f.refreshCaps(this.time);
+        }
+      }
+    }
     // 2. Цели приводов.
     for (const f of this.fighters) f.prePhysics(dt, this.time);
     // 3. Шаг физики.

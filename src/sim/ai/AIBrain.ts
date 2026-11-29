@@ -88,6 +88,8 @@ export class AIBrain {
     it.mag = this.pressed ? this.moveMag : 0;
     it.dir.copy(this.moveDir);
     it.cancelled = false;
+    // сближение, отход и подбор — без нового удара
+    it.calm = this.state === 'approach' || this.state === 'retreat' || this.state === 'pickup' || this.state === 'open';
   }
 
   private target(): Fighter | null {
@@ -129,6 +131,15 @@ export class AIBrain {
 
     // 1) восстановить опору — мотор сам; при падении ждём
     if (f.motor.mode === 'fallen' || f.motor.mode === 'getup') {
+      // лёжа: толчок ногой, если соперник рядом
+      if (f.motor.mode === 'fallen' && f.caps.kick === 'low' && dist < 1.4 && this.allowAttack) {
+        if (this.state !== 'attack') this.startAttack(t, dirTo, style);
+        else if (t >= this.attackEnd) {
+          this.release();
+          this.setState('hold');
+        }
+        return;
+      }
       this.release();
       return;
     }
@@ -136,7 +147,10 @@ export class AIBrain {
     // 2) подбор оружия в безопасной паузе
     if (!f.caps.weaponHand && f.caps.freeHand && f.spec.resilience >= 1 && style !== 'fists' && canMove) {
       const item = this.pickCandidate();
-      const safe = dist > 2.2 || tgt.status !== 'active';
+      // безопасная пауза: соперник далеко или не готовит удар, а рукоять рядом
+      const itemNear = item ? Math.hypot(item.cache.pos.x - p.x, item.cache.pos.z - p.z) < 1.6 : false;
+      const threatBusy = tgt.arms.isAttacking() || tgt.arms.isPreparing();
+      const safe = dist > 2.2 || tgt.status !== 'active' || (itemNear && !threatBusy);
       if (item && safe) {
         if (this.pickupItem !== item) {
           this.pickupItem = item;
@@ -146,8 +160,8 @@ export class AIBrain {
         this.setState('pickup');
         const ip = item.cache.pos;
         const d = Math.hypot(ip.x - p.x, ip.z - p.z);
-        if (d < this.pickupBestDist - 0.05) {
-          this.pickupBestDist = d;
+        if (d < this.pickupBestDist - 0.05 || f.arms.reachItem) {
+          this.pickupBestDist = Math.min(d, this.pickupBestDist);
           this.pickupProgressAt = t;
         } else if (t - this.pickupProgressAt > 0.8) {
           // недостижимый предмет снимается с выбора
@@ -156,11 +170,11 @@ export class AIBrain {
           this.release();
           return;
         }
-        if (d < 0.75) {
+        if (d < 0.5) {
           this.release();
-          f.intent.pickup = true;
+          if (!f.arms.reachItem) f.intent.pickup = true;
         } else {
-          this.press(new Vector3(ip.x - p.x, 0, ip.z - p.z), clamp(d * 0.6, 0.35, 0.9));
+          this.press(new Vector3(ip.x - p.x, 0, ip.z - p.z), clamp(d * 0.7, 0.3, 0.9));
         }
         return;
       }

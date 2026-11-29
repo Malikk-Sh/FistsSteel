@@ -21,7 +21,7 @@ const _sym = new Sym3();
 const bodies: BodyCache[] = [];
 
 /** Доля реакции сервопривода, передаваемая корпусу (тяжёлое оружие тянет корпус). */
-const REACTION = 0.22;
+export const servoConfig = { reaction: 0 };
 
 /**
  * Сервопривод предмета: кисть и предмет ведутся к целевой позе как жёсткое целое
@@ -96,8 +96,10 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
     b.body.applyImpulse(_lin, true);
   }
   const chest = rag.seg.chest;
-  if (chest.attached && REACTION > 0) {
-    _L.multiplyScalar(-sc * REACTION);
+  // реакция на корпус — только в стойке (лёжа рука не толкает тело)
+  const react = f.motor.mode === 'stand' ? servoConfig.reaction : 0;
+  if (chest.attached && react > 0) {
+    _L.multiplyScalar(-sc * react);
     chest.cache.body.applyTorqueImpulse(_L, true);
   }
 
@@ -121,9 +123,9 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   const s2 = J > maxJ && J > 1e-9 ? maxJ / J : 1;
   _lin.multiplyScalar(s2);
   for (const b of bodies) b.body.applyImpulse(_v.copy(_lin).multiplyScalar(b.mass), true);
-  if (chest.attached && REACTION > 0) {
+  if (chest.attached && react > 0) {
     J = 0;
-    _lin.multiplyScalar(-(it.cache.mass + hand.mass) * REACTION);
+    _lin.multiplyScalar(-(it.cache.mass + hand.mass) * react);
     const sh = rag.jointWorld(ARM_CHAIN[side][0], _r);
     chest.cache.body.applyImpulseAtPoint(_lin, sh, true);
   }

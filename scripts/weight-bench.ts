@@ -18,7 +18,7 @@ for (const weapon of ['short_sword', 'long_sword', 'hammer'] as const) {
   const it = f.hands.R!;
   const dir0 = new Vector3(0, 1, 0).applyQuaternion(it.cache.rot); dir0.y = 0; dir0.normalize();
   // ступенька: поворот цели на 90° к левому боку
-  const target = { ...pose, yaw: Math.PI / 2, lat: 0.05 };
+  const target = { ...pose, yaw: Math.PI / 2, lat: Number(process.env.LAT ?? -0.25) };
   arms.guardPose = () => ({ ...target });
   arms.cur = { ...target };
   let tHalf = -1, tFull = -1, maxTip = 0;

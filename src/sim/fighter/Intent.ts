@@ -17,6 +17,8 @@ export interface Intent {
   drop: boolean;
   /** Ввод отменён системой (фон, поворот, потеря захвата): отпускание без окна отбива. */
   cancelled: boolean;
+  /** Спокойное перемещение без нового удара (используется ИИ при сближении). */
+  calm?: boolean;
 }
 
 export function makeIntent(): Intent {
@@ -31,6 +33,7 @@ export function copyIntent(dst: Intent, src: Intent): Intent {
   dst.pickup = src.pickup;
   dst.drop = src.drop;
   dst.cancelled = src.cancelled;
+  dst.calm = src.calm;
   return dst;
 }
 

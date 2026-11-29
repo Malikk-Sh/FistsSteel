@@ -86,6 +86,9 @@ export class Arms {
   kLeg: LimbSide = 'R';
   kActiveLeg: LimbSide | null = null;
   kNextAt = 0;
+  /** Цель стопы ударной ноги (используется мотором). */
+  readonly kickFoot = new Vector3();
+  kickActive = false;
   // подбор
   reachItem: Item | null = null;
   reachHand: LimbSide = 'R';
@@ -122,7 +125,8 @@ export class Arms {
 
   guardPose(out: number): WPose {
     const p = this.f.weaponProfile();
-    if (p && p.kind === 'hammer') return mk(out * 0.2, 1.72, 0.02, 0, 1.9, 0);
+    // молот лежит на плече: головка за плечом, рукоять у груди
+    if (p && p.kind === 'hammer') return mk(out * 0.12, 1.32, 0.22, out * 0.25, 2.15, 0);
     return mk(out * 0.15, 1.8, 0.1, out * -0.05, 1.72, 0);
   }
   readyPose(out: number): WPose {
@@ -191,6 +195,11 @@ export class Arms {
     this.fActiveHand = null;
     this.kActiveLeg = null;
     const mode = f.motor.mode;
+    // толчок ногой из низкой позиции с опорой корпусом (нет рук, одна нога)
+    if (f.status === 'active' && mode === 'fallen' && f.caps.kick === 'low') {
+      this.updateKick(dt, t, ev);
+      return;
+    }
     if (f.status !== 'active' || mode === 'fallen' || mode === 'getup' || mode === 'down') {
       this.limpArms(mode === 'getup' ? 0.45 : f.status === 'active' ? 0.35 : 0.12);
       if (mode === 'getup' || mode === 'fallen') {
@@ -231,7 +240,11 @@ export class Arms {
       }
       if (this.wState !== 'parried') this.setW('raise', prof.raiseTime);
     }
-    if (ev.moveStart && (this.wState === 'guard' || this.wState === 'raise') && t >= this.recoverUntil) {
+    const calm = f.intent.calm;
+    if (calm && ev.moveStart && (this.wState === 'guard' || this.wState === 'raise')) {
+      // спокойный подход без удара: клинок опускается в готовность
+      this.setW('recover', 0.35);
+    } else if (ev.moveStart && (this.wState === 'guard' || this.wState === 'raise') && t >= this.recoverUntil) {
       this.setW('strike', prof.strikeTime * (crawling ? 0.7 : 1));
       copyPose(this.to, crawling ? this.crawlStrikePose(out) : this.strikeEndPose(out));
       this.strikeStartedAt = t;
@@ -250,11 +263,11 @@ export class Arms {
     const k = clamp(this.wT / this.wDur, 0, 1);
     switch (this.wState) {
       case 'guard':
-        copyPose(this.to, this.guardPose(out));
+        copyPose(this.to, crawling ? this.crawlReadyPose(out) : this.guardPose(out));
         lerpPose(this.cur, this.cur, this.to, 1 - Math.exp(-10 * dt));
         break;
       case 'raise':
-        copyPose(this.to, this.guardPose(out));
+        copyPose(this.to, crawling ? this.crawlReadyPose(out) : this.guardPose(out));
         lerpPose(this.cur, this.from, this.to, easeInOut(clamp(k / 0.6, 0, 1)));
         if (k >= 1) this.wState = 'guard';
         break;
@@ -289,7 +302,7 @@ export class Arms {
         if (k >= 1) this.wState = ev.moving ? 'ready' : 'guard';
         break;
       case 'ready':
-        copyPose(this.to, this.readyPose(out));
+        copyPose(this.to, crawling ? this.crawlReadyPose(out) : this.readyPose(out));
         lerpPose(this.cur, this.cur, this.to, 1 - Math.exp(-8 * dt));
         break;
       case 'parried':
@@ -301,7 +314,7 @@ export class Arms {
     if (prof.kind === 'hammer' && (this.wState === 'strike' || this.wState === 'side')) this.slowFactor = 0.75;
 
     const hand = f.caps.weaponHand!;
-    const strength = this.wState === 'parried' ? 0.3 : 1;
+    const strength = (this.wState === 'parried' ? 0.3 : 1) * (crawling ? 0.55 : 1);
     const g = this.goals[hand];
     this.poseToGoal(this.cur, hand, g);
     g.strength = strength;
@@ -309,7 +322,10 @@ export class Arms {
   }
 
   private crawlStrikePose(out: number): WPose {
-    return mk(out * 0.25, 0.35, 0.55, out * 0.2, -0.1, 0.8);
+    return mk(out * 0.25, 0.42, 0.55, out * 0.2, -0.05, 0.85);
+  }
+  private crawlReadyPose(out: number): WPose {
+    return mk(out * 0.32, 0.5, 0.3, out * 0.6, 0.15, 0.8);
   }
 
   /** Перевод позы оружия в цель кисти (мировые позиция и ориентация). */
@@ -351,7 +367,7 @@ export class Arms {
       let d = cy - yaw;
       while (d > Math.PI) d -= Math.PI * 2;
       while (d < -Math.PI) d += Math.PI * 2;
-      yaw += d * 0.3;
+      yaw += d * 0.15;
     }
     const k = this.frameInit ? 1 - Math.exp(-22 * dt) : 1;
     if (!this.frameInit) {
@@ -376,7 +392,7 @@ export class Arms {
     const one = hands.length === 1;
     switch (this.fState) {
       case 'guard':
-        if (ev.moving && this.primed && t >= this.fNextAt) {
+        if (ev.moving && this.primed && t >= this.fNextAt && !f.intent.calm) {
           // новая направленная атака доступной рукой
           let h = hands.includes(this.fHand) ? this.fHand : hands[0];
           if (hands.length === 2) h = otherSide(this.fHand);
@@ -416,6 +432,7 @@ export class Arms {
     const crawl = f.motor.mode === 'crawl';
     for (const h of hands) {
       if (crawl && f.motor.crawlActive && f.motor.crawlArm === h && this.fState === 'guard') continue;
+      if (this.reachItem && this.reachHand === h) continue;
       const g = this.goals[h];
       this.fistGoal(h, h === this.fHand ? this.fState : 'guard', this.fT, g);
       g.set = true;
@@ -470,7 +487,7 @@ export class Arms {
     const prep = 0.32, act = 0.15, rec = 0.42;
     switch (this.kState) {
       case 'guard':
-        if (ev.moving && this.primed && t >= this.kNextAt) {
+        if (ev.moving && this.primed && t >= this.kNextAt && !f.intent.calm) {
           const legs: LimbSide[] = (['L', 'R'] as LimbSide[]).filter((s) => f.legOk(s));
           if (legs.length === 0) break;
           this.kLeg = legs.length === 2 ? (f.dominant) : legs[0];
@@ -503,34 +520,35 @@ export class Arms {
         }
         break;
     }
-    // Цели ноги задаём через мотор: переопределяем цель стопы.
+    // Цель стопы для мотора (он решает IK ног на следующем тике).
     if (this.kState !== 'guard') {
       const m = f.motor;
-      const ft = m.feet[this.kLeg];
       const p = f.rag.seg.pelvis.cache.pos;
       const yaw = m.heading;
       const fx = Math.sin(yaw), fz = Math.cos(yaw);
       let fwd = 0.1, up = 0.25;
       if (this.kState === 'prep') {
         const k = smoothstep(0, prep, this.kT);
-        fwd = lerp(0.05, 0.0, k);
-        up = lerp(0.05, low ? 0.15 : 0.42, k);
+        fwd = lerp(0.05, -0.05, k);
+        up = lerp(0.05, low ? 0.12 : 0.45, k);
       } else if (this.kState === 'active') {
-        const k = smoothstep(0, act * 0.8, this.kT);
-        fwd = lerp(0.0, low ? 0.75 : 0.72, k);
-        up = lerp(low ? 0.15 : 0.42, low ? 0.12 : 0.55, k);
+        const k = smoothstep(0, act * 0.7, this.kT);
+        fwd = lerp(-0.05, low ? 0.8 : 0.78, k);
+        up = lerp(low ? 0.12 : 0.45, low ? 0.1 : 0.6, k);
       } else {
         const k = smoothstep(0, rec, this.kT);
-        fwd = lerp(0.72, 0.1, k);
-        up = lerp(0.5, 0.02, k);
+        fwd = lerp(0.75, 0.12, k);
+        up = lerp(low ? 0.1 : 0.55, 0.02, k);
       }
-      ft.swing = false;
-      ft.target.set(p.x + fx * fwd, up, p.z + fz * fwd);
-      if (this.kState === 'recover' && this.kT > rec * 0.8) ft.plant.set(ft.target.x, 0, ft.target.z);
+      this.kickFoot.set(p.x + fx * fwd, up, p.z + fz * fwd);
+      this.kickActive = true;
+      // перенос веса: корпус чуть откинут назад, движение замирает
       this.chestLean = this.kState === 'active' ? -0.3 : -0.15;
-      if (low) f.motor.crouchTarget = 0.3;
-    } else if (low) {
-      f.motor.crouchTarget = 0.12;
+      this.slowFactor = 0.05;
+      if (low) f.motor.crouchTarget = 0.35;
+    } else {
+      this.kickActive = false;
+      if (low) f.motor.crouchTarget = 0.12;
     }
   }
 
@@ -549,8 +567,9 @@ export class Arms {
     // присесть, если предмет низко
     const pel = f.rag.seg.pelvis.cache.pos;
     const flat = Math.hypot(grip.x - pel.x, grip.z - pel.z);
-    f.motor.crouchTarget = grip.y < 0.7 && flat < 1.0 ? clamp(0.75 - grip.y, 0, 0.42) : 0;
-    this.chestLean = grip.y < 0.7 && flat < 1.0 ? 0.5 : 0;
+    const low = grip.y < 0.8 && flat < 1.1;
+    f.motor.crouchTarget = low ? clamp(0.8 - grip.y, 0, 0.48) : 0;
+    this.chestLean = low ? clamp(0.9 - grip.y, 0.25, 0.55) * Math.min(1, this.reachT / 0.3) : 0;
     const g = this.goals[this.reachHand];
     g.pos.copy(grip);
     g.pos.y = Math.max(grip.y, 0.06);
@@ -558,7 +577,10 @@ export class Arms {
     g.rot.copy(quatFromYaw(yaw, _q1)).multiply(_qFist);
     g.strength = 1;
     g.set = true;
-    if (dist < 0.13) {
+    // контакт кисти с рукоятью (с учётом досягаемости присевшего бойца): лежащий предмет подхватывается снизу
+    const flatHand = Math.hypot(hand.x - grip.x, hand.z - grip.z);
+    const scoop = grip.y < 0.3 && flatHand < 0.4 && hand.y < 0.62;
+    if ((dist < 0.42 || scoop) && this.reachT > 0.25) {
       f.sim.completePickup(f, item, this.reachHand);
       this.reachItem = null;
       f.motor.crouchTarget = 0;
@@ -629,8 +651,13 @@ export class Arms {
       }
       const s = sideSign(h);
       const shoulder = rag.jointWorld(ua, _v1);
+      // предмет ведёт кисть своим сервоприводом: рука лишь следует за фактическим хватом
+      const led = !!f.hands[h] && rag.extraDriven[hd];
+      const handC = rag.seg[hd].cache;
+      const goalPos = led ? handC.pos : g.pos;
+      const goalRot = led ? handC.rot : g.rot;
       // цель запястья = центр кисти + смещение вдоль +Y кисти
-      const wrist = _v2.set(0, sk.handOffset, 0).applyQuaternion(g.rot).add(g.pos);
+      const wrist = _v2.set(0, sk.handOffset, 0).applyQuaternion(goalRot).add(goalPos);
       // полюс локтя: наружу-вниз-назад; при поднятой кисти — наружу-вперёд
       const high = clamp((wrist.y - shoulder.y) / 0.4, 0, 1);
       const pole = _v3
@@ -641,7 +668,7 @@ export class Arms {
       const uInv = new Quaternion().copy(_ik.upper).invert();
       rag.seg[fa].relTarget.copy(uInv).multiply(_ik.lower);
       const lInv = new Quaternion().copy(_ik.lower).invert();
-      rag.seg[hd].relTarget.copy(lInv).multiply(g.rot);
+      rag.seg[hd].relTarget.copy(lInv).multiply(goalRot);
       const item = f.hands[h];
       // при предмете в кисти дугу ведёт сервопривод предмета, мышцы руки лишь формируют позу
       const armK = item ? 0.7 : 1;

@@ -293,6 +293,8 @@ export class Fighter {
     this.holdArms(dt);
     servoItem(this, 'L', dt);
     servoItem(this, 'R', dt);
+    // Лёжа мышцы только внутренние: они меняют позу, но не двигают тело как целое.
+    this.rag.tuning.reaction = this.motor.mode === 'stand' ? 0 : 1;
     this.rag.applyMuscles(dt);
     for (const s of ['L', 'R'] as LimbSide[]) {
       const it = this.hands[s];
