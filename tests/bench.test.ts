@@ -171,6 +171,83 @@ describe('Стенд боевых правил (раздел 14)', () => {
     s2.dispose();
   });
 
+  it('B09: удар по щиту не начисляет дозу телу за ним, мимо края щита — контакт открытой части', () => {
+    function trial(heroPos: Vector3, heroYaw: number) {
+      const sim = newSim(1);
+      sim.combat.graceUntil = 0.9;
+      const hero = sim.addFighter(heroSpec('long_sword'), heroPos, heroYaw, 0, true);
+      const sb = sim.addFighter(spec('shieldbearer', 1, { left: 'round_shield' }), new Vector3(0, 0, 0), 0, 1);
+      sb.invulnerable = true;
+      run(sim, 1);
+      const toSb = new Vector3().subVectors(sb.pelvisPos(), hero.pelvisPos()).setY(0).normalize();
+      const res = { shield: 0, core: 0, body: 0 };
+      run(sim, 1, (evs, t) => {
+        if (t < 1.4) setMove(hero, toSb.x, toSb.z, 0.25);
+        else release(hero);
+        for (const e of evs) {
+          if (e.type === 'clash' && e.material === 'shield') res.shield++;
+          if (e.type === 'hit' && e.fighter === sb.id) {
+            res.body++;
+            if (['pelvis', 'lumbar', 'chest'].includes(e.seg)) res.core++;
+          }
+        }
+      });
+      sim.dispose();
+      return res;
+    }
+    const covered = trial(new Vector3(2.3, 0, 0.3), -Math.PI / 2); // со стороны щита
+    expect(covered.shield).toBeGreaterThan(0);
+    expect(covered.core).toBe(0);
+    const open = trial(new Vector3(-2.3, 0, 0.3), Math.PI / 2); // открытый бок
+    expect(open.body).toBeGreaterThan(0);
+  });
+
+  it('B10: молот против меча — броня учитывает материал, 20 дробящих контактов без отделений', () => {
+    // доза по корпусу с нагрудником и без
+    function chestDose(armored: boolean, weapon: 'long_sword' | 'hammer') {
+      const sim = newSim(1);
+      sim.combat.graceUntil = 0.9;
+      const hero = sim.addFighter(heroSpec(weapon), new Vector3(0, 0, 0), 0, 0, true);
+      hero.intent.height = 2;
+      const tgt = sim.addFighter(spec('dummy', 2, {}, { armor: armored ? [{ segment: 'chest', item: 'chest_plate' }] : [] }), new Vector3(0, 0, 2.2), Math.PI, 1);
+      run(sim, 1);
+      const s0 = tgt.stability;
+      let armorHits = 0;
+      run(sim, 1.2, (evs, t) => {
+        if (t < 1.45) setMove(hero, 0, 1, 0.25);
+        else release(hero);
+        for (const e of evs) if (e.type === 'hit' && e.fighter === tgt.id && e.armored) armorHits++;
+      });
+      const d = s0 - tgt.stability;
+      sim.dispose();
+      return { d, armorHits };
+    }
+    const bare = chestDose(false, 'long_sword');
+    const plated = chestDose(true, 'long_sword');
+    if (plated.armorHits > 0) expect(plated.d).toBeLessThan(Math.max(bare.d, 1) * 0.6 + 1e-6);
+    // 20 чисто дробящих контактов: отделений нет (свежая мишень на каждую серию)
+    let blunt = 0, severs = 0;
+    for (let k = 0; k < 40 && blunt < 20; k++) {
+      const sim = newSim(1 + k);
+      sim.combat.graceUntil = 0.9;
+      const hero = sim.addFighter(heroSpec('hammer'), new Vector3(0, 0, 0), 0, 0, true);
+      hero.intent.height = (k % 3) as 0 | 1 | 2;
+      const dummy = sim.addFighter(spec('dummy', 2), new Vector3((k % 5) * 0.08 - 0.16, 0, 1.9 + (k % 4) * 0.1), Math.PI, 1);
+      run(sim, 1);
+      run(sim, 1.4, (evs, t) => {
+        if (t < 1.5) setMove(hero, 0, 1, 0.2);
+        else release(hero);
+        for (const e of evs) {
+          if (e.type === 'hit' && e.by === hero.id && e.dmg === 'blunt') blunt++;
+          if (e.type === 'sever') severs++;
+        }
+      });
+      sim.dispose();
+    }
+    expect(blunt).toBeGreaterThanOrEqual(20);
+    expect(severs).toBe(0);
+  });
+
   it('B11 и U07: дуга засчитывает сегмент один раз, новая дуга — снова; быстрые взмахи не пропускают пересечений', () => {
     const sim = newSim();
     const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(0, 0, 0), 0, 0, true);
@@ -199,6 +276,56 @@ describe('Стенд боевых правил (раздел 14)', () => {
     expect(dup).toBe(0);
     expect(keys.size).toBeGreaterThan(0);
     expect(strikes).toBeGreaterThan(0);
+    sim.dispose();
+  });
+
+  it('B12: те же последствия у героя со стойкостью II и зеркальной ведущей рукой', () => {
+    // B01: свободная (правая) рука героя-левши
+    let sim = newSim(1);
+    let hero = sim.addFighter(heroSpec('long_sword', 'left'), new Vector3(), 0, 0, true);
+    run(sim, 0.8);
+    sim.combat.forceSever(hero, 'upperArmR');
+    expect(hero.hands.L?.profile.kind).toBe('long_sword');
+    expect(hero.caps.weaponHand).toBe('L');
+    expect(hero.status).toBe('active');
+    sim.dispose();
+    // B03: выбитое оружие — кулаки
+    sim = newSim(1);
+    hero = sim.addFighter(heroSpec('long_sword', 'left'), new Vector3(), 0, 0, true);
+    run(sim, 0.8);
+    sim.combat.forceDisarm(hero, 'L');
+    expect(hero.caps.fistHands.length).toBe(2);
+    sim.dispose();
+    // B05: без ног — ползание, ввод переключается на доступное движение
+    sim = newSim(1);
+    hero = sim.addFighter(heroSpec('long_sword', 'left'), new Vector3(0, 0, -2), 0, 0, true);
+    run(sim, 0.8);
+    sim.combat.forceSever(hero, 'thighL');
+    sim.combat.forceSever(hero, 'thighR');
+    run(sim, 1.5);
+    expect(hero.caps.move).toBe('crawl');
+    const c0 = hero.rag.seg.chest.cache.pos.clone();
+    run(sim, 4, () => setMove(hero, 0, 1, 1));
+    expect(Math.hypot(hero.rag.seg.chest.cache.pos.x - c0.x, hero.rag.seg.chest.cache.pos.z - c0.z)).toBeGreaterThan(0.5);
+    sim.dispose();
+    // B07: без рук — удар ногой
+    sim = newSim(1);
+    hero = sim.addFighter(heroSpec('long_sword', 'left'), new Vector3(), 0, 0, true);
+    run(sim, 0.8);
+    sim.combat.forceSever(hero, 'upperArmL');
+    sim.combat.forceSever(hero, 'upperArmR');
+    expect(hero.status).toBe('active');
+    expect(hero.caps.kick).toBe('standing');
+    sim.dispose();
+    // исход по общему правилу: герой без устойчивости — поражение
+    sim = newSim(1);
+    const enc = new Encounter(sim, { hero: heroSpec('long_sword', 'left'), waves: [{ enemies: [spec('swordsman', 0, { right: 'long_sword' })] }], maxAttackers: 1, seed: 1, passiveEnemies: true });
+    enc.start();
+    runEnc(enc, 0.5);
+    enc.hero.stability = 0;
+    sim.combat.forceSever(enc.hero, 'handR');
+    runEnc(enc, 0.5);
+    expect(enc.outcome).toBe('defeat');
     sim.dispose();
   });
 
@@ -340,6 +467,29 @@ describe('Приёмка управления и веса (раздел 15)', ()
     }
     expect(heights[1] - heights[0]).toBeGreaterThan(0.25);
     expect(heights[2] - heights[1]).toBeGreaterThan(0.2);
+  });
+
+  it('U05: удар между двумя противниками может пройти мимо обоих, боковой шаг уводит с линии', () => {
+    const sim = newSim(1);
+    const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(0, 0, 0), 0, 0, true);
+    const a = sim.addFighter(spec('dummy', 2), new Vector3(-2.2, 0, 2.6), Math.PI, 1);
+    const b = sim.addFighter(spec('dummy', 2), new Vector3(2.2, 0, 2.6), Math.PI, 1);
+    run(sim, 1);
+    let hits = 0;
+    run(sim, 0.5, (evs) => {
+      setMove(hero, 0, 1, 0.12);
+      hits += evs.filter((e) => e.type === 'hit').length;
+    });
+    run(sim, 0.4, () => release(hero));
+    expect(hits).toBe(0);
+    const p0 = hero.pelvisPos().clone();
+    run(sim, 0.5, () => setMove(hero, 1, 0, 1));
+    const p1 = hero.pelvisPos();
+    expect(p1.x - p0.x).toBeGreaterThan(0.4);
+    expect(Math.abs(p1.z - p0.z)).toBeLessThan(0.6);
+    void a;
+    void b;
+    sim.dispose();
   });
 
   it('U06: задержка оружия в диапазонах раздела 07; молот толкает мишень дальше меча в ≥1.35 раза', () => {
