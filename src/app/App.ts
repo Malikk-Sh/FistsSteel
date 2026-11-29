@@ -59,6 +59,10 @@ export class App {
     armorPauldronR: false, dominant: 'right', heroDominant: 'right', passive: false, arena: 'yard',
   };
   private benchEl: HTMLElement | null = null;
+  /** Неудачи подряд по боям в текущей сессии. */
+  private readonly failStreak = new Map<number, number>();
+  /** Бой, к которому вернуться из тренировки. */
+  private returnMission = 0;
   private perfEl: HTMLElement | null = null;
   readonly params = new URLSearchParams(location.search);
 
@@ -437,6 +441,13 @@ export class App {
             b.restart();
             this.input.enabled = true;
           }),
+          b.cfg.training && this.returnMission
+            ? button(`К бою ${String(this.returnMission).padStart(2, '0')}`, 'btn secondary', () => {
+                const id = this.returnMission;
+                this.returnMission = 0;
+                this.startMission(id);
+              })
+            : null,
           button('Выйти', 'btn secondary', () => this.showMenu()),
         ),
         h('h3', {}, 'Настройки'),
@@ -454,6 +465,9 @@ export class App {
     if (o === 'victory' && mid) {
       const m = missionById(mid);
       this.save.completeMission(mid, m.unlock);
+      this.failStreak.delete(mid);
+    } else if (mid) {
+      this.failStreak.set(mid, (this.failStreak.get(mid) ?? 0) + 1);
     }
     this.input.enabled = false;
     const again = () => {
@@ -469,6 +483,10 @@ export class App {
     } else {
       buttons.push(button('Ещё раз', 'btn accent', again));
     }
+    // после двух неудач подряд — добровольно повторить сцену в тренировке и вернуться к бою
+    if (mid && o !== 'victory' && (this.failStreak.get(mid) ?? 0) >= 2) {
+      buttons.push(button('Потренироваться', 'btn secondary', () => this.practiceMission(mid)));
+    }
     buttons.push(button('Оружие', 'btn secondary', () => this.showWeapons()));
     buttons.push(button('Меню', 'btn secondary', () => this.showMenu()));
     const unlocked = o === 'victory' && mid ? missionById(mid).unlock : undefined;
@@ -480,6 +498,25 @@ export class App {
       h('div', { class: 'menu-buttons' }, ...buttons),
     );
     this.showOverlay(el);
+  }
+
+  /** Тренировка против первого соперника боя; из паузы можно вернуться к самому бою. */
+  private practiceMission(mid: number): void {
+    const m = missionById(mid);
+    const foe = m.waves[m.waves.length - 1].enemies[0];
+    const c = this.trainingCfg;
+    c.behavior = foe.behavior;
+    c.resilience = foe.resilience;
+    c.left = foe.equipment.left ?? '';
+    c.right = foe.equipment.right ?? '';
+    c.dominant = foe.dominantHand;
+    c.armorChest = (foe.armor ?? []).some((a) => a.segment === 'chest');
+    c.armorPauldronL = (foe.armor ?? []).some((a) => a.segment === 'upperArm.left');
+    c.armorPauldronR = (foe.armor ?? []).some((a) => a.segment === 'upperArm.right');
+    c.passive = false;
+    c.arena = m.arena;
+    this.returnMission = mid;
+    this.startTraining();
   }
 
   /** Панель стенда в тренировке: события на сегментах, шаг, запись ввода. */
