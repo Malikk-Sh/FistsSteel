@@ -82,7 +82,13 @@ export class App {
         if (this.battle && !this.battle.paused && !this.battle.enc.outcome) this.openPause();
       } else this.audio.resume();
     });
-    const unlock = () => this.audio.unlock();
+    let fsTried = false;
+    const unlock = () => {
+      this.audio.unlock();
+      // полноэкранный режим включается только по жесту пользователя — один раз после загрузки
+      if (!fsTried && this.save.data.settings.fullscreen && !document.fullscreenElement) this.enterFullscreen();
+      fsTried = true;
+    };
     window.addEventListener('pointerdown', unlock, { capture: true });
     if (this.params.has('perf')) {
       this.perfEl = h('div', { class: 'perf' });
@@ -92,6 +98,29 @@ export class App {
     if (m) this.startMission(Number(m));
     else this.showMenu();
     requestAnimationFrame((t) => this.loop(t));
+  }
+
+  /** Полный экран; где API недоступен (iOS Safari для страниц), тихо ничего не делает. */
+  enterFullscreen(): void {
+    const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
+    try {
+      if (el.requestFullscreen) {
+        void el.requestFullscreen({ navigationUI: 'hide' }).then(() => {
+          const o = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+          o?.lock?.('portrait').catch(() => undefined);
+        }).catch(() => undefined);
+      } else el.webkitRequestFullscreen?.();
+    } catch {
+      /* не поддерживается */
+    }
+  }
+
+  exitFullscreen(): void {
+    try {
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    } catch {
+      /* ignore */
+    }
   }
 
   applySettings(): void {
@@ -306,6 +335,11 @@ export class App {
       q.append(b);
     }
     return [
+      chk('Полноэкранный режим', () => s.fullscreen, (v) => {
+        s.fullscreen = v;
+        if (v) this.enterFullscreen();
+        else this.exitFullscreen();
+      }),
       chk('Звук', () => s.sound, (v) => (s.sound = v)),
       chk('Вибрация', () => s.vibration, (v) => (s.vibration = v)),
       chk('Следы попаданий', () => s.hitMarks, (v) => (s.hitMarks = v)),
