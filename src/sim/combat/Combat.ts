@@ -193,7 +193,7 @@ export class Combat {
           const d = seg.def;
           out.push({
             kind: la.kind, owner: f, item: null, cache: seg.cache, a: d.hitA, b: d.hitB, r: d.hitR + 0.01,
-            arcKey: `l${la.id}`, hitKeys: la.hitKeys, damage: 'blunt', refSpeed: la.kind === 'fist' ? 4.5 : 4.5,
+            arcKey: `l${la.id}`, hitKeys: la.hitKeys, damage: 'blunt', refSpeed: la.kind === 'fist' ? 6.5 : 6.0,
             torsoDose: la.kind === 'fist' ? 18 : 27, load: 22, knock: la.kind === 'fist' ? 0.5 : 0.9,
             limbSide: la.side, segId,
           });

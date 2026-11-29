@@ -94,7 +94,7 @@ button {
 .bar > i { display: block; height: 100%; background: var(--teal); border-radius: 4px; transition: width 0.15s; }
 .bar.enemy > i { background: var(--terra); }
 #hud .hint {
-  position: absolute; left: 50%; top: 31%; transform: translateX(-50%);
+  position: absolute; left: 50%; bottom: calc(190px + var(--safe-b)); transform: translateX(-50%);
   max-width: 86vw; padding: 10px 16px; border-radius: 14px; background: rgba(31, 42, 51, 0.82); color: #fbf3e2;
   font-weight: 700; font-size: 16px; text-align: center; pointer-events: none; transition: opacity 0.25s;
 }

@@ -54,7 +54,8 @@ export class AIBrain {
     const base = this.f.spec.prep ?? 1;
     const style = this.f.info.aiStyle;
     const k = style === 'heavy' ? 1.6 : style === 'fists' ? 0.55 : 1;
-    return (0.55 + this.rng.next() * 0.35) * base * k;
+    // видимая подготовка: игрок успевает прочитать стойку соперника
+    return (0.75 + this.rng.next() * 0.4) * base * k;
   }
 
   private reach(): number {
@@ -249,6 +250,10 @@ export class AIBrain {
         } else if (dist < holdNear && this.stateT > 0.25) {
           // слишком близко — разорвать дистанцию
           this.press(dirTo.clone().multiplyScalar(-1), 0.75);
+          this.setState('retreat');
+        } else if (!this.allowAttack && dist < strikeFrom + 0.5 && this.stateT > 0.3) {
+          // в группе ждущий не лезет под удар: держит дистанцию
+          this.press(dirTo.clone().multiplyScalar(-1), 0.5);
           this.setState('retreat');
         } else if (this.stateT > this.prepTime() && this.allowAttack && dist <= strikeFrom + (f.caps.kick === 'low' ? 0.05 : 0.35)) {
           this.startAttack(t, dirTo, style);

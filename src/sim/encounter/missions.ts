@@ -56,9 +56,9 @@ export const MISSIONS: MissionDef[] = [
     waves: [{ enemies: [E({ behavior: 'shieldbearer', resilience: 1, dominantHand: 'right', equipment: { left: 'round_shield' }, power: 0.85 })] }],
   },
   {
-    id: 6, arena: 'foundry', title: 'Двое', maxAttackers: 2,
+    id: 6, arena: 'foundry', title: 'Двое', maxAttackers: 1,
     lesson: 'Прыжки на одной ноге. Перестраивать дистанцию.',
-    waves: [{ enemies: [E({ behavior: 'swordsman', resilience: 1, equipment: { right: 'short_sword' }, prep: 0.9, name: 'Лёгкий мечник' }), E({ behavior: 'brawler', resilience: 0 })] }],
+    waves: [{ enemies: [E({ behavior: 'swordsman', resilience: 1, equipment: { right: 'short_sword' }, prep: 1.1, power: 0.8, name: 'Лёгкий мечник' }), E({ behavior: 'brawler', resilience: 0, power: 0.8 })] }],
   },
   {
     id: 7, arena: 'foundry', title: 'Латник', maxAttackers: 1, unlock: 'hammer',
@@ -66,11 +66,11 @@ export const MISSIONS: MissionDef[] = [
     waves: [{ enemies: [E({ behavior: 'knight', resilience: 1, equipment: { right: 'long_sword' }, armor: [{ segment: 'chest', item: 'chest_plate' }, { segment: 'upperArm.right', item: 'pauldron' }] })] }],
   },
   {
-    id: 8, arena: 'foundry', title: 'Сталь и щит', maxAttackers: 2,
+    id: 8, arena: 'foundry', title: 'Сталь и щит', maxAttackers: 1,
     lesson: 'Испытать молот, сравнить толчок и раскол покрытия.',
     waves: [{ enemies: [
-      E({ behavior: 'knight', resilience: 1, equipment: { right: 'long_sword' }, armor: [{ segment: 'chest', item: 'chest_plate' }] }),
-      E({ behavior: 'shieldbearer', resilience: 0, equipment: { left: 'round_shield' }, name: 'Лёгкий щитовик' }),
+      E({ behavior: 'knight', resilience: 1, equipment: { right: 'long_sword' }, armor: [{ segment: 'chest', item: 'chest_plate' }], power: 0.85 }),
+      E({ behavior: 'shieldbearer', resilience: 0, equipment: { left: 'round_shield' }, name: 'Лёгкий щитовик', power: 0.8 }),
     ] }],
   },
   {
@@ -82,25 +82,25 @@ export const MISSIONS: MissionDef[] = [
     id: 10, arena: 'terrace', title: 'Тяжёлый ритм', maxAttackers: 2,
     lesson: 'Разные ритмы в соседних волнах.',
     waves: [
-      { enemies: [E({ behavior: 'heavy', resilience: 1, equipment: { right: 'hammer' }, armor: [{ segment: 'chest', item: 'chest_plate' }] })] },
-      { enemies: [E({ behavior: 'pawn', resilience: 0, speed: 1.1 }), E({ behavior: 'pawn', resilience: 0, speed: 1.1 })] },
+      { enemies: [E({ behavior: 'heavy', resilience: 1, equipment: { right: 'hammer' }, armor: [{ segment: 'chest', item: 'chest_plate' }], power: 0.85 })] },
+      { enemies: [E({ behavior: 'pawn', resilience: 0, speed: 1.1, power: 0.8 }), E({ behavior: 'pawn', resilience: 0, speed: 1.1, power: 0.8 })] },
     ],
   },
   {
     id: 11, arena: 'terrace', title: 'Щит или меч', maxAttackers: 2,
     lesson: 'Противник выбирает между щитом и перехватом меча.',
     waves: [{ enemies: [
-      E({ behavior: 'veteran', resilience: 2, equipment: { right: 'long_sword', left: 'round_shield' } }),
-      E({ behavior: 'brawler', resilience: 0 }),
+      E({ behavior: 'veteran', resilience: 2, equipment: { right: 'long_sword', left: 'round_shield' }, power: 0.9 }),
+      E({ behavior: 'brawler', resilience: 0, power: 0.8 }),
     ] }],
   },
   {
     id: 12, arena: 'terrace', title: 'Капитан', maxAttackers: 2,
     lesson: 'Считать ведущую руку и стойкость.',
     waves: [
-      { enemies: [E({ behavior: 'shieldbearer', resilience: 1, equipment: { left: 'round_shield' } }), E({ behavior: 'pawn', resilience: 0 })] },
+      { enemies: [E({ behavior: 'shieldbearer', resilience: 1, equipment: { left: 'round_shield' }, power: 0.85 }), E({ behavior: 'pawn', resilience: 0, power: 0.8 })] },
       { enemies: [E({
-        behavior: 'captain', resilience: 2, dominantHand: 'left', name: 'Капитан',
+        behavior: 'captain', resilience: 2, dominantHand: 'left', name: 'Капитан', power: 0.95,
         equipment: { left: 'long_sword', right: 'round_shield' },
         armor: [{ segment: 'chest', item: 'chest_plate' }, { segment: 'upperArm.right', item: 'pauldron' }],
       })] },

@@ -232,7 +232,7 @@ describe('Стенд боевых правил (раздел 14)', () => {
       sim.combat.graceUntil = 0.9;
       const hero = sim.addFighter(heroSpec('hammer'), new Vector3(0, 0, 0), 0, 0, true);
       hero.intent.height = (k % 3) as 0 | 1 | 2;
-      const dummy = sim.addFighter(spec('dummy', 2), new Vector3((k % 5) * 0.08 - 0.16, 0, 1.9 + (k % 4) * 0.1), Math.PI, 1);
+      sim.addFighter(spec('dummy', 2), new Vector3((k % 5) * 0.08 - 0.16, 0, 1.9 + (k % 4) * 0.1), Math.PI, 1);
       run(sim, 1);
       run(sim, 1.4, (evs, t) => {
         if (t < 1.5) setMove(hero, 0, 1, 0.2);
