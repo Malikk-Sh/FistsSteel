@@ -1,9 +1,9 @@
 {
-  "name": "inertsiya-klinka",
+  "name": "fistssteel",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Инерция клинка — мобильная 3D-дуэль с активным рэгдоллом",
+  "description": "FistsSteel — мобильная 3D-дуэль с активным рэгдоллом",
   "scripts": {
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",

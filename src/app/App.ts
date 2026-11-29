@@ -179,7 +179,7 @@ export class App {
     const next = Math.min(d.unlocked, 12);
     const started = d.completed.length > 0;
     const el = h('div', { class: 'screen' },
-      h('div', { class: 'title' }, 'Инерция клинка'),
+      h('div', { class: 'title' }, 'FistsSteel'),
       h('div', { class: 'subtitle' }, 'Веди одним пальцем. Отпусти — меч поднимется.'),
       h('div', { class: 'menu-buttons' },
         button(started ? `Продолжить · бой ${String(next).padStart(2, '0')}` : 'Начать', 'btn accent', () => this.startMission(next)),
