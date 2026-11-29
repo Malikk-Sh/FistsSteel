@@ -137,7 +137,18 @@ export class Fighter {
     return { L: this.hands.L?.profile.kind ?? null, R: this.hands.R?.profile.kind ?? null };
   }
 
+  /** Стендовое обездвиживание (кнопка события): передвижение недоступно. */
+  immobile = false;
+  /** Стендовая мишень: устойчивость корпуса не расходуется, части не отделяются. */
+  invulnerable = false;
+
   computeCaps(): CapResult {
+    const c = this.computeCapsRaw();
+    if (this.immobile) c.move = 'none';
+    return c;
+  }
+
+  private computeCapsRaw(): CapResult {
     return evaluateCapabilities({
       resilience: this.spec.resilience,
       specialist: this.info.weaponSpecialist,

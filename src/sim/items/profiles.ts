@@ -170,7 +170,7 @@ export const ITEM_PROFILES: Record<ItemKind, ItemProfile> = {
     strikeTime: 0.42,
     sideTime: 0.4,
     raiseTime: 0.42,
-    knockback: 2.4,
+    knockback: 3.6,
     clashGrip: 65,
     look: 'hammer',
   },

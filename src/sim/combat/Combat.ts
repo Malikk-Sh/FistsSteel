@@ -436,13 +436,14 @@ export class Combat {
       if (s.hitKeys.has(coreKey)) return;
       s.hitKeys.add(coreKey);
       const d = dose * I * mat;
-      f.stability = Math.max(0, f.stability - d);
+      if (!f.invulnerable) f.stability = Math.max(0, f.stability - d);
       if (dmg === 'blunt' && (s.load >= 80 || s.kind === 'kick')) f.motor.staggerUntil = t + (s.load >= 80 ? 0.5 : 0.3);
       if (I > 1.0 && dmg === 'cut') f.motor.staggerUntil = t + 0.2;
       f.lastEvent = `${s.owner.name} попал по корпусу (${f.name})`;
       return;
     }
     // конечность
+    if (f.invulnerable) return;
     if (dmg === 'cut') {
       segS.integrity -= 80 * I * mat;
       if (segS.integrity <= 0 && !this.severQueue.some((q) => q.f === f && q.seg === seg)) {

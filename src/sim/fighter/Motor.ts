@@ -603,6 +603,26 @@ export class Motor {
       f.rag.seg[sn].relTarget.copy(_q1.copy(_ik.upper).invert()).multiply(_ik.lower);
       f.rag.seg[ft].relTarget.copy(_q1.copy(_ik.lower).invert()).multiply(quatFromYaw(this.heading, _q2));
       for (const id of [th, sn, ft]) f.rag.seg[id].muscleScale = 1;
+      // толчок с опорой корпусом: стопа выносится к цели, корпус упирается в землю
+      const foot = f.rag.seg[ft].cache;
+      const tgt = _v2.copy(f.arms.kickFoot);
+      tgt.y = Math.max(0.15, tgt.y);
+      _v3.subVectors(tgt, foot.pos);
+      const dist = _v3.length();
+      // корпус упирается в землю (трение), толчок не отбрасывает его назад
+      for (const b of f.coreBodies()) {
+        const kf = 1 - Math.exp(-14 * dt);
+        b.body.applyImpulse({ x: -b.lin.x * b.mass * kf, y: 0, z: -b.lin.z * b.mass * kf }, true);
+      }
+      if (dist > 0.03) {
+        const want = Math.min(7, dist * 14);
+        _v3.multiplyScalar(want / dist).sub(foot.lin).multiplyScalar(1 - Math.exp(-18 * dt));
+        const mass = foot.mass + f.rag.seg[sn].cache.mass * 0.6;
+        const imp = _v3.multiplyScalar(mass);
+        const maxImp = 260 * dt;
+        if (imp.length() > maxImp) imp.setLength(maxImp);
+        foot.body.applyImpulse(imp, true);
+      }
     }
     this.heading = yawOf(_v1.set(0, 0, 1).applyQuaternion(f.rag.seg.pelvis.cache.rot).x, _v1.z);
   }
@@ -692,11 +712,12 @@ export class Motor {
     _q2.copy(chest.rot).invert();
     _q3.copy(target).multiply(_q2);
     const e = rotVecFromQuat(_q3, _v1);
-    const fr = 6;
+    const fr = 8;
     const kp = fr * fr, kd = 2 * fr;
     const dw = _v2.copy(e).addScaledVector(chest.ang, -dt).multiplyScalar(kp).addScaledVector(chest.ang, -kd).multiplyScalar(dt / (1 + kp * dt * dt + kd * dt));
     const core = f.coreBodies();
-    rag.rotateGroup(core, f.groupCom(core, _v3), dw, (anchored ? 160 : 70) * dt);
+    // корпус удерживается ничком по курсу (без подъёма — опоры нет)
+    rag.rotateGroup(core, f.groupCom(core, _v3), dw, (anchored ? 220 : 150) * dt);
 
     // Цикл руки.
     const arm = f.crawlArmSide();
@@ -731,7 +752,7 @@ export class Motor {
     }
     if (this.crawlPhase === 'reach') {
       const k = smoothstep(0, 1, this.crawlT / reachT);
-      this.crawlHandTarget.copy(shoulder).addScaledVector(fwd, 0.15 + 0.5 * k);
+      this.crawlHandTarget.copy(shoulder).addScaledVector(fwd, 0.2 + 0.55 * k);
       this.crawlHandTarget.y = 0.05 + 0.18 * Math.sin(Math.PI * k) + chestH * 0.0;
       const hand = rag.seg[arm === 'L' ? 'handL' : 'handR'].cache.pos;
       if (this.crawlT >= reachT && hand.y < 0.16) {
@@ -749,17 +770,18 @@ export class Motor {
       const handSeg = rag.seg[arm === 'L' ? 'handL' : 'handR'].cache;
       _v1.subVectors(this.crawlAnchor, handSeg.pos).multiplyScalar(12 * dt * handSeg.mass * 3);
       handSeg.body.applyImpulse(_v1, true);
-      // подтягивание: плечо стремится к якорю, тяга только во время реальной опоры
-      _v1.set(this.crawlAnchor.x - shoulder.x, 0, this.crawlAnchor.z - shoulder.z);
-      const dist = _v1.length();
-      if (dist > 0.12) {
-        _v1.multiplyScalar(1 / dist);
-        const vel = chest.lin.x * _v1.x + chest.lin.z * _v1.z;
-        const want = Math.min(1.55, 4.2 * (dist - 0.08));
-        const dv = clamp(want - vel, 0, 2.5) * (1 - Math.exp(-14 * dt));
+      // подтягивание по курсу: тяга только пока кисть держит опору (реальный контакт)
+      const gripping = handSeg.pos.distanceTo(this.crawlAnchor) < 0.3 && handSeg.pos.y < 0.25;
+      _v1.set(fwd.x, 0, fwd.z);
+      const vel = chest.lin.x * _v1.x + chest.lin.z * _v1.z;
+      const shoulderAhead = (this.crawlAnchor.x - shoulder.x) * fwd.x + (this.crawlAnchor.z - shoulder.z) * fwd.z;
+      const dist = Math.max(0, shoulderAhead);
+      if (gripping && shoulderAhead > -0.05) {
+        const want = two ? 1.25 : 1.05;
+        const dv = clamp(want - vel, 0, 2.5) * (1 - Math.exp(-16 * dt));
         rag.pushGroup(f.coreBodies(), _v1.multiplyScalar(dv));
       }
-      if (this.crawlT >= pullT || dist <= 0.12) {
+      if (this.crawlT >= pullT || dist <= 0.02) {
         this.crawlPhase = 'rest';
         this.crawlT = 0;
         this.crawlCycles++;

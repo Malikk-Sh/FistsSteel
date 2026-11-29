@@ -484,7 +484,8 @@ export class Arms {
     if (ev.release) this.primed = true;
     this.kT += dt;
     const low = f.caps.kick === 'low';
-    const prep = 0.32, act = 0.15, rec = 0.42;
+    // ветеран: 0.32 / 0.15 / 0.42 с; толчок из низкой позиции чуть длиннее по активной фазе
+    const prep = 0.32, act = low ? 0.24 : 0.15, rec = 0.42;
     switch (this.kState) {
       case 'guard':
         if (ev.moving && this.primed && t >= this.kNextAt && !f.intent.calm) {
@@ -524,7 +525,12 @@ export class Arms {
     if (this.kState !== 'guard') {
       const m = f.motor;
       const p = f.rag.seg.pelvis.cache.pos;
-      const yaw = m.heading;
+      let yaw = m.heading;
+      // удар направлен на соперника (лёжа — по фактическому направлению на него)
+      if (f.focus) {
+        const tp = f.focus.pelvisPos();
+        yaw = yawOf(tp.x - p.x, tp.z - p.z);
+      }
       const fx = Math.sin(yaw), fz = Math.cos(yaw);
       let fwd = 0.1, up = 0.25;
       if (this.kState === 'prep') {
@@ -533,8 +539,8 @@ export class Arms {
         up = lerp(0.05, low ? 0.12 : 0.45, k);
       } else if (this.kState === 'active') {
         const k = smoothstep(0, act * 0.7, this.kT);
-        fwd = lerp(-0.05, low ? 0.8 : 0.78, k);
-        up = lerp(low ? 0.12 : 0.45, low ? 0.1 : 0.6, k);
+        fwd = lerp(-0.05, low ? 0.95 : 0.78, k);
+        up = lerp(low ? 0.12 : 0.45, low ? 0.22 : 0.6, k);
       } else {
         const k = smoothstep(0, rec, this.kT);
         fwd = lerp(0.75, 0.12, k);

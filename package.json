@@ -8,7 +8,9 @@
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "bench": "tsx scripts/weight-bench.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",

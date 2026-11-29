@@ -132,7 +132,7 @@ export class AIBrain {
     // 1) восстановить опору — мотор сам; при падении ждём
     if (f.motor.mode === 'fallen' || f.motor.mode === 'getup') {
       // лёжа: толчок ногой, если соперник рядом
-      if (f.motor.mode === 'fallen' && f.caps.kick === 'low' && dist < 1.4 && this.allowAttack) {
+      if (f.motor.mode === 'fallen' && f.caps.kick === 'low' && dist < 1.05 && this.allowAttack) {
         if (this.state !== 'attack') this.startAttack(t, dirTo, style);
         else if (t >= this.attackEnd) {
           this.release();
@@ -222,8 +222,9 @@ export class AIBrain {
 
     // Дистанция начала атаки: удар из стойки переносит корпус вперёд, клинок догоняет по дуге.
     const prof = f.weaponProfile();
-    const strikeFrom = prof ? prof.reach + 0.85 : f.caps.kick !== 'none' ? 1.15 : 1.05;
-    const holdFar = strikeFrom + 0.55;
+    const strikeFrom = prof ? prof.reach + 0.85 : f.caps.kick === 'low' ? 0.85 : f.caps.kick !== 'none' ? 1.15 : 1.05;
+    const lowKick = !prof && f.caps.kick === 'low';
+    const holdFar = strikeFrom + (lowKick ? 0.1 : 0.55);
     const holdNear = strikeFrom - (prof ? 0.8 : 0.45);
     switch (this.state) {
       case 'wait':
@@ -249,9 +250,9 @@ export class AIBrain {
           // слишком близко — разорвать дистанцию
           this.press(dirTo.clone().multiplyScalar(-1), 0.75);
           this.setState('retreat');
-        } else if (this.stateT > this.prepTime() && this.allowAttack && dist <= strikeFrom + 0.35) {
+        } else if (this.stateT > this.prepTime() && this.allowAttack && dist <= strikeFrom + (f.caps.kick === 'low' ? 0.05 : 0.35)) {
           this.startAttack(t, dirTo, style);
-        } else if (this.stateT > this.prepTime() * 1.8 && dist > strikeFrom + 0.35) {
+        } else if (this.stateT > this.prepTime() * 1.8 && dist > strikeFrom + (lowKick ? 0.05 : 0.35)) {
           // подшагнуть
           this.setState('approach');
         }
