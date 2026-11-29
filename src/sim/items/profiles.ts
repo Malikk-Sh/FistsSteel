@@ -1,0 +1,225 @@
+import { Vector3 } from 'three';
+import { H } from '../constants';
+
+export type ItemKind = 'long_sword' | 'short_sword' | 'hammer' | 'round_shield';
+export type DamageType = 'cut' | 'blunt';
+export type PartRole = 'active' | 'haft' | 'guard' | 'shield';
+
+export interface PartDef {
+  role: PartRole;
+  kind: 'capsule' | 'box' | 'cylinder';
+  /** Для капсулы — концы отрезка; для box — центр в a и полуразмеры в half; для цилиндра — центр a, ось Y. */
+  a: Vector3;
+  b?: Vector3;
+  r?: number;
+  half?: Vector3;
+  /** Для цилиндра: ось 'z' — диск лицом вдоль +Z предмета. */
+  axis?: 'y' | 'z';
+}
+
+/**
+ * Профиль предмета (раздел 07). Локальная система: начало — точка хвата,
+ * +Y — ось клинка от хвата к концу, +Z — рабочая кромка, +X — нормаль плоскости.
+ */
+export interface ItemProfile {
+  kind: ItemKind;
+  name: string;
+  category: 'weapon' | 'shield';
+  reach: number;
+  mass: number;
+  com: Vector3;
+  /** Главные моменты инерции относительно центра масс (X, Y, Z). */
+  inertia: Vector3;
+  parts: PartDef[];
+  /** Рабочая поверхность для расчёта попаданий: капсула в локальных координатах. */
+  activeA: Vector3;
+  activeB: Vector3;
+  activeR: number;
+  damage: DamageType;
+  weight: number;
+  recovery: number;
+  /** Окно активного отбива после отпускания, секунды; null — нет бонуса парирования. */
+  parry: [number, number] | null;
+  /** Эталонная относительная скорость рабочей поверхности для интенсивности 1. */
+  refSpeed: number;
+  torsoDose: number;
+  /** Нагрузка дробящего удара по шкале 80 × интенсивность. */
+  bluntLoad: number;
+  /** Множители силы приводов руки, управляющих предметом (кривая момента). */
+  armStrength: number;
+  wristStrength: number;
+  /** Сервопривод предмета: предельный момент (Н·м), сила (Н), предельная угловая скорость (рад/с). */
+  servoTorque: number;
+  servoForce: number;
+  maxAngVel: number;
+  /** Длительности целевых траекторий. */
+  strikeTime: number;
+  sideTime: number;
+  raiseTime: number;
+  /** Импульс отдачи на поражённое тело. */
+  knockback: number;
+  /** Расход хвата у соперника при столкновении предметов (эталон). */
+  clashGrip: number;
+  /** Форма для визуала. */
+  look: 'long' | 'short' | 'hammer' | 'shield';
+  /** Для щита: центр диска (локально), радиус, нормаль +Y. */
+  shieldRadius?: number;
+  shieldCenter?: Vector3;
+}
+
+const v = (x: number, y: number, z: number) => new Vector3(x, y, z);
+
+export const ITEM_PROFILES: Record<ItemKind, ItemProfile> = {
+  long_sword: {
+    kind: 'long_sword',
+    name: 'Длинный меч',
+    category: 'weapon',
+    reach: 1.05 * H,
+    mass: 1.6,
+    com: v(0, 0.5, 0),
+    inertia: v(0.42, 0.003, 0.42),
+    parts: [
+      { role: 'haft', kind: 'capsule', a: v(0, -0.16, 0), b: v(0, 0.0, 0), r: 0.024 },
+      { role: 'guard', kind: 'box', a: v(0, 0.045, 0), half: v(0.02, 0.022, 0.12) },
+      { role: 'active', kind: 'capsule', a: v(0, 0.12, 0), b: v(0, 1.05 * H - 0.03, 0), r: 0.026 },
+    ],
+    activeA: v(0, 0.1, 0),
+    activeB: v(0, 1.05 * H, 0),
+    activeR: 0.03,
+    damage: 'cut',
+    weight: 1.0,
+    recovery: 0.27,
+    parry: [0.035, 0.165],
+    refSpeed: 12.0,
+    torsoDose: 55,
+    bluntLoad: 0,
+    armStrength: 1.0,
+    wristStrength: 1.0,
+    servoTorque: 80,
+    servoForce: 520,
+    maxAngVel: 17,
+    strikeTime: 0.3,
+    sideTime: 0.28,
+    raiseTime: 0.24,
+    knockback: 1.0,
+    clashGrip: 22,
+    look: 'long',
+  },
+  short_sword: {
+    kind: 'short_sword',
+    name: 'Короткий меч',
+    category: 'weapon',
+    reach: 0.62 * H,
+    mass: 1.05,
+    com: v(0, 0.3, 0),
+    inertia: v(0.1, 0.0015, 0.1),
+    parts: [
+      { role: 'haft', kind: 'capsule', a: v(0, -0.12, 0), b: v(0, 0.0, 0), r: 0.022 },
+      { role: 'guard', kind: 'box', a: v(0, 0.035, 0), half: v(0.018, 0.018, 0.085) },
+      { role: 'active', kind: 'capsule', a: v(0, 0.09, 0), b: v(0, 0.62 * H - 0.025, 0), r: 0.026 },
+    ],
+    activeA: v(0, 0.08, 0),
+    activeB: v(0, 0.62 * H, 0),
+    activeR: 0.03,
+    damage: 'cut',
+    weight: 0.65,
+    recovery: 0.18,
+    parry: [0.025, 0.145],
+    refSpeed: 9.0,
+    torsoDose: 45,
+    bluntLoad: 0,
+    armStrength: 0.9,
+    wristStrength: 0.85,
+    servoTorque: 30,
+    servoForce: 480,
+    maxAngVel: 20,
+    strikeTime: 0.22,
+    sideTime: 0.2,
+    raiseTime: 0.18,
+    knockback: 0.7,
+    clashGrip: 16,
+    look: 'short',
+  },
+  hammer: {
+    kind: 'hammer',
+    name: 'Молот',
+    category: 'weapon',
+    reach: 0.82 * H,
+    mass: 2.75,
+    com: v(0, 1.12, 0),
+    inertia: v(0.36, 0.02, 0.36),
+    parts: [
+      { role: 'haft', kind: 'capsule', a: v(0, -0.12, 0), b: v(0, 1.3, 0), r: 0.026 },
+      { role: 'active', kind: 'box', a: v(0, 0.82 * H - 0.1, 0), half: v(0.085, 0.1, 0.16) },
+    ],
+    activeA: v(0, 0.82 * H - 0.1, -0.1),
+    activeB: v(0, 0.82 * H - 0.1, 0.1),
+    activeR: 0.12,
+    damage: 'blunt',
+    weight: 1.7,
+    recovery: 0.46,
+    parry: null,
+    refSpeed: 6.0,
+    torsoDose: 70,
+    bluntLoad: 80,
+    armStrength: 1.15,
+    wristStrength: 1.15,
+    servoTorque: 120,
+    servoForce: 560,
+    maxAngVel: 11,
+    strikeTime: 0.42,
+    sideTime: 0.4,
+    raiseTime: 0.42,
+    knockback: 2.4,
+    clashGrip: 65,
+    look: 'hammer',
+  },
+  round_shield: {
+    kind: 'round_shield',
+    name: 'Круглый щит',
+    category: 'shield',
+    reach: 0.34,
+    mass: 3.2,
+    com: v(0, 0, 0.06),
+    inertia: v(0.1, 0.1, 0.18),
+    parts: [{ role: 'shield', kind: 'cylinder', a: v(0, 0, 0.06), r: 0.34, half: v(0, 0.022, 0), axis: 'z' }],
+    activeA: v(0, 0, 0.06),
+    activeB: v(0, 0, 0.06),
+    activeR: 0.34,
+    damage: 'blunt',
+    weight: 1.0,
+    recovery: 0.3,
+    parry: null,
+    refSpeed: 6,
+    torsoDose: 0,
+    bluntLoad: 0,
+    armStrength: 1,
+    wristStrength: 1,
+    servoTorque: 70,
+    servoForce: 600,
+    maxAngVel: 10,
+    strikeTime: 0.3,
+    sideTime: 0.3,
+    raiseTime: 0.3,
+    knockback: 0.8,
+    clashGrip: 10,
+    look: 'shield',
+    shieldRadius: 0.34,
+    shieldCenter: v(0, 0, 0.06),
+  },
+};
+
+export const WEAPON_KINDS: ItemKind[] = ['long_sword', 'short_sword', 'hammer'];
+
+export type ArmorKind = 'chest_plate' | 'pauldron';
+export interface ArmorProfile {
+  kind: ArmorKind;
+  name: string;
+  durability: number;
+  cutFactor: number;
+  bluntFactor: number;
+}
+export const ARMOR_PROFILES: Record<ArmorKind, ArmorProfile> = {
+  chest_plate: { kind: 'chest_plate', name: 'Нагрудник', durability: 100, cutFactor: 0.15, bluntFactor: 0.65 },
+  pauldron: { kind: 'pauldron', name: 'Наплечник', durability: 100, cutFactor: 0.15, bluntFactor: 0.65 },
+};

@@ -1,0 +1,195 @@
+import { Vector3 } from 'three';
+import { Simulation } from '../Simulation';
+import { Fighter } from '../fighter/Fighter';
+import { FighterSpec } from '../fighter/profiles';
+import { AIBrain, reachableItem } from '../ai/AIBrain';
+import { MissionDef } from './missions';
+import { yawOf } from '../math';
+
+export type Outcome = 'victory' | 'defeat' | 'draw';
+
+export interface EncounterSetup {
+  hero: FighterSpec;
+  waves: { enemies: FighterSpec[] }[];
+  maxAttackers: number;
+  seed: number;
+  /** Стенд: без ИИ у противников. */
+  passiveEnemies?: boolean;
+}
+
+/**
+ * Состав боя, волны и исход (раздел 02): победа, поражение, ничья, патовая проверка.
+ */
+export class Encounter {
+  readonly sim: Simulation;
+  readonly setup: EncounterSetup;
+  hero!: Fighter;
+  enemies: Fighter[] = [];
+  readonly brains = new Map<number, AIBrain>();
+  waveIndex = 0;
+  outcome: Outcome | null = null;
+  outcomeAt = 0;
+  /** Готовность показать экран исхода (через 0.35 с после решающего контакта). */
+  outcomeReady = false;
+  decisive = '';
+  private waveClearedAt = -1;
+  private stalemateT = 0;
+  private lastAliveSnapshot = { hero: true, enemies: 0 };
+  private seedCounter = 1;
+
+  constructor(sim: Simulation, setup: EncounterSetup) {
+    this.sim = sim;
+    this.setup = setup;
+  }
+
+  static fromMission(sim: Simulation, m: MissionDef, hero: FighterSpec, seed = 1): Encounter {
+    return new Encounter(sim, { hero, waves: m.waves, maxAttackers: m.maxAttackers, seed });
+  }
+
+  start(): void {
+    this.hero = this.sim.addFighter(this.setup.hero, new Vector3(-0.9, 0, 1.2), Math.PI * 0.8, 0, true);
+    this.spawnWave(0, true);
+  }
+
+  get totalWaves(): number {
+    return this.setup.waves.length;
+  }
+
+  private spawnWave(i: number, initial: boolean): void {
+    this.waveIndex = i;
+    // убрать бойцов прошлой волны
+    for (const e of this.enemies) {
+      this.brains.delete(e.id);
+      this.sim.removeFighter(e);
+    }
+    this.enemies = [];
+    const wave = this.setup.waves[i];
+    const n = wave.enemies.length;
+    const hp = this.hero.pelvisPos();
+    for (let k = 0; k < n; k++) {
+      const spec = wave.enemies[k];
+      let pos: Vector3;
+      if (initial && n === 1) pos = new Vector3(1.3, 0, -1.6);
+      else if (initial) pos = new Vector3(-1.4 + k * 2.8, 0, -1.9 - (k % 2) * 0.4);
+      else {
+        // вход с края арены напротив героя
+        const a = Math.atan2(-hp.x, -hp.z) + (k - (n - 1) / 2) * 0.7;
+        const r = this.sim.arena.radius - 1.0;
+        pos = new Vector3(Math.sin(a) * r, 0, Math.cos(a) * r);
+      }
+      const yaw = yawOf(hp.x - pos.x, hp.z - pos.z);
+      const f = this.sim.addFighter(spec, pos, yaw, 1, false);
+      this.enemies.push(f);
+      if (!this.setup.passiveEnemies) {
+        const b = new AIBrain(f, this.sim, this.setup.seed * 31 + this.seedCounter++);
+        b.startDelay = this.sim.time + (initial ? 0.9 + k * 0.35 : 0.8 + k * 0.4);
+        this.brains.set(f.id, b);
+      }
+    }
+  }
+
+  /** Перед физическим шагом: ИИ и координация группы. */
+  preTick(dt: number): void {
+    const t = this.sim.time;
+    // не более N одновременно подготовленных атак: разрешаем ближайшим
+    const active = this.enemies.filter((e) => e.status === 'active');
+    active.sort((a, b) => a.distTo(this.hero) - b.distTo(this.hero));
+    let slots = this.setup.maxAttackers;
+    for (const e of active) {
+      const br = this.brains.get(e.id);
+      if (!br) continue;
+      const busy = br.state === 'attack' || e.arms.isAttacking() || e.arms.isPreparing();
+      br.allowAttack = slots > 0;
+      if (busy || br.allowAttack) slots--;
+    }
+    for (const b of this.brains.values()) b.update(dt, t);
+  }
+
+  /** После тика: исход боя и волны. */
+  postTick(dt: number): void {
+    const t = this.sim.time;
+    if (this.outcome) {
+      if (!this.outcomeReady && t - this.outcomeAt >= 0.35) this.outcomeReady = true;
+      return;
+    }
+    const heroAlive = this.hero.status === 'active';
+    const enemiesAlive = this.enemies.filter((e) => e.status === 'active').length;
+    const lastWave = this.waveIndex >= this.setup.waves.length - 1;
+    // одновременный исход: итоги после всех контактов тика
+    if (!heroAlive && enemiesAlive === 0 && lastWave && this.lastAliveSnapshot.enemies > 0) {
+      this.finish('draw', 'Оба бойца выведены из боя одновременно');
+      return;
+    }
+    if (!heroAlive) {
+      this.finish('defeat', this.hero.lastEvent || `${this.hero.name} выведен из боя`);
+      return;
+    }
+    if (enemiesAlive === 0) {
+      if (lastWave) {
+        const last = this.enemies.map((e) => e.lastEvent).filter(Boolean).pop();
+        this.finish('victory', last || 'Противник выведен из боя');
+        return;
+      }
+      if (this.waveClearedAt < 0) this.waveClearedAt = t;
+      else if (t - this.waveClearedAt > 1.2) {
+        this.waveClearedAt = -1;
+        this.spawnWave(this.waveIndex + 1, false);
+      }
+    }
+    this.checkStalemate(dt);
+    this.lastAliveSnapshot = { hero: heroAlive, enemies: enemiesAlive };
+  }
+
+  /** Патовая пара: никто не может сблизиться, ударить или подобрать — ничья через 3 с. */
+  private checkStalemate(dt: number): void {
+    const alive = [this.hero, ...this.enemies].filter((f) => f.status === 'active');
+    if (alive.length < 2) {
+      this.stalemateT = 0;
+      return;
+    }
+    let anyCan = false;
+    for (const f of alive) {
+      if (f.caps.move !== 'none') {
+        anyCan = true;
+        break;
+      }
+      if (f.motor.mode === 'fallen' || f.motor.mode === 'getup') {
+        // может подняться — не пат
+        if (f.caps.move !== 'none') {
+          anyCan = true;
+          break;
+        }
+      }
+      // атака по кому-то в досягаемости
+      for (const o of alive) {
+        if (o.team === f.team) continue;
+        const reach = (f.weaponProfile()?.reach ?? 0.4) + 0.7;
+        if (f.distTo(o) <= reach && f.caps.hasAttack) {
+          anyCan = true;
+          break;
+        }
+      }
+      if (anyCan) break;
+      if (reachableItem(this.sim, f, 1.0)) {
+        anyCan = true;
+        break;
+      }
+    }
+    if (anyCan) {
+      this.stalemateT = 0;
+      return;
+    }
+    this.stalemateT += dt;
+    if (this.stalemateT >= 3) this.finish('draw', 'Бойцы не могут достать друг друга');
+  }
+
+  private finish(o: Outcome, line: string): void {
+    this.outcome = o;
+    this.outcomeAt = this.sim.time;
+    this.decisive = line;
+  }
+
+  remainingWaves(): number {
+    return this.setup.waves.length - this.waveIndex - 1;
+  }
+}

@@ -1,0 +1,548 @@
+import * as THREE from 'three';
+import { GameRenderer } from '../render/GameRenderer';
+import { AudioSys } from '../audio/AudioSys';
+import { PointerInput } from '../input/PointerInput';
+import { SaveStore } from '../save/Save';
+import { Battle, BattleConfig } from './Battle';
+import { MISSIONS, missionById } from '../sim/encounter/missions';
+import { ARENA_THEMES, ArenaId } from '../render/arenas';
+import { button, h } from '../ui/dom';
+import { ITEM_PROFILES, ItemKind, WEAPON_KINDS } from '../sim/items/profiles';
+import { Behavior, BEHAVIORS, FighterSpec, Resilience } from '../sim/fighter/profiles';
+import { Simulation } from '../sim/Simulation';
+import { DT } from '../sim/constants';
+import { LimbSide, SegId } from '../sim/body/skeleton';
+
+type Screen = 'menu' | 'missions' | 'weapons' | 'training' | 'settings' | 'battle';
+
+const WEAPON_STATS: Record<string, { reach: number; inertia: number; type: string }> = {
+  long_sword: { reach: 0.95, inertia: 0.55, type: 'Рубящий' },
+  short_sword: { reach: 0.55, inertia: 0.3, type: 'Рубящий, быстрый возврат' },
+  hammer: { reach: 0.75, inertia: 1.0, type: 'Дробящий, толчок' },
+};
+const UNLOCK_TEXT: Record<string, string> = {
+  short_sword: 'Откроется после победы в бою 04',
+  hammer: 'Откроется после победы в бою 07',
+};
+
+export interface TrainingConfig {
+  behavior: Behavior;
+  resilience: Resilience;
+  left: ItemKind | '';
+  right: ItemKind | '';
+  armorChest: boolean;
+  armorPauldronL: boolean;
+  armorPauldronR: boolean;
+  dominant: 'left' | 'right';
+  heroDominant: 'left' | 'right';
+  passive: boolean;
+  arena: ArenaId;
+}
+
+export class App {
+  readonly canvas: HTMLCanvasElement;
+  readonly surface: HTMLElement;
+  readonly ui: HTMLElement;
+  readonly renderer: GameRenderer;
+  readonly audio = new AudioSys();
+  readonly input: PointerInput;
+  readonly save = new SaveStore();
+  battle: Battle | null = null;
+  screen: Screen = 'menu';
+  private screenEl: HTMLElement | null = null;
+  private overlayEl: HTMLElement | null = null;
+  private last = performance.now();
+  private menuSim: Simulation | null = null;
+  private menuAcc = 0;
+  private trainingCfg: TrainingConfig = {
+    behavior: 'swordsman', resilience: 0, left: '', right: 'long_sword', armorChest: false, armorPauldronL: false,
+    armorPauldronR: false, dominant: 'right', heroDominant: 'right', passive: false, arena: 'yard',
+  };
+  private benchEl: HTMLElement | null = null;
+  private perfEl: HTMLElement | null = null;
+  readonly params = new URLSearchParams(location.search);
+
+  constructor(root: HTMLElement) {
+    this.canvas = h('canvas', { id: 'game' });
+    this.surface = h('div', { id: 'surface' });
+    this.ui = h('div', { id: 'ui' });
+    root.append(this.canvas, this.surface, this.ui);
+    this.renderer = new GameRenderer(this.canvas);
+    this.input = new PointerInput(this.surface);
+    this.applySettings();
+    window.addEventListener('resize', () => this.renderer.resize());
+    window.addEventListener('orientationchange', () => setTimeout(() => this.renderer.resize(), 150));
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.audio.suspend();
+        if (this.battle && !this.battle.paused && !this.battle.enc.outcome) this.openPause();
+      } else this.audio.resume();
+    });
+    const unlock = () => this.audio.unlock();
+    window.addEventListener('pointerdown', unlock, { capture: true });
+    if (this.params.has('perf')) {
+      this.perfEl = h('div', { class: 'perf' });
+      document.body.append(this.perfEl);
+    }
+    const m = this.params.get('mission');
+    if (m) this.startMission(Number(m));
+    else this.showMenu();
+    requestAnimationFrame((t) => this.loop(t));
+  }
+
+  applySettings(): void {
+    const s = this.save.data.settings;
+    this.audio.enabled = s.sound;
+    this.input.sensitivity = s.sensitivity;
+    this.renderer.rig.shakeScale = s.shake;
+    this.renderer.setHitMarks(s.hitMarks);
+    if (this.renderer.quality !== s.quality) this.renderer.setQuality(s.quality);
+    else this.renderer.setQuality(s.quality);
+    this.battle?.hud.setMirror(s.mirrorHud);
+  }
+
+  private loop(now: number): void {
+    const dt = Math.min(0.5, (now - this.last) / 1000);
+    this.last = now;
+    if (this.battle) {
+      this.battle.frame(dt);
+      if (this.perfEl) {
+        const st = this.battle.frameStats();
+        const bodies = this.battle.sim.pw.world.bodies.len();
+        this.perfEl.textContent = `кадр p50 ${st.p50.toFixed(1)} мс  p95 ${st.p95.toFixed(1)} мс\nтел ${bodies}  t ${this.battle.sim.time.toFixed(1)} c`;
+      }
+    } else if (this.menuSim) {
+      this.menuAcc += dt;
+      let n = 0;
+      while (this.menuAcc >= DT && n < 4) {
+        this.menuSim.tick();
+        this.menuAcc -= DT;
+        n++;
+      }
+      if (n >= 4) this.menuAcc = 0;
+      const hero = this.menuSim.fighters[0];
+      this.renderer.rig.update(dt, hero ? hero.pelvisPos().clone() : new THREE.Vector3(), []);
+      this.renderer.render(Math.min(1, this.menuAcc / DT), dt, this.menuSim.time);
+    }
+    requestAnimationFrame((t) => this.loop(t));
+  }
+
+  // ---------- фон меню ----------
+  private ensureMenuScene(): void {
+    if (this.menuSim) return;
+    const sim = new Simulation({ arena: { radius: 6.5, curbHeight: 0.5 }, seed: 3 });
+    sim.addFighter(this.heroSpec(), new THREE.Vector3(0, 0, 0), 0.35, 0, true);
+    this.menuSim = sim;
+    this.renderer.setArena('yard', 6.5);
+    this.renderer.attach(sim);
+    this.renderer.rig.menuMode = true;
+  }
+
+  private disposeMenuScene(): void {
+    if (!this.menuSim) return;
+    this.renderer.detach();
+    this.menuSim.dispose();
+    this.menuSim = null;
+    this.renderer.rig.menuMode = false;
+  }
+
+  heroSpec(dominant: 'left' | 'right' = 'right'): FighterSpec {
+    const w = this.save.data.weapon;
+    return {
+      id: 'hero', behavior: 'hero', resilience: 2, dominantHand: dominant,
+      equipment: dominant === 'right' ? { right: w } : { left: w }, name: 'Герой',
+    };
+  }
+
+  // ---------- экраны ----------
+  private setScreen(s: Screen, el: HTMLElement | null): void {
+    this.screen = s;
+    this.screenEl?.remove();
+    this.screenEl = el;
+    if (el) this.ui.append(el);
+    this.closeOverlay();
+  }
+
+  private closeOverlay(): void {
+    this.overlayEl?.remove();
+    this.overlayEl = null;
+  }
+
+  showMenu(): void {
+    this.endBattle();
+    this.ensureMenuScene();
+    const d = this.save.data;
+    const next = Math.min(d.unlocked, 12);
+    const started = d.completed.length > 0;
+    const el = h('div', { class: 'screen' },
+      h('div', { class: 'title' }, 'Инерция клинка'),
+      h('div', { class: 'subtitle' }, 'Веди одним пальцем. Отпусти — меч поднимется.'),
+      h('div', { class: 'menu-buttons' },
+        button(started ? `Продолжить · бой ${String(next).padStart(2, '0')}` : 'Начать', 'btn accent', () => this.startMission(next)),
+        button('Бои', 'btn secondary', () => this.showMissions()),
+        button('Тренировка', 'btn secondary', () => this.showTraining()),
+        button('Оружие', 'btn secondary', () => this.showWeapons()),
+        button('Настройки', 'btn secondary', () => this.showSettings('menu')),
+      ),
+    );
+    this.setScreen('menu', el);
+  }
+
+  showMissions(): void {
+    this.ensureMenuScene();
+    const d = this.save.data;
+    const grid = h('div', { class: 'grid' });
+    for (const m of MISSIONS) {
+      const locked = m.id > d.unlocked;
+      const done = d.completed.includes(m.id);
+      const card = button('', `mcard${locked ? ' locked' : ''}${done ? ' done' : ''}`, () => {
+        if (!locked) this.startMission(m.id);
+      });
+      card.append(
+        h('div', { class: 'num' }, String(m.id).padStart(2, '0')),
+        h('div', { class: 'nm' }, m.title),
+        h('div', { class: 'ar' }, ARENA_THEMES[m.arena].name),
+      );
+      grid.append(card);
+    }
+    const el = h('div', { class: 'screen dim' },
+      h('div', { class: 'panel' }, h('h2', {}, 'Бои'), grid,
+        h('div', { class: 'row', style: 'margin-top:14px' }, button('Назад', 'btn secondary', () => this.showMenu()))),
+    );
+    this.setScreen('missions', el);
+  }
+
+  showWeapons(): void {
+    this.ensureMenuScene();
+    const d = this.save.data;
+    const panel = h('div', { class: 'panel' }, h('h2', {}, 'Оружие'));
+    for (const k of WEAPON_KINDS) {
+      const p = ITEM_PROFILES[k];
+      const st = WEAPON_STATS[k];
+      const owned = d.weapons.includes(k);
+      const stat = (label: string, v: number) =>
+        h('div', { class: 'stat' }, h('span', {}, label), h('div', { class: 'bar' }, h('i', { style: `width:${Math.round(v * 100)}%` })));
+      const info = h('div', { class: 'info' },
+        h('div', { class: 'nm' }, p.name),
+        stat('Досягаемость', st.reach),
+        stat('Инерция', st.inertia),
+        h('div', { class: 'stat' }, h('span', {}, 'Воздействие'), h('b', {}, st.type)),
+        owned ? null : h('div', { class: 'lock' }, UNLOCK_TEXT[k] ?? ''),
+      );
+      const btns = h('div', { class: 'row', style: 'flex-direction:column' },
+        owned ? button(d.weapon === k ? 'Выбрано' : 'Выбрать', 'btn' + (d.weapon === k ? ' accent' : ' secondary'), () => {
+          d.weapon = k;
+          this.save.save();
+          this.disposeMenuScene();
+          this.showWeapons();
+        }) : null,
+        owned ? button('Испытать', 'btn secondary', () => {
+          d.weapon = k;
+          this.save.save();
+          this.trainingCfg.behavior = 'dummy';
+          this.trainingCfg.passive = true;
+          this.trainingCfg.right = '';
+          this.trainingCfg.left = '';
+          this.startTraining();
+        }) : null,
+      );
+      panel.append(h('div', { class: `wcard${owned ? '' : ' locked'}${d.weapon === k ? ' sel' : ''}` }, info, btns));
+    }
+    panel.append(h('div', { class: 'row' }, button('Назад', 'btn secondary', () => this.showMenu())));
+    this.setScreen('weapons', h('div', { class: 'screen dim' }, panel));
+  }
+
+  showSettings(from: 'menu' | 'pause'): void {
+    const s = this.save.data.settings;
+    const panel = h('div', { class: 'panel' }, h('h2', {}, 'Настройки'), ...this.settingsControls(),
+      h('div', { class: 'row', style: 'margin-top:12px' }, button('Готово', 'btn', () => {
+        this.save.save();
+        if (from === 'menu') this.showMenu();
+        else this.openPause();
+      })),
+      h('div', { class: 'small', style: 'margin-top:8px' }, this.save.persistent ? 'Прогресс сохраняется в браузере.' : 'Сохранение недоступно — прогресс хранится до закрытия вкладки.'),
+    );
+    void s;
+    if (from === 'menu') this.setScreen('settings', h('div', { class: 'screen dim' }, panel));
+    else this.showOverlay(h('div', { class: 'screen dim' }, panel));
+  }
+
+  private settingsControls(): HTMLElement[] {
+    const s = this.save.data.settings;
+    const chk = (label: string, get: () => boolean, set: (v: boolean) => void) => {
+      const i = h('input', { type: 'checkbox' }) as HTMLInputElement;
+      i.checked = get();
+      i.addEventListener('change', () => {
+        set(i.checked);
+        this.applySettings();
+        this.save.save();
+      });
+      i.addEventListener('pointerdown', (e) => e.stopPropagation());
+      return h('label', { class: 'toggle' }, label, i);
+    };
+    const rng = (label: string, min: number, max: number, step: number, get: () => number, set: (v: number) => void) => {
+      const i = h('input', { type: 'range', min, max, step }) as HTMLInputElement;
+      i.value = String(get());
+      i.addEventListener('input', () => {
+        set(Number(i.value));
+        this.applySettings();
+      });
+      i.addEventListener('change', () => this.save.save());
+      i.addEventListener('pointerdown', (e) => e.stopPropagation());
+      return h('label', { class: 'toggle' }, label, i);
+    };
+    const q = h('div', { class: 'seg' });
+    for (const [k, l] of [['high', 'Высокое'], ['low', 'Низкое']] as const) {
+      const b = button(l, s.quality === k ? 'on' : '', () => {
+        s.quality = k;
+        this.applySettings();
+        this.save.save();
+        for (const c of Array.from(q.children)) c.classList.toggle('on', c === b);
+      });
+      q.append(b);
+    }
+    return [
+      chk('Звук', () => s.sound, (v) => (s.sound = v)),
+      chk('Вибрация', () => s.vibration, (v) => (s.vibration = v)),
+      chk('Следы попаданий', () => s.hitMarks, (v) => (s.hitMarks = v)),
+      rng('Тряска', 0, 1.5, 0.1, () => s.shake, (v) => (s.shake = v)),
+      chk('Зеркальный HUD (левша)', () => s.mirrorHud, (v) => (s.mirrorHud = v)),
+      rng('Чувствительность', 0.75, 1.4, 0.05, () => s.sensitivity, (v) => (s.sensitivity = v)),
+      h('div', { class: 'toggle' }, 'Качество', q),
+    ];
+  }
+
+  showTraining(): void {
+    this.ensureMenuScene();
+    const c = this.trainingCfg;
+    const sel = <T extends string>(opts: [T, string][], get: () => T, set: (v: T) => void) => {
+      const s = h('select') as HTMLSelectElement;
+      for (const [v, l] of opts) s.append(h('option', { value: v }, l));
+      s.value = get();
+      s.addEventListener('change', () => set(s.value as T));
+      s.addEventListener('pointerdown', (e) => e.stopPropagation());
+      return s;
+    };
+    const items: [ItemKind | '', string][] = [['', 'пусто'], ['long_sword', 'длинный меч'], ['short_sword', 'короткий меч'], ['hammer', 'молот'], ['round_shield', 'щит']];
+    const behaviors = (Object.keys(BEHAVIORS) as Behavior[]).filter((b) => b !== 'hero').map((b) => [b, BEHAVIORS[b].name] as [Behavior, string]);
+    const chk = (label: string, get: () => boolean, set: (v: boolean) => void) => {
+      const i = h('input', { type: 'checkbox' }) as HTMLInputElement;
+      i.checked = get();
+      i.addEventListener('change', () => set(i.checked));
+      i.addEventListener('pointerdown', (e) => e.stopPropagation());
+      return h('label', { class: 'toggle' }, label, i);
+    };
+    const panel = h('div', { class: 'panel' },
+      h('h2', {}, 'Тренировка'),
+      h('h3', {}, 'Соперник'),
+      h('div', { class: 'row between' }, 'Боец', sel(behaviors, () => c.behavior, (v) => (c.behavior = v))),
+      h('div', { class: 'row between', style: 'margin-top:6px' }, 'Стойкость', sel([['0', '0 · обычный'], ['1', 'I · упорный'], ['2', 'II · ветеран']] as [string, string][], () => String(c.resilience), (v) => (c.resilience = Number(v) as Resilience))),
+      h('div', { class: 'row between', style: 'margin-top:6px' }, 'Левая рука', sel(items, () => c.left, (v) => (c.left = v))),
+      h('div', { class: 'row between', style: 'margin-top:6px' }, 'Правая рука', sel(items, () => c.right, (v) => (c.right = v))),
+      h('div', { class: 'row between', style: 'margin-top:6px' }, 'Ведущая рука', sel([['right', 'правая'], ['left', 'левая']] as ['left' | 'right', string][], () => c.dominant, (v) => (c.dominant = v))),
+      h('h3', {}, 'Броня по зонам'),
+      chk('Нагрудник', () => c.armorChest, (v) => (c.armorChest = v)),
+      chk('Наплечник левый', () => c.armorPauldronL, (v) => (c.armorPauldronL = v)),
+      chk('Наплечник правый', () => c.armorPauldronR, (v) => (c.armorPauldronR = v)),
+      chk('Пассивный (без ИИ)', () => c.passive, (v) => (c.passive = v)),
+      h('h3', {}, 'Герой'),
+      h('div', { class: 'row between' }, 'Ведущая рука героя', sel([['right', 'правая'], ['left', 'левая']] as ['left' | 'right', string][], () => c.heroDominant, (v) => (c.heroDominant = v))),
+      h('div', { class: 'row between', style: 'margin-top:6px' }, 'Арена', sel([['yard', 'Двор'], ['foundry', 'Литейный зал'], ['terrace', 'Терраса']] as [ArenaId, string][], () => c.arena, (v) => (c.arena = v))),
+      h('div', { class: 'row', style: 'margin-top:14px' },
+        button('Начать', 'btn accent', () => this.startTraining()),
+        button('Назад', 'btn secondary', () => this.showMenu())),
+    );
+    this.setScreen('training', h('div', { class: 'screen dim' }, panel));
+  }
+
+  private trainingSpec(): FighterSpec {
+    const c = this.trainingCfg;
+    const armor: { segment: string; item: 'chest_plate' | 'pauldron' }[] = [];
+    if (c.armorChest) armor.push({ segment: 'chest', item: 'chest_plate' });
+    if (c.armorPauldronL) armor.push({ segment: 'upperArm.left', item: 'pauldron' });
+    if (c.armorPauldronR) armor.push({ segment: 'upperArm.right', item: 'pauldron' });
+    return {
+      id: 'opponent', behavior: c.behavior, resilience: c.resilience, dominantHand: c.dominant,
+      equipment: { left: c.left || null, right: c.right || null }, armor,
+    };
+  }
+
+  startTraining(): void {
+    this.disposeMenuScene();
+    const c = this.trainingCfg;
+    const cfg: BattleConfig = {
+      arena: c.arena, label: 'Тренировка', training: true,
+      setup: { hero: this.heroSpec(c.heroDominant), waves: [{ enemies: [this.trainingSpec()] }], maxAttackers: 1, seed: 7, passiveEnemies: c.passive },
+    };
+    this.beginBattle(cfg);
+    this.buildBench();
+  }
+
+  startMission(id: number): void {
+    this.disposeMenuScene();
+    const m = missionById(id);
+    this.save.data.lastMission = m.id;
+    this.save.save();
+    const cfg: BattleConfig = {
+      arena: m.arena, label: `Бой ${String(m.id).padStart(2, '0')}`, missionId: m.id,
+      tutorial: m.id === 1 ? 'm1' : m.id === 3 ? 'm3' : m.id === 5 ? 'm5' : null,
+      setup: { hero: this.heroSpec(), waves: m.waves, maxAttackers: m.maxAttackers, seed: 100 + m.id },
+    };
+    this.beginBattle(cfg);
+  }
+
+  private beginBattle(cfg: BattleConfig): void {
+    this.endBattle();
+    this.setScreen('battle', null);
+    this.battle = new Battle(cfg, this.renderer, this.audio, this.input, this.ui, {
+      onOutcome: (b) => this.showResult(b),
+      onPause: () => this.openPause(),
+    }, this.save.data.settings);
+    this.input.enabled = true;
+  }
+
+  private endBattle(): void {
+    this.benchEl?.remove();
+    this.benchEl = null;
+    if (this.battle) {
+      this.battle.dispose();
+      this.battle = null;
+    }
+    this.input.cancel();
+  }
+
+  private showOverlay(el: HTMLElement): void {
+    this.closeOverlay();
+    this.overlayEl = el;
+    this.ui.append(el);
+  }
+
+  openPause(): void {
+    const b = this.battle;
+    if (!b) return;
+    b.setPaused(true);
+    this.input.enabled = false;
+    const resume = () => {
+      this.closeOverlay();
+      b.setPaused(false);
+      this.input.enabled = true;
+    };
+    const el = h('div', { class: 'screen dim' },
+      h('div', { class: 'panel' },
+        h('h2', {}, 'Пауза'),
+        h('div', { class: 'row' },
+          button('Продолжить', 'btn accent', resume),
+          button('Повторить', 'btn secondary', () => {
+            this.closeOverlay();
+            b.restart();
+            this.input.enabled = true;
+          }),
+          button('Выйти', 'btn secondary', () => this.showMenu()),
+        ),
+        h('h3', {}, 'Настройки'),
+        ...this.settingsControls(),
+      ),
+    );
+    this.showOverlay(el);
+  }
+
+  private showResult(b: Battle): void {
+    const o = b.enc.outcome!;
+    b.hud.setVisible(false);
+    const title = o === 'victory' ? 'Победа' : o === 'defeat' ? 'Поражение' : 'Ничья';
+    const mid = b.cfg.missionId;
+    if (o === 'victory' && mid) {
+      const m = missionById(mid);
+      this.save.completeMission(mid, m.unlock);
+    }
+    this.input.enabled = false;
+    const again = () => {
+      this.closeOverlay();
+      b.restart();
+      b.hud.setVisible(true);
+      this.input.enabled = true;
+    };
+    const buttons: HTMLElement[] = [];
+    if (o === 'victory' && mid && mid < 12) {
+      buttons.push(button('Дальше', 'btn accent', () => this.startMission(mid + 1)));
+      buttons.push(button('Повторить', 'btn secondary', again));
+    } else {
+      buttons.push(button('Ещё раз', 'btn accent', again));
+    }
+    buttons.push(button('Оружие', 'btn secondary', () => this.showWeapons()));
+    buttons.push(button('Меню', 'btn secondary', () => this.showMenu()));
+    const unlocked = o === 'victory' && mid ? missionById(mid).unlock : undefined;
+    const el = h('div', { class: 'screen' },
+      h('div', { class: 'result-title' }, title),
+      h('div', { class: 'result-line' }, b.enc.decisive),
+      unlocked ? h('div', { class: 'result-line' }, `Открыто оружие: ${ITEM_PROFILES[unlocked].name}`) : null,
+      o === 'victory' && mid === 12 ? h('div', { class: 'result-line' }, 'Кампания пройдена!') : null,
+      h('div', { class: 'menu-buttons' }, ...buttons),
+    );
+    this.showOverlay(el);
+  }
+
+  /** Панель стенда в тренировке: события на сегментах, шаг, запись ввода. */
+  private buildBench(): void {
+    const b = this.battle;
+    if (!b) return;
+    const foe = () => b.enc.enemies[0];
+    const hero = () => b.hero;
+    const sev = (who: () => import('../sim/fighter/Fighter').Fighter, seg: SegId) => () => {
+      const f = who();
+      if (f) b.sim.combat.forceSever(f, seg);
+    };
+    const dis = (who: () => import('../sim/fighter/Fighter').Fighter, hand: LimbSide) => () => {
+      const f = who();
+      if (f) b.sim.combat.forceDisarm(f, hand);
+    };
+    const el = h('div', { class: 'bench' },
+      button('Сброс', '', () => {
+        b.restart();
+        this.input.enabled = true;
+      }),
+      button('Пауза', '', () => this.openPause()),
+      button('Шаг: выкл', '', () => {
+        b.stepMode = !b.stepMode;
+        (el.children[2] as HTMLElement).textContent = b.stepMode ? 'Шаг: вкл' : 'Шаг: выкл';
+      }),
+      button('+1 тик', '', () => b.requestStep()),
+      button('Запись', '', () => {
+        if (b.recording) {
+          b.replay = null;
+          (el.children[4] as HTMLElement).textContent = `Записано ${b.recording.length}`;
+          localStorage.setItem('ik.rec', JSON.stringify(b.recording.map((i) => ({ ...i, dir: [i.dir.x, i.dir.z] }))));
+          b.recording = null;
+        } else {
+          b.restart();
+          b.recording = [];
+          (el.children[4] as HTMLElement).textContent = 'Стоп записи';
+        }
+      }),
+      button('Повтор', '', () => {
+        try {
+          const raw = JSON.parse(localStorage.getItem('ik.rec') ?? '[]') as { dir: [number, number] }[];
+          b.restart();
+          b.replay = raw.map((r) => ({ ...(r as object), dir: new THREE.Vector3(r.dir[0], 0, r.dir[1]) }) as unknown as import('../sim/fighter/Intent').Intent);
+        } catch {
+          /* ignore */
+        }
+      }),
+      h('div', { class: 'small', style: 'text-align:right;font-weight:800' }, 'Соперник'),
+      button('Отсечь лев. руку', '', sev(foe, 'upperArmL')),
+      button('Отсечь пр. руку', '', sev(foe, 'upperArmR')),
+      button('Отсечь лев. ногу', '', sev(foe, 'thighL')),
+      button('Отсечь пр. ногу', '', sev(foe, 'thighR')),
+      button('Выбить пр.', '', dis(foe, 'R')),
+      button('Выбить лев.', '', dis(foe, 'L')),
+      h('div', { class: 'small', style: 'text-align:right;font-weight:800' }, 'Герой'),
+      button('Отсечь лев. руку', '', sev(hero, 'upperArmL')),
+      button('Отсечь пр. руку', '', sev(hero, 'upperArmR')),
+      button('Отсечь лев. ногу', '', sev(hero, 'thighL')),
+      button('Отсечь пр. ногу', '', sev(hero, 'thighR')),
+      button('Выбить оружие', '', dis(hero, hero().dominant)),
+    );
+    this.benchEl = el;
+    this.ui.append(el);
+  }
+}

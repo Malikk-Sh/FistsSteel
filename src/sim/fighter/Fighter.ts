@@ -1,0 +1,329 @@
+import { Vector3 } from 'three';
+import { BodyCache } from '../physics';
+import { Ragdoll } from '../body/Ragdoll';
+import {
+  ARM_CHAIN, CORE_SEGS, LEG_CHAIN, LimbSide, SEG_IDS, SegId, Skeleton, buildSkeleton,
+} from '../body/skeleton';
+import { Item } from '../items/Item';
+import { ArmorKind, ARMOR_PROFILES, ItemKind, ItemProfile } from '../items/profiles';
+import { Arms } from './Arms';
+import { CapResult, FighterStatus, evaluateCapabilities, isWeapon } from './capabilities';
+import { GestureEvents, GestureTracker, Intent, makeIntent } from './Intent';
+import { Motor } from './Motor';
+import { servoItem } from './ItemServo';
+import { BEHAVIORS, BehaviorInfo, FighterSpec, armorList, dominantSide } from './profiles';
+import type { PhysicsWorld } from '../physics';
+
+export interface SimContext {
+  readonly arena: { radius: number };
+  readonly time: number;
+  emitStep(f: Fighter, pos: Vector3): void;
+  emitHop(f: Fighter): void;
+  newArc(f: Fighter): void;
+  newFistArc(f: Fighter, hand: LimbSide): void;
+  newKickArc(f: Fighter, leg: LimbSide): void;
+  completePickup(f: Fighter, item: Item, hand: LimbSide): void;
+}
+
+export interface ArmorState {
+  kind: ArmorKind;
+  durability: number;
+  broken: boolean;
+}
+
+const IDLE_EV: GestureEvents = { moveStart: false, release: false, releasedMoveTime: 0, turn: 0, moving: false, moveTime: 0 };
+
+export class Fighter {
+  readonly id: number;
+  readonly team: number;
+  readonly spec: FighterSpec;
+  readonly info: BehaviorInfo;
+  readonly slot: number;
+  readonly sk: Skeleton;
+  readonly rag: Ragdoll;
+  readonly dominant: LimbSide;
+  readonly isHero: boolean;
+  readonly sim: SimContext;
+  readonly intent: Intent = makeIntent();
+  readonly gestures = new GestureTracker();
+  readonly motor: Motor;
+  readonly arms: Arms;
+  readonly hands: Record<LimbSide, Item | null> = { L: null, R: null };
+  readonly armor = new Map<SegId, ArmorState>();
+  stability = 100;
+  readonly grip: Record<LimbSide, number> = { L: 100, R: 100 };
+  readonly gripPauseUntil: Record<LimbSide, number> = { L: 0, R: 0 };
+  caps: CapResult;
+  status: FighterStatus = 'active';
+  statusReason = '';
+  statusAt = 0;
+  mainArmLost = false;
+  focus: Fighter | null = null;
+  softAimTarget: Fighter | null = null;
+  lastHitAt = -10;
+  /** Причина последнего значимого события (для журнала исхода). */
+  lastEvent = '';
+  /** Последнее событие травмы (сторона, время) для HUD. */
+  lastInjury: { seg: SegId; at: number; kind: 'cut' | 'blunt' | 'sever' } | null = null;
+  ev: GestureEvents = IDLE_EV;
+  private bodiesTmp: BodyCache[] = [];
+  private upperTmp: BodyCache[] = [];
+
+  constructor(
+    sim: SimContext, pw: PhysicsWorld, id: number, team: number, slot: number, spec: FighterSpec,
+    pos: Vector3, yaw: number, isHero = false,
+  ) {
+    this.sim = sim;
+    this.id = id;
+    this.team = team;
+    this.slot = slot;
+    this.spec = spec;
+    this.info = BEHAVIORS[spec.behavior];
+    this.isHero = isHero;
+    this.dominant = dominantSide(spec);
+    this.sk = buildSkeleton(this.info.build);
+    this.rag = new Ragdoll(pw, this.sk, slot, pos, yaw);
+    for (const a of armorList(spec)) {
+      this.armor.set(a.seg, { kind: a.item, durability: ARMOR_PROFILES[a.item].durability, broken: false });
+    }
+    this.caps = this.computeCaps();
+    this.motor = new Motor(this, yaw);
+    this.arms = new Arms(this);
+    this.intent.dir.set(Math.sin(yaw), 0, Math.cos(yaw));
+  }
+
+  get name(): string {
+    return this.spec.name ?? this.info.name;
+  }
+
+  armOk(s: LimbSide): boolean {
+    for (const id of ARM_CHAIN[s]) {
+      const g = this.rag.seg[id];
+      if (!g.attached || g.actuator === 'off') return false;
+    }
+    return this.rag.seg.chest.attached;
+  }
+
+  legOk(s: LimbSide): boolean {
+    for (const id of LEG_CHAIN[s]) {
+      const g = this.rag.seg[id];
+      if (!g.attached || g.actuator === 'off') return false;
+    }
+    return true;
+  }
+
+  legCount(): number {
+    return (this.legOk('L') ? 1 : 0) + (this.legOk('R') ? 1 : 0);
+  }
+  armCount(): number {
+    return (this.armOk('L') ? 1 : 0) + (this.armOk('R') ? 1 : 0);
+  }
+
+  legChain(s: LimbSide): SegId[] {
+    return LEG_CHAIN[s];
+  }
+
+  canLocomote(): boolean {
+    return this.status === 'active' && this.caps.move !== 'none';
+  }
+
+  weaponProfile(): ItemProfile | null {
+    const h = this.caps.weaponHand;
+    if (!h) return null;
+    return this.hands[h]?.profile ?? null;
+  }
+
+  heldKinds(): Record<LimbSide, ItemKind | null> {
+    return { L: this.hands.L?.profile.kind ?? null, R: this.hands.R?.profile.kind ?? null };
+  }
+
+  computeCaps(): CapResult {
+    return evaluateCapabilities({
+      resilience: this.spec.resilience,
+      specialist: this.info.weaponSpecialist,
+      dominant: this.dominant,
+      armOk: { L: this.armOk('L'), R: this.armOk('R') },
+      legOk: { L: this.legOk('L'), R: this.legOk('R') },
+      held: this.heldKinds(),
+      stability: this.stability,
+      mainArmLost: this.mainArmLost,
+    });
+  }
+
+  /** Пересчитать функции после изменения тела/экипировки. Возвращает true при смене статуса. */
+  refreshCaps(t: number): boolean {
+    if (!this.armOk(this.dominant)) {
+      const lostForGood = ARM_CHAIN[this.dominant].some((id) => !this.rag.seg[id].attached || this.rag.seg[id].actuator === 'off');
+      if (lostForGood) this.mainArmLost = true;
+    }
+    const prevWeapon = this.caps.weaponHand;
+    const prevMove = this.caps.move;
+    this.caps = this.computeCaps();
+    if (prevWeapon !== this.caps.weaponHand || prevMove !== this.caps.move) this.arms.interrupt();
+    if (this.status === 'active' && this.caps.status !== 'active') {
+      this.status = this.caps.status;
+      this.statusReason = this.caps.reason;
+      this.statusAt = t;
+      // сдавшийся или выбывший бросает предметы
+      for (const s of ['L', 'R'] as LimbSide[]) if (this.hands[s]) this.releaseItem(s, t);
+      this.caps = this.computeCaps();
+      return true;
+    }
+    return false;
+  }
+
+  equip(item: Item, hand: LimbSide, snap: boolean): void {
+    const hd = this.rag.seg[ARM_CHAIN[hand][2]];
+    if (!hd.attached) return;
+    item.attach(hd.cache.body, hd.cache.rot, hd.cache.pos, { fighterId: this.id, slot: this.slot, hand }, snap);
+    this.hands[hand] = item;
+    this.rag.extra[hd.id].push(item.cache);
+    this.grip[hand] = 100;
+  }
+
+  releaseItem(hand: LimbSide, t: number): Item | null {
+    const item = this.hands[hand];
+    if (!item) return null;
+    item.release(t);
+    const hd = ARM_CHAIN[hand][2];
+    const list = this.rag.extra[hd];
+    const i = list.indexOf(item.cache);
+    if (i >= 0) list.splice(i, 1);
+    this.hands[hand] = null;
+    this.arms.interrupt();
+    return item;
+  }
+
+  coreBodies(): BodyCache[] {
+    const out = this.bodiesTmp;
+    out.length = 0;
+    for (const id of CORE_SEGS) if (this.rag.seg[id].attached) out.push(this.rag.seg[id].cache);
+    return out;
+  }
+
+  /** Тело выше ног: ядро, руки, предметы в руках. */
+  upperBodies(): BodyCache[] {
+    const out = this.upperTmp;
+    out.length = 0;
+    for (const id of SEG_IDS) {
+      if (id.startsWith('thigh') || id.startsWith('shin') || id.startsWith('foot')) continue;
+      const s = this.rag.seg[id];
+      if (!s.attached) continue;
+      out.push(s.cache);
+      for (const e of this.rag.extra[id]) out.push(e);
+    }
+    return out;
+  }
+
+  upperMass(): number {
+    let m = 0;
+    for (const b of this.upperBodies()) m += b.mass;
+    return m;
+  }
+
+  groupMass(list: BodyCache[]): number {
+    let m = 0;
+    for (const b of list) m += b.mass;
+    return m;
+  }
+
+  groupCom(list: BodyCache[], out: Vector3): Vector3 {
+    out.set(0, 0, 0);
+    let m = 0;
+    for (const b of list) {
+      out.addScaledVector(b.com, b.mass);
+      m += b.mass;
+    }
+    return m > 0 ? out.multiplyScalar(1 / m) : out;
+  }
+
+  /** Кисть, которой можно ползти (свободная рабочая). */
+  crawlArmSide(): LimbSide | null {
+    const free = (['L', 'R'] as LimbSide[]).filter((s) => this.armOk(s) && !this.hands[s]);
+    if (free.length === 0) return null;
+    if (free.length === 1) return free[0];
+    return this.motor.crawlCycles % 2 === 0 ? 'L' : 'R';
+  }
+
+  /** Доля веса рук и предметов, которую держат мышцы рук (по каждой руке). */
+  readonly armHold: Record<LimbSide, number> = { L: 0, R: 0 };
+
+  /** Масса, которую должна нести опора корпуса: ядро + неудерживаемая часть рук. */
+  supportMass(): number {
+    let m = 0;
+    for (const id of CORE_SEGS) if (this.rag.seg[id].attached) m += this.rag.seg[id].cache.mass;
+    for (const s of ['L', 'R'] as LimbSide[]) {
+      let am = 0;
+      for (const id of ARM_CHAIN[s]) {
+        const g = this.rag.seg[id];
+        if (!g.attached) continue;
+        am += g.cache.mass;
+        for (const e of this.rag.extra[id]) am += e.mass;
+      }
+      m += am * (1 - this.armHold[s]);
+    }
+    return m;
+  }
+
+  /** Компенсация веса удерживаемых рукой частей (мышцы держат руку и предмет). */
+  private holdArms(dt: number): void {
+    const g = 11 * dt;
+    for (const s of ['L', 'R'] as LimbSide[]) {
+      const chain = ARM_CHAIN[s];
+      const ua = this.rag.seg[chain[0]];
+      let k = 0;
+      if (this.armOk(s) && this.rag.seg.chest.attached) k = Math.min(1, Math.max(0, (ua.muscleScale - 0.2) / 0.6));
+      if (this.status !== 'active') k = 0;
+      this.armHold[s] = k;
+      if (k <= 0) continue;
+      for (const id of chain) {
+        const seg = this.rag.seg[id];
+        if (!seg.attached) continue;
+        seg.cache.body.applyImpulse({ x: 0, y: seg.cache.mass * g * k, z: 0 }, true);
+        for (const e of this.rag.extra[id]) e.body.applyImpulse({ x: 0, y: e.mass * g * k, z: 0 }, true);
+      }
+    }
+  }
+
+  /** Обновление перед физическим шагом. */
+  prePhysics(dt: number, t: number): void {
+    this.ev = this.status === 'active' ? this.gestures.update(t, this.intent) : IDLE_EV;
+    this.motor.update(dt, t);
+    this.arms.update(dt, t, this.ev);
+    this.holdArms(dt);
+    servoItem(this, 'L', dt);
+    servoItem(this, 'R', dt);
+    this.rag.applyMuscles(dt);
+    for (const s of ['L', 'R'] as LimbSide[]) {
+      const it = this.hands[s];
+      if (it) it.updateGrip(dt);
+      if (t >= this.gripPauseUntil[s]) this.grip[s] = Math.min(100, this.grip[s] + 18 * dt);
+    }
+    for (const id of SEG_IDS) {
+      const g = this.rag.seg[id];
+      if (g.actuator === 'weak' && t >= g.weakTimer) g.actuator = 'ok';
+      if (g.load > 0 && t >= g.loadPause) g.load = Math.max(0, g.load - 15 * dt);
+    }
+  }
+
+  /** Расстояние между тазами по земле. */
+  distTo(o: Fighter): number {
+    const a = this.rag.seg.pelvis.cache.pos;
+    const b = o.rag.seg.pelvis.cache.pos;
+    return Math.hypot(a.x - b.x, a.z - b.z);
+  }
+
+  pelvisPos(): Vector3 {
+    return this.rag.seg.pelvis.cache.pos;
+  }
+
+  isThreat(): boolean {
+    return this.status === 'active';
+  }
+
+  dispose(): void {
+    this.rag.dispose();
+  }
+}
+
+export { isWeapon };

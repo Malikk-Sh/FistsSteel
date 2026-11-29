@@ -1,0 +1,268 @@
+import * as THREE from 'three';
+import { Simulation, SimEvent } from '../sim/Simulation';
+import { Item } from '../sim/items/Item';
+import { ArenaId, ARENA_THEMES, buildArena } from './arenas';
+import { CameraRig } from './CameraRig';
+import { Particles, Trail, makeBlobTexture } from './Effects';
+import { FighterView } from './FighterView';
+import { buildItemMesh } from './itemModels';
+
+interface ItemView {
+  item: Item;
+  group: THREE.Group;
+  trail: Trail | null;
+}
+
+export type Quality = 'high' | 'low';
+
+const _p = new THREE.Vector3();
+const _q = new THREE.Quaternion();
+const _a = new THREE.Vector3();
+const _b = new THREE.Vector3();
+
+export class GameRenderer {
+  readonly renderer: THREE.WebGLRenderer;
+  readonly scene = new THREE.Scene();
+  readonly rig: CameraRig;
+  readonly particles = new Particles(700);
+  private arena: THREE.Group | null = null;
+  private arenaId: ArenaId | null = null;
+  private hemi: THREE.HemisphereLight;
+  private sun: THREE.DirectionalLight;
+  private fill: THREE.PointLight;
+  private fighters = new Map<number, FighterView>();
+  private items = new Map<number, ItemView>();
+  private blobTex = makeBlobTexture();
+  private sim: Simulation | null = null;
+  quality: Quality = 'high';
+  hitMarks = true;
+  heroId = -1;
+  private time = 0;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.rig = new CameraRig(1);
+    this.hemi = new THREE.HemisphereLight(0xffffff, 0x888888, 1);
+    this.sun = new THREE.DirectionalLight(0xffffff, 2);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    const sc = this.sun.shadow.camera;
+    sc.left = -9; sc.right = 9; sc.top = 9; sc.bottom = -9; sc.near = 1; sc.far = 40;
+    this.sun.shadow.bias = -0.0006;
+    this.sun.shadow.normalBias = 0.02;
+    this.fill = new THREE.PointLight(0xff9a50, 0, 30, 1.6);
+    this.scene.add(this.hemi, this.sun, this.sun.target, this.fill);
+    this.scene.add(this.particles.points);
+    this.resize();
+  }
+
+  setQuality(q: Quality): void {
+    this.quality = q;
+    const dpr = Math.min(window.devicePixelRatio || 1, q === 'high' ? 2 : 1.25);
+    this.renderer.setPixelRatio(dpr);
+    this.sun.shadow.mapSize.set(q === 'high' ? 2048 : 1024, q === 'high' ? 2048 : 1024);
+    if (this.sun.shadow.map) {
+      this.sun.shadow.map.dispose();
+      (this.sun.shadow as unknown as { map: null }).map = null;
+    }
+    this.resize();
+  }
+
+  setArena(id: ArenaId, radius: number): void {
+    if (this.arenaId === id && this.arena) return;
+    if (this.arena) {
+      this.arena.traverse((o) => {
+        const m = o as THREE.Mesh;
+        m.geometry?.dispose();
+        const mat = m.material as THREE.Material | undefined;
+        if (mat) {
+          const mm = mat as THREE.MeshStandardMaterial;
+          mm.map?.dispose();
+          mat.dispose();
+        }
+      });
+      this.scene.remove(this.arena);
+    }
+    this.arenaId = id;
+    this.arena = buildArena(id, radius);
+    this.scene.add(this.arena);
+    const th = ARENA_THEMES[id];
+    this.scene.background = new THREE.Color(th.background);
+    this.scene.fog = new THREE.Fog(th.fog[0], th.fog[1], th.fog[2]);
+    this.hemi.color.set(th.hemiSky);
+    this.hemi.groundColor.set(th.hemiGround);
+    this.hemi.intensity = th.hemiIntensity;
+    this.sun.color.set(th.sun);
+    this.sun.intensity = th.sunIntensity;
+    this.sun.position.set(th.sunDir[0] * 14, th.sunDir[1] * 14, th.sunDir[2] * 14);
+    this.fill.intensity = id === 'foundry' ? 18 : 0;
+    this.fill.position.set(-7, 2.5, -3);
+  }
+
+  /** Привязать к новому миру: пересоздать представления. */
+  attach(sim: Simulation): void {
+    this.detach();
+    this.sim = sim;
+    this.syncViews();
+  }
+
+  detach(): void {
+    for (const fv of this.fighters.values()) fv.dispose();
+    this.fighters.clear();
+    for (const iv of this.items.values()) this.disposeItem(iv);
+    this.items.clear();
+    this.particles.clear();
+    this.sim = null;
+  }
+
+  private disposeItem(iv: ItemView): void {
+    iv.group.traverse((o) => {
+      const m = o as THREE.Mesh;
+      m.geometry?.dispose();
+      const mat = m.material as THREE.Material | undefined;
+      mat?.dispose();
+    });
+    iv.group.removeFromParent();
+    if (iv.trail) {
+      iv.trail.mesh.geometry.dispose();
+      (iv.trail.mesh.material as THREE.Material).dispose();
+      iv.trail.mesh.removeFromParent();
+    }
+  }
+
+  private syncViews(): void {
+    const sim = this.sim;
+    if (!sim) return;
+    const alive = new Set<number>();
+    for (const f of sim.fighters) {
+      alive.add(f.id);
+      if (!this.fighters.has(f.id)) {
+        const fv = new FighterView(f, this.blobTex);
+        fv.setHitMarks(this.hitMarks);
+        this.fighters.set(f.id, fv);
+        this.scene.add(fv.root);
+      }
+    }
+    for (const [id, fv] of this.fighters) {
+      if (!alive.has(id)) {
+        fv.dispose();
+        this.fighters.delete(id);
+      }
+    }
+    const aliveItems = new Set<number>();
+    for (const it of sim.items) {
+      if (it.removed) continue;
+      aliveItems.add(it.id);
+      if (!this.items.has(it.id)) {
+        const m = buildItemMesh(it.profile, this.quality);
+        const trail = it.profile.category === 'weapon' ? new Trail(it.profile.kind === 'hammer' ? 0xffd2a0 : 0xfff1d8) : null;
+        if (trail) this.scene.add(trail.mesh);
+        this.scene.add(m.group);
+        this.items.set(it.id, { item: it, group: m.group, trail });
+      }
+    }
+    for (const [id, iv] of this.items) {
+      if (!aliveItems.has(id)) {
+        this.disposeItem(iv);
+        this.items.delete(id);
+      }
+    }
+  }
+
+  fighterView(id: number): FighterView | undefined {
+    return this.fighters.get(id);
+  }
+
+  setHitMarks(on: boolean): void {
+    this.hitMarks = on;
+    for (const fv of this.fighters.values()) fv.setHitMarks(on);
+  }
+
+  /** Реакция на события симуляции: искры, вспышки, тряска. */
+  handleEvents(events: SimEvent[]): void {
+    for (const e of events) {
+      switch (e.type) {
+        case 'clash': {
+          const n = e.parry ? 26 : e.material === 'metal' ? 12 : 6;
+          const col = e.parry ? 0xfff3b0 : e.material === 'metal' ? 0xffd27a : 0xd9b38a;
+          this.particles.burst(e.pos, n, col, e.parry ? 5.5 : 3.5, { size: e.parry ? 0.07 : 0.05, life: e.parry ? 0.45 : 0.3, gravity: 6 });
+          if (e.parry) this.rig.shake(0.05);
+          if (e.attacker === this.heroId || e.defender === this.heroId) this.rig.shake(0.03 * e.intensity);
+          break;
+        }
+        case 'hit': {
+          const fv = this.fighters.get(e.fighter);
+          fv?.flash(e.seg, Math.min(1, 0.4 + e.intensity));
+          if (this.hitMarks) {
+            const col = e.armored ? 0xd8dde3 : e.dmg === 'cut' ? 0xb8483a : 0xc9b8a0;
+            this.particles.burst(e.pos, e.armored ? 10 : 8, col, 2.4, { size: 0.045, life: 0.35, gravity: 9, up: 0.5 });
+          }
+          if (e.dmg === 'blunt') this.particles.burst(e.pos, 6, 0xcfc3ae, 1.5, { size: 0.08, life: 0.5, gravity: 1, drag: 3 });
+          this.rig.shake((e.dmg === 'blunt' ? 0.09 : 0.05) * Math.min(1.4, e.intensity));
+          break;
+        }
+        case 'sever': {
+          if (this.hitMarks) this.particles.burst(e.pos, 14, 0xa8392e, 3, { size: 0.05, life: 0.45, gravity: 10, up: 0.6 });
+          else this.particles.burst(e.pos, 10, 0xe6dccb, 2.5, { size: 0.05, life: 0.4, gravity: 8 });
+          this.rig.shake(0.08);
+          break;
+        }
+        case 'fall':
+          this.particles.burst(e.pos, 10, 0xcdbfa6, 1.2, { size: 0.12, life: 0.7, gravity: 0.5, drag: 2.5, up: 0.2 });
+          break;
+        case 'armorBreak':
+          this.particles.burst(e.pos, 16, 0xdfe5ec, 3, { size: 0.05, life: 0.5, gravity: 9 });
+          break;
+        case 'disarm':
+          this.particles.burst(e.pos, 10, 0xffe0a0, 3, { size: 0.05, life: 0.35, gravity: 8 });
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  resize(): void {
+    const c = this.renderer.domElement;
+    const w = c.clientWidth || window.innerWidth;
+    const h = c.clientHeight || window.innerHeight;
+    this.renderer.setSize(w, h, false);
+    this.rig.setAspect(w / Math.max(h, 1));
+    this.particles.setScale(h * this.renderer.getPixelRatio() * 0.9);
+  }
+
+  render(alpha: number, dt: number, simTime: number): void {
+    this.time += dt;
+    const sim = this.sim;
+    if (sim) {
+      this.syncViews();
+      for (const fv of this.fighters.values()) fv.sync(alpha, dt);
+      for (const iv of this.items.values()) {
+        const c = iv.item.cache;
+        _p.copy(c.prevPos).lerp(c.pos, alpha);
+        _q.copy(c.prevRot).slerp(c.rot, alpha);
+        iv.group.position.copy(_p);
+        iv.group.quaternion.copy(_q);
+        if (iv.trail) {
+          const prof = iv.item.profile;
+          _a.copy(prof.activeA).lerp(prof.activeB, 0.35).applyQuaternion(_q).add(_p);
+          _b.copy(prof.activeB).applyQuaternion(_q).add(_p);
+          const active = iv.item.held && iv.item.tipSpeed > 6;
+          iv.trail.push(_a, _b, simTime + alpha / 60, active);
+        }
+      }
+    }
+    this.particles.update(dt);
+    this.renderer.render(this.scene, this.rig.camera);
+  }
+
+  dispose(): void {
+    this.detach();
+    this.renderer.dispose();
+  }
+}

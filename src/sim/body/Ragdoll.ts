@@ -1,0 +1,386 @@
+import RAPIER from '@dimforge/rapier3d-compat';
+import { Quaternion, Vector3 } from 'three';
+import { BodyCache, PhysicsWorld } from '../physics';
+import { DEBRIS_GROUPS, fighterGroups } from '../constants';
+import { Sym3, rotVecFromQuat, quatFromYaw } from '../math';
+import { SEG_IDS, SegDef, SegId, Skeleton, subtreeOf } from './skeleton';
+
+export type ActuatorState = 'ok' | 'weak' | 'off';
+
+export class Segment {
+  readonly id: SegId;
+  readonly def: SegDef;
+  readonly cache: BodyCache;
+  readonly collider: RAPIER.Collider;
+  joint: RAPIER.ImpulseJoint | null = null;
+  /** Связан ли сегмент с тазом своего бойца. */
+  attached = true;
+  /** Сегмент — место разреза (на нём рисуется заглушка стыка со стороны родителя). */
+  cutHere = false;
+  readonly relTarget = new Quaternion();
+  /** Множитель силы привода на текущий тик (задаёт контроллер позы). */
+  muscleScale = 1;
+  actuator: ActuatorState = 'ok';
+  weakTimer = 0;
+  integrity = 100;
+  load = 0;
+  loadPause = 0;
+  readonly anchorParent = new Vector3();
+  readonly anchorSelf = new Vector3();
+  /** Ось шарнира в локальных координатах родителя (для колена/локтя). */
+  readonly hingeAxis = new Vector3(1, 0, 0);
+
+  constructor(id: SegId, def: SegDef, cache: BodyCache, collider: RAPIER.Collider) {
+    this.id = id;
+    this.def = def;
+    this.cache = cache;
+    this.collider = collider;
+  }
+
+  get pos(): Vector3 {
+    return this.cache.pos;
+  }
+  get rot(): Quaternion {
+    return this.cache.rot;
+  }
+}
+
+const _e = new Vector3();
+const _w = new Vector3();
+const _dw = new Vector3();
+const _r = new Vector3();
+const _lin = new Vector3();
+const _ang = new Vector3();
+const _L = new Vector3();
+const _P = new Vector3();
+const _pivot = new Vector3();
+const _axis = new Vector3();
+const _q = new Quaternion();
+const _qd = new Quaternion();
+const _sym = new Sym3();
+
+export interface MuscleTuning {
+  /** Доля реактивного момента, передаваемая родителю (1 — полностью внутренняя мышца). */
+  reaction: number;
+  /** Скорость отслеживания желаемой угловой скорости, 1/с. */
+  damping?: number;
+}
+
+/**
+ * Активный рэгдолл: 16 динамических тел, шарниры Rapier и приводы.
+ * Привод — устойчивый ПД-регулятор в пространстве суставов с ограниченным усилием.
+ */
+export class Ragdoll {
+  readonly sk: Skeleton;
+  readonly pw: PhysicsWorld;
+  readonly slot: number;
+  readonly seg: Record<SegId, Segment>;
+  /** Дополнительные тела, жёстко связанные с сегментом (предметы в кисти). */
+  readonly extra: Record<SegId, BodyCache[]>;
+  /** Учитывать ли предметы кисти в приводах руки (false — предмет ведёт собственный сервопривод). */
+  readonly extraDriven: Record<SegId, boolean> = {} as Record<SegId, boolean>;
+  readonly tuning: MuscleTuning = { reaction: 0.0 };
+  private removed = false;
+
+  constructor(pw: PhysicsWorld, sk: Skeleton, slot: number, pos: Vector3, yaw: number) {
+    this.pw = pw;
+    this.sk = sk;
+    this.slot = slot;
+    const world = pw.world;
+    const rot = quatFromYaw(yaw);
+    const seg = {} as Record<SegId, Segment>;
+    const extra = {} as Record<SegId, BodyCache[]>;
+    const groups = fighterGroups(slot);
+
+    for (const id of SEG_IDS) {
+      const d = sk.defs[id];
+      const wc = d.center.clone().applyQuaternion(rot).add(pos);
+      const body = world.createRigidBody(
+        RAPIER.RigidBodyDesc.dynamic()
+          .setTranslation(wc.x, wc.y, wc.z)
+          .setRotation(rot)
+          .setLinearDamping(0.08)
+          .setAngularDamping(0.6)
+          .setCanSleep(true),
+      );
+      let cd: RAPIER.ColliderDesc;
+      const sh = d.shape;
+      if (sh.kind === 'capsule') {
+        const axis = sh.b.clone().sub(sh.a);
+        const half = axis.length() / 2;
+        const c = sh.a.clone().add(sh.b).multiplyScalar(0.5);
+        cd = RAPIER.ColliderDesc.capsule(Math.max(half, 0.001), sh.r).setTranslation(c.x, c.y, c.z);
+        if (half > 1e-4) {
+          const q = new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), axis.normalize());
+          cd.setRotation(q);
+        }
+      } else if (sh.kind === 'box') {
+        cd = RAPIER.ColliderDesc.roundCuboid(sh.h.x, sh.h.y, sh.h.z, sh.round).setTranslation(sh.c.x, sh.c.y, sh.c.z);
+      } else {
+        cd = RAPIER.ColliderDesc.ball(sh.r).setTranslation(sh.c.x, sh.c.y, sh.c.z);
+      }
+      cd.setMass(d.mass)
+        .setFriction(id.startsWith('foot') ? 1.0 : 0.7)
+        .setRestitution(0.0)
+        .setCollisionGroups(groups);
+      const collider = world.createCollider(cd, body);
+      const cache = new BodyCache(body);
+      seg[id] = new Segment(id, d, cache, collider);
+      extra[id] = [];
+    }
+    // Шарниры.
+    for (const id of SEG_IDS) {
+      const d = sk.defs[id];
+      if (!d.parent) continue;
+      const p = sk.defs[d.parent];
+      const s = seg[id];
+      s.anchorParent.copy(d.joint).sub(p.center);
+      s.anchorSelf.copy(d.joint).sub(d.center);
+      let jd: RAPIER.JointData;
+      if (d.jointType === 'hinge') {
+        jd = RAPIER.JointData.revolute(s.anchorParent, s.anchorSelf, { x: 1, y: 0, z: 0 });
+      } else {
+        jd = RAPIER.JointData.spherical(s.anchorParent, s.anchorSelf);
+      }
+      const j = world.createImpulseJoint(jd, seg[d.parent].cache.body, s.cache.body, true);
+      j.setContactsEnabled(false);
+      if (d.jointType === 'hinge' && d.hingeLimits) {
+        (j as RAPIER.RevoluteImpulseJoint).setLimits(d.hingeLimits[0], d.hingeLimits[1]);
+      }
+      s.joint = j;
+      s.relTarget.identity();
+    }
+    this.seg = seg;
+    this.extra = extra;
+  }
+
+  readAll(): void {
+    for (const id of SEG_IDS) {
+      const s = this.seg[id];
+      s.cache.read();
+      for (const e of this.extra[id]) e.read();
+    }
+  }
+
+  markStep(): void {
+    for (const id of SEG_IDS) this.seg[id].cache.markStep();
+  }
+
+  markRender(): void {
+    for (const id of SEG_IDS) this.seg[id].cache.markRender();
+  }
+
+  isAttached(id: SegId): boolean {
+    return this.seg[id].attached;
+  }
+
+  /** Тела поддерева (только прикреплённые) + предметы в кистях поддерева. */
+  subtreeBodies(id: SegId, out: BodyCache[] = []): BodyCache[] {
+    const s = this.seg[id];
+    if (!s.attached) return out;
+    out.push(s.cache);
+    if (!this.extraDriven[id]) for (const e of this.extra[id]) out.push(e);
+    for (const c of this.sk.children[id]) this.subtreeBodies(c, out);
+    return out;
+  }
+
+  /** Мировая позиция стыка сегмента с родителем (по родителю). */
+  jointWorld(id: SegId, out = new Vector3()): Vector3 {
+    const s = this.seg[id];
+    const p = this.sk.defs[id].parent;
+    if (!p) return out.copy(s.cache.com);
+    return this.seg[p].cache.localToWorld(s.anchorParent, out);
+  }
+
+  /** Мировая точка в локальных координатах сегмента. */
+  pointWorld(id: SegId, local: Vector3, out = new Vector3()): Vector3 {
+    return this.seg[id].cache.localToWorld(local, out);
+  }
+
+  /** Привести все прикреплённые сегменты в движение приводами. */
+  applyMuscles(dt: number): void {
+    for (const id of SEG_IDS) {
+      const s = this.seg[id];
+      const d = s.def;
+      if (!d.parent || !s.attached) continue;
+      const p = this.seg[d.parent];
+      if (!p.attached) continue;
+      let k = s.muscleScale;
+      if (s.actuator === 'off') continue;
+      if (s.actuator === 'weak') k *= 0.3;
+      const strength = d.strength * k;
+      if (strength <= 0.01) continue;
+      this.driveJoint(s, p, strength, d.freq, dt);
+    }
+  }
+
+  private bodiesTmp: BodyCache[] = [];
+
+  private driveJoint(s: Segment, p: Segment, strength: number, freq: number, dt: number): void {
+    // Желаемая мировая ориентация: фактический родитель * относительная цель.
+    _qd.copy(p.cache.rot).multiply(s.relTarget);
+    _q.copy(s.cache.rot).invert();
+    _qd.multiply(_q);
+    rotVecFromQuat(_qd, _e);
+    _w.subVectors(s.cache.ang, p.cache.ang);
+    if (s.def.jointType === 'hinge') {
+      _axis.copy(s.hingeAxis).applyQuaternion(p.cache.rot);
+      const ea = _e.dot(_axis);
+      const wa = _w.dot(_axis);
+      _e.copy(_axis).multiplyScalar(ea);
+      _w.copy(_axis).multiplyScalar(wa);
+    }
+    // Сервопривод скорости: желаемая относительная угловая скорость растёт с ошибкой,
+    // но не превышает ту, которую мышца успеет погасить с доступным моментом (без колебаний при насыщении).
+    const eMag = _e.length();
+    let I = 1e-3;
+    if (eMag > 1e-6) {
+      _axis.copy(_e).multiplyScalar(1 / eMag);
+      I = Math.max(this.subtreeInertiaAlong(s.id, _axis), 1e-4);
+    } else if (_w.lengthSq() > 1e-10) {
+      _axis.copy(_w).normalize();
+      I = Math.max(this.subtreeInertiaAlong(s.id, _axis), 1e-4);
+    }
+    const alpha = strength / I;
+    const kv = freq * 0.85;
+    const wd = Math.min(kv * eMag, Math.sqrt(2 * alpha * 0.75 * eMag), 38);
+    const gain = 1 - Math.exp(-(this.tuning.damping ?? 48) * dt);
+    if (eMag > 1e-6) _dw.copy(_e).multiplyScalar(wd / eMag).sub(_w).multiplyScalar(gain);
+    else _dw.copy(_w).multiplyScalar(-gain);
+    this.rotateSubtree(s.id, p, _dw, strength * dt);
+  }
+
+  /** Момент инерции поддерева относительно оси dir через стык. */
+  subtreeInertiaAlong(id: SegId, dir: Vector3): number {
+    const bodies = this.subtreeBodies(id, (this.bodiesTmp.length = 0, this.bodiesTmp));
+    this.jointWorld(id, _pivot);
+    let I = 0;
+    for (const b of bodies) {
+      _sym.reset();
+      b.addWorldInertia(_sym);
+      _sym.mulVec(dir, _ang);
+      I += dir.dot(_ang);
+      _r.subVectors(b.com, _pivot);
+      _lin.crossVectors(dir, _r);
+      I += b.mass * _lin.lengthSq();
+    }
+    return I;
+  }
+
+  /**
+   * Повернуть поддерево сегмента как жёсткое целое вокруг стыка на dω,
+   * ограничив угловой импульс maxL. Реакция передаётся родителю.
+   */
+  rotateSubtree(id: SegId, parent: Segment | null, dw: Vector3, maxL: number): void {
+    const bodies = this.subtreeBodies(id, (this.bodiesTmp.length = 0, this.bodiesTmp));
+    if (bodies.length === 0) return;
+    this.jointWorld(id, _pivot);
+    _L.set(0, 0, 0);
+    _P.set(0, 0, 0);
+    for (const b of bodies) {
+      _sym.reset();
+      b.addWorldInertia(_sym);
+      _sym.mulVec(dw, _ang);
+      _r.subVectors(b.com, _pivot);
+      _lin.crossVectors(dw, _r).multiplyScalar(b.mass);
+      _L.add(_ang);
+      _L.add(_r.cross(_lin));
+      _P.add(_lin);
+    }
+    const lmag = _L.length();
+    const scale = lmag > maxL && lmag > 1e-9 ? maxL / lmag : 1;
+    for (const b of bodies) {
+      _sym.reset();
+      b.addWorldInertia(_sym);
+      _sym.mulVec(dw, _ang).multiplyScalar(scale);
+      _r.subVectors(b.com, _pivot);
+      _lin.crossVectors(dw, _r).multiplyScalar(b.mass * scale);
+      b.body.applyTorqueImpulse(_ang, true);
+      b.body.applyImpulse(_lin, true);
+    }
+    if (parent && this.tuning.reaction > 0) {
+      const k = -scale * this.tuning.reaction;
+      _P.multiplyScalar(k);
+      _L.multiplyScalar(k);
+      parent.cache.body.applyImpulseAtPoint(_P, _pivot, true);
+      parent.cache.body.applyTorqueImpulse(_L, true);
+    }
+  }
+
+  /** Жёсткий поворот группы тел вокруг точки (внешний момент, например опорный). */
+  rotateGroup(bodies: BodyCache[], pivot: Vector3, dw: Vector3, maxL: number): number {
+    _L.set(0, 0, 0);
+    for (const b of bodies) {
+      _sym.reset();
+      b.addWorldInertia(_sym);
+      _sym.mulVec(dw, _ang);
+      _r.subVectors(b.com, pivot);
+      _lin.crossVectors(dw, _r).multiplyScalar(b.mass);
+      _L.add(_ang).add(_r.cross(_lin));
+    }
+    const lmag = _L.length();
+    const scale = lmag > maxL && lmag > 1e-9 ? maxL / lmag : 1;
+    for (const b of bodies) {
+      _sym.reset();
+      b.addWorldInertia(_sym);
+      _sym.mulVec(dw, _ang).multiplyScalar(scale);
+      _r.subVectors(b.com, pivot);
+      _lin.crossVectors(dw, _r).multiplyScalar(b.mass * scale);
+      b.body.applyTorqueImpulse(_ang, true);
+      b.body.applyImpulse(_lin, true);
+    }
+    return scale;
+  }
+
+  /** Одинаковое изменение скорости группы тел. */
+  pushGroup(bodies: BodyCache[], dv: Vector3): void {
+    for (const b of bodies) {
+      _lin.copy(dv).multiplyScalar(b.mass);
+      b.body.applyImpulse(_lin, true);
+    }
+  }
+
+  /**
+   * Отделить сегмент от родителя. Возвращает список отделённых сегментов (вся дистальная ветвь).
+   */
+  sever(id: SegId): SegId[] {
+    const s = this.seg[id];
+    if (!s.attached || !s.joint) return [];
+    this.pw.world.removeImpulseJoint(s.joint, true);
+    s.joint = null;
+    s.cutHere = true;
+    const list = subtreeOf(this.sk, id).filter((x) => this.seg[x].attached);
+    for (const x of list) {
+      const sx = this.seg[x];
+      sx.attached = false;
+      sx.collider.setCollisionGroups(DEBRIS_GROUPS);
+      sx.cache.body.setAngularDamping(1.2);
+      sx.cache.body.setLinearDamping(0.25);
+    }
+    return list;
+  }
+
+  /** Сделать все сегменты обломками (для удаления бойца без пересоздания мира). */
+  totalMass(): number {
+    let m = 0;
+    for (const id of SEG_IDS) {
+      if (this.seg[id].attached) m += this.seg[id].cache.mass;
+      for (const e of this.extra[id]) m += e.mass;
+    }
+    return m;
+  }
+
+  dispose(): void {
+    if (this.removed) return;
+    this.removed = true;
+    const world = this.pw.world;
+    for (const id of SEG_IDS) {
+      const s = this.seg[id];
+      if (s.joint) {
+        world.removeImpulseJoint(s.joint, false);
+        s.joint = null;
+      }
+    }
+    for (const id of SEG_IDS) world.removeRigidBody(this.seg[id].cache.body);
+  }
+}

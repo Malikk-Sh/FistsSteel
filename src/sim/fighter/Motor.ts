@@ -1,0 +1,768 @@
+import { Quaternion, Vector3 } from 'three';
+import {
+  BACK_SPEED_FACTOR, COMBAT_RANGE, GRAVITY, MOVE_ACCEL_TIME, MOVE_BRAKE_TIME, MOVE_SPEED,
+  SIDE_SPEED_FACTOR, SOFT_AIM_MAX, SOFT_AIM_SECTOR,
+} from '../constants';
+import {
+  approach, approachAngle, clamp, dirFromYaw, quatFromBasis, quatFromYaw, rotVecFromQuat, smoothstep, wrapAngle, yawOf,
+} from '../math';
+import { BodyCache } from '../physics';
+import { LEG_CHAIN, LimbSide, SegId, sideSign } from '../body/skeleton';
+import { makeTwoBoneResult, solveTwoBone } from '../body/ik';
+import type { Fighter } from './Fighter';
+
+export type MotorMode = 'stand' | 'fallen' | 'getup' | 'crawl' | 'down';
+
+interface Foot {
+  side: LimbSide;
+  plant: Vector3;
+  swing: boolean;
+  from: Vector3;
+  to: Vector3;
+  t: number;
+  dur: number;
+  target: Vector3;
+  grounded: boolean;
+  /** Ступня отдыхает (поднята, нога недоступна). */
+}
+
+const _v1 = new Vector3();
+const _v2 = new Vector3();
+const _v3 = new Vector3();
+const _fwd = new Vector3();
+const _q1 = new Quaternion();
+const _q2 = new Quaternion();
+const _q3 = new Quaternion();
+const _qLean = new Quaternion();
+const _X = new Vector3(1, 0, 0);
+const _Y = new Vector3(0, 1, 0);
+const _ik = makeTwoBoneResult();
+
+export class Motor {
+  readonly f: Fighter;
+  mode: MotorMode = 'stand';
+  heading: number;
+  readonly moveVel = new Vector3();
+  support = 1;
+  lean = 0;
+  /** Поворот корпуса от рук (рад, + к левому боку). */
+  twist = 0;
+  /** Приседание (м). */
+  crouch = 0;
+  crouchTarget = 0;
+  modeT = 0;
+  fallCount = 0;
+  /** Ослабление баланса после сильного удара. */
+  staggerUntil = 0;
+  readonly feet: Record<LimbSide, Foot>;
+  /** Направление для взгляда и мягкого наведения. */
+  lookAt: Vector3 | null = null;
+  /** Последний «желаемый» вектор движения (для ИИ/анимаций). */
+  readonly wantVel = new Vector3();
+  // прыжки на одной ноге
+  hopPhase: 'ground' | 'crouch' | 'air' | 'land' = 'ground';
+  hopT = 0;
+  hopCount = 0;
+  airborne = false;
+  // ползание
+  crawlArm: LimbSide | null = null;
+  crawlPhase: 'reach' | 'pull' | 'rest' = 'rest';
+  crawlT = 0;
+  readonly crawlAnchor = new Vector3();
+  crawlCycles = 0;
+  readonly crawlHandTarget = new Vector3();
+  crawlActive = false;
+  /** Пройденный путь (для отладки и проверок). */
+  distance = 0;
+  private readonly lastPelvis = new Vector3();
+
+  constructor(f: Fighter, yaw: number) {
+    this.f = f;
+    this.heading = yaw;
+    const mk = (side: LimbSide): Foot => {
+      const ank = f.rag.jointWorld(LEG_CHAIN[side][2], new Vector3());
+      ank.y = 0;
+      return {
+        side, plant: ank.clone(), swing: false, from: ank.clone(), to: ank.clone(), t: 0, dur: 0.25,
+        target: ank.clone(), grounded: true,
+      };
+    };
+    this.feet = { L: mk('L'), R: mk('R') };
+    this.lastPelvis.copy(f.rag.seg.pelvis.cache.pos);
+  }
+
+  get pelvis(): BodyCache {
+    return this.f.rag.seg.pelvis.cache;
+  }
+
+  setMode(m: MotorMode): void {
+    if (this.mode === m) return;
+    this.mode = m;
+    this.modeT = 0;
+    if (m === 'fallen') this.fallCount++;
+    if (m === 'stand') {
+      // переставить ступни под текущую позу
+      for (const s of ['L', 'R'] as LimbSide[]) {
+        const ft = this.feet[s];
+        const a = this.f.rag.jointWorld(LEG_CHAIN[s][2], _v1);
+        ft.plant.set(a.x, 0, a.z);
+        ft.swing = false;
+      }
+      this.hopPhase = 'ground';
+      this.hopT = 0;
+    }
+  }
+
+  /** Главный шаг мотора перед физикой. */
+  update(dt: number, t: number): void {
+    const f = this.f;
+    this.modeT += dt;
+    const p = this.pelvis.pos;
+    this.distance += Math.hypot(p.x - this.lastPelvis.x, p.z - this.lastPelvis.z);
+    this.lastPelvis.copy(p);
+
+    if (f.status !== 'active') {
+      this.updateDown(dt, t);
+      return;
+    }
+    const move = f.caps.move;
+    // Переходы режимов.
+    if (this.mode === 'stand') {
+      if (move === 'crawl') this.setMode('fallen');
+      else if (move === 'none' && f.legCount() === 0) this.setMode('fallen');
+      else if (this.checkFall(t)) this.setMode('fallen');
+    } else if (this.mode === 'fallen') {
+      if (move === 'crawl' && this.modeT > 0.7) this.setMode('crawl');
+      else if ((move === 'walk' || move === 'hop') && this.modeT > (f.isHero ? 0.9 : 1.2)) this.setMode('getup');
+    } else if (this.mode === 'getup') {
+      if (move !== 'walk' && move !== 'hop') this.setMode('fallen');
+      else if (this.modeT > 1.25) {
+        if (this.uprightness() > 0.75) this.setMode('stand');
+        else if (this.modeT > 2.2) this.setMode('fallen');
+      }
+    } else if (this.mode === 'crawl') {
+      if (move === 'walk' || move === 'hop') this.setMode('getup');
+    }
+
+    switch (this.mode) {
+      case 'stand':
+        this.updateStand(dt, t);
+        break;
+      case 'fallen':
+        this.updateFallen(dt);
+        break;
+      case 'getup':
+        this.updateGetup(dt);
+        break;
+      case 'crawl':
+        this.updateCrawl(dt, t);
+        break;
+      default:
+        this.updateFallen(dt);
+    }
+  }
+
+  uprightness(): number {
+    const chest = this.f.rag.seg.chest.cache;
+    return _v1.set(0, 1, 0).applyQuaternion(chest.rot).y;
+  }
+
+  private checkFall(t: number): boolean {
+    const up = this.uprightness();
+    const py = this.pelvis.pos.y;
+    const sk = this.f.sk;
+    if (up < 0.45) return true;
+    if (py < sk.standPelvisY * 0.48 && !this.airborne) return true;
+    if (t < this.staggerUntil && up < 0.7) return true;
+    return false;
+  }
+
+  /** Желаемое направление/скорость с учётом правил развёрнутости к угрозе. */
+  private computeLocomotion(dt: number, speedScale: number): { desiredHeading: number; maxSpeed: number } {
+    const f = this.f;
+    const it = f.intent;
+    const p = this.pelvis.pos;
+    let desiredHeading = this.heading;
+    let maxSpeed = 0;
+    const want = this.wantVel.set(0, 0, 0);
+    const threat = f.focus;
+    let threatDir: Vector3 | null = null;
+    let threatDist = Infinity;
+    if (threat) {
+      const tp = threat.rag.seg.pelvis.cache.pos;
+      _v3.set(tp.x - p.x, 0, tp.z - p.z);
+      threatDist = _v3.length();
+      if (threatDist > 1e-3) threatDir = _v3.clone().multiplyScalar(1 / threatDist);
+    }
+    const canMove = f.canLocomote();
+    if (canMove && it.active && it.mag > 0) {
+      const d = it.dir;
+      let factor = 1;
+      if (threatDir && threatDist < COMBAT_RANGE) {
+        const cos = d.x * threatDir.x + d.z * threatDir.z;
+        const ang = Math.acos(clamp(cos, -1, 1));
+        if (ang >= (110 * Math.PI) / 180) {
+          // шаг назад: грудь развёрнута к противнику
+          factor = BACK_SPEED_FACTOR;
+          desiredHeading = yawOf(threatDir.x, threatDir.z);
+        } else if (ang > (70 * Math.PI) / 180) {
+          factor = SIDE_SPEED_FACTOR;
+          desiredHeading = yawOf(threatDir.x, threatDir.z);
+        } else {
+          desiredHeading = yawOf(d.x, d.z);
+        }
+      } else {
+        desiredHeading = yawOf(d.x, d.z);
+      }
+      maxSpeed = MOVE_SPEED * factor * it.mag * speedScale * (f.spec.speed ?? 1);
+      want.copy(d).multiplyScalar(maxSpeed);
+      // мягкое наведение: не больше 12°
+      if (f.softAimTarget && f.arms.allowSoftAim()) {
+        const tp = f.softAimTarget.rag.seg.pelvis.cache.pos;
+        const ty = yawOf(tp.x - p.x, tp.z - p.z);
+        const dy = wrapAngle(ty - desiredHeading);
+        if (Math.abs(dy) < SOFT_AIM_SECTOR / 2) desiredHeading += clamp(dy, -SOFT_AIM_MAX, SOFT_AIM_MAX);
+      }
+    } else if (threatDir && threatDist < COMBAT_RANGE * 1.4 && canMove) {
+      // в покое разворачиваемся к ближайшей угрозе
+      const ty = yawOf(threatDir.x, threatDir.z);
+      desiredHeading = approachAngle(this.heading, ty, 3.0 * dt);
+    }
+    return { desiredHeading, maxSpeed };
+  }
+
+  private updateStand(dt: number, t: number): void {
+    const f = this.f;
+    const hop = f.caps.move === 'hop';
+    const loc = this.computeLocomotion(dt, hop ? 0.55 : 1);
+    // разгон/торможение
+    const accel = MOVE_SPEED / MOVE_ACCEL_TIME;
+    const brake = MOVE_SPEED / MOVE_BRAKE_TIME;
+    _v1.copy(this.wantVel).sub(this.moveVel);
+    const speeding = this.wantVel.lengthSq() > this.moveVel.lengthSq();
+    const maxDv = (speeding ? accel : brake) * dt;
+    if (_v1.length() > maxDv) _v1.setLength(maxDv);
+    this.moveVel.add(_v1);
+    if (f.arms.slowFactor < 1) this.moveVel.multiplyScalar(1 - (1 - f.arms.slowFactor) * 0.15);
+    // В покое корпус держится над опорой: таз мягко возвращается к центру стоп.
+    if (!hop && this.wantVel.lengthSq() < 1e-4 && this.moveVel.lengthSq() < 0.09) {
+      let n = 0;
+      _v2.set(0, 0, 0);
+      for (const s of ['L', 'R'] as LimbSide[]) {
+        if (!f.legOk(s) || this.feet[s].swing) continue;
+        _v2.add(this.feet[s].plant);
+        n++;
+      }
+      if (n === 2) {
+        _v2.multiplyScalar(0.5);
+        const p = this.pelvis.pos;
+        _v3.set(_v2.x - p.x, 0, _v2.z - p.z).multiplyScalar(2.5);
+        if (_v3.length() > 0.5) _v3.setLength(0.5);
+        this.moveVel.lerp(_v3, 1 - Math.exp(-6 * dt));
+      }
+    }
+    this.heading = approachAngle(this.heading, loc.desiredHeading, 13 * dt);
+
+    // Опора: хотя бы одна рабочая стопа у земли.
+    let grounded = 0;
+    for (const s of ['L', 'R'] as LimbSide[]) {
+      const ft = this.feet[s];
+      if (!f.legOk(s)) {
+        ft.grounded = false;
+        continue;
+      }
+      const ank = f.rag.jointWorld(LEG_CHAIN[s][2], _v1);
+      ft.grounded = ank.y < 0.24;
+      if (ft.grounded) grounded++;
+    }
+    if (hop) {
+      this.updateHop(dt, t, grounded > 0);
+    } else {
+      this.airborne = false;
+      const st = grounded > 0 ? 1 : 0;
+      this.support = approach(this.support, st, dt * 6);
+      this.updateFeetWalk(dt);
+    }
+    const speed = Math.hypot(this.moveVel.x, this.moveVel.z);
+    this.lean = approach(this.lean, clamp(speed * 0.045, 0, 0.16) + this.f.arms.leanExtra, dt * 2.5);
+    this.crouch = approach(this.crouch, this.crouchTarget, dt * 1.6);
+    this.applyRoot(dt, t, this.support);
+    this.applySpine();
+  }
+
+  /** Шаговый планировщик для двух ног. */
+  private updateFeetWalk(dt: number): void {
+    const f = this.f;
+    const p = this.pelvis.pos;
+    const speed = Math.hypot(this.moveVel.x, this.moveVel.z);
+    const fwd = dirFromYaw(this.heading, _fwd);
+    const left = _v2.set(fwd.z, 0, -fwd.x); // +X локально при heading=0
+    const width = f.sk.hipX * 1.25;
+    const stanceBack = speed < 0.4 ? 0.1 : 0.03;
+    const lead = 0.16;
+    const ideal = (s: LimbSide, out: Vector3) => {
+      const sx = sideSign(s);
+      // ведущая рука — та же сторона ноги чуть сзади (боевая стойка)
+      const z = s === f.dominant ? -stanceBack : stanceBack;
+      return out
+        .set(p.x, 0, p.z)
+        .addScaledVector(left, sx * width)
+        .addScaledVector(fwd, z)
+        .addScaledVector(this.moveVel, lead);
+    };
+    const swinging = this.feet.L.swing || this.feet.R.swing;
+    if (!swinging) {
+      let best: Foot | null = null;
+      let bestErr = 0;
+      for (const s of ['L', 'R'] as LimbSide[]) {
+        if (!f.legOk(s)) continue;
+        const ft = this.feet[s];
+        const err = ideal(s, _v1).distanceTo(ft.plant);
+        if (err > bestErr) {
+          bestErr = err;
+          best = ft;
+        }
+      }
+      const thr = speed > 0.3 ? 0.11 : 0.14;
+      if (best && bestErr > thr) {
+        const dur = clamp(0.3 - speed * 0.04, 0.16, 0.3);
+        best.swing = true;
+        best.t = 0;
+        best.dur = dur;
+        best.from.copy(best.plant);
+        ideal(best.side, best.to).addScaledVector(this.moveVel, dur * 0.55);
+        // не ставим ступню за границу арены
+        const R = f.sim.arena.radius - 0.35;
+        const r = Math.hypot(best.to.x, best.to.z);
+        if (r > R) best.to.multiplyScalar(R / r);
+      }
+    }
+    for (const s of ['L', 'R'] as LimbSide[]) {
+      const ft = this.feet[s];
+      if (!f.legOk(s)) continue;
+      if (ft.swing) {
+        ft.t += dt / ft.dur;
+        // цель приземления обновляем, пока шаг в первой половине
+        if (ft.t < 0.5) {
+          ideal(s, _v1).addScaledVector(this.moveVel, ft.dur * (1 - ft.t) * 0.55);
+          ft.to.lerp(_v1, 0.25);
+        }
+        if (ft.t >= 1) {
+          ft.swing = false;
+          ft.plant.copy(ft.to);
+          ft.t = 1;
+          this.f.sim.emitStep(this.f, ft.plant);
+        }
+        const k = smoothstep(0, 1, ft.t);
+        ft.target.lerpVectors(ft.from, ft.to, k);
+        ft.target.y = Math.sin(Math.PI * ft.t) * clamp(0.07 + speed * 0.03, 0.07, 0.15);
+      } else {
+        ft.target.copy(ft.plant);
+      }
+    }
+    this.solveLegs(fwd);
+  }
+
+  /** Прыжки на одной ноге (стойкость I и II). */
+  private updateHop(dt: number, t: number, grounded: boolean): void {
+    const f = this.f;
+    const side: LimbSide = f.legOk('L') ? 'L' : 'R';
+    const other: LimbSide = side === 'L' ? 'R' : 'L';
+    const ft = this.feet[side];
+    const p = this.pelvis.pos;
+    const fwd = dirFromYaw(this.heading, _fwd);
+    const left = _v2.set(fwd.z, 0, -fwd.x);
+    const wantsMove = this.wantVel.lengthSq() > 0.05;
+    this.hopT += dt;
+    switch (this.hopPhase) {
+      case 'ground':
+        this.airborne = false;
+        this.support = approach(this.support, grounded ? 1 : 0, dt * 6);
+        this.crouchTarget = 0.02;
+        if (wantsMove && grounded && this.hopT > 0.08) {
+          this.hopPhase = 'crouch';
+          this.hopT = 0;
+        }
+        break;
+      case 'crouch':
+        this.support = 1;
+        this.crouchTarget = 0.1;
+        if (this.hopT > 0.12) {
+          // отталкивание
+          const up = 2.1;
+          _v1.set(0, 0, 0);
+          const v = this.pelvis.lin;
+          _v1.set(this.wantVel.x * 0.85 - v.x, up - v.y, this.wantVel.z * 0.85 - v.z);
+          f.rag.pushGroup(f.upperBodies(), _v1);
+          for (const s of [f.legChain(side)]) for (const id of s) f.rag.pushGroup([f.rag.seg[id].cache], _v1.clone().multiplyScalar(0.6));
+          this.hopPhase = 'air';
+          this.hopT = 0;
+          this.airborne = true;
+          this.hopCount++;
+          f.sim.emitHop(f);
+        }
+        break;
+      case 'air':
+        this.support = 0;
+        this.crouchTarget = 0;
+        // в воздухе повторное отталкивание запрещено
+        if (this.hopT > 0.1 && grounded && this.pelvis.lin.y <= 0.3) {
+          this.hopPhase = 'land';
+          this.hopT = 0;
+          this.airborne = false;
+        } else if (this.hopT > 1.2) {
+          this.hopPhase = 'land';
+          this.hopT = 0;
+          this.airborne = false;
+        }
+        break;
+      case 'land':
+        this.support = approach(this.support, grounded ? 1 : 0, dt * 10);
+        this.crouchTarget = 0.08;
+        if (this.hopT > 0.12) {
+          this.hopPhase = 'ground';
+          this.hopT = 0;
+        }
+        break;
+    }
+    // Стопа: под тазом, со смещением к оставшейся стороне.
+    const sx = sideSign(side);
+    if (this.hopPhase === 'air') {
+      ft.target.set(p.x, 0, p.z).addScaledVector(left, sx * 0.05).addScaledVector(this.moveVel, 0.12);
+      ft.target.y = 0.06;
+    } else {
+      if (this.hopPhase === 'land' && this.hopT < dt * 1.5) {
+        ft.plant.set(p.x, 0, p.z).addScaledVector(left, sx * 0.04);
+      }
+      if (this.hopPhase === 'ground' && !wantsMove) {
+        // стоим: ступня под тазом
+        _v1.set(p.x, 0, p.z).addScaledVector(left, sx * 0.03);
+        if (_v1.distanceTo(ft.plant) > 0.18) ft.plant.lerp(_v1, 0.2);
+      }
+      ft.target.copy(ft.plant);
+    }
+    this.feet[other].target.set(p.x, 0.45, p.z).addScaledVector(fwd, -0.15).addScaledVector(left, -sx * 0.12);
+    // горизонтальная тяга таза к опорной стопе (баланс на одной ноге)
+    if (this.hopPhase !== 'air' && grounded) {
+      _v1.set(ft.plant.x - p.x, 0, ft.plant.z - p.z).addScaledVector(left, -sx * 0.02);
+      const k = wantsMove ? 0.0 : 0.5;
+      this.moveVel.lerp(_v1.multiplyScalar(4), k * dt * 4);
+    }
+    this.solveLegs(fwd);
+  }
+
+  /** Опорное управление корпусом: поза, вертикальная опора, горизонтальная тяга. */
+  applyRoot(dt: number, t: number, S: number): void {
+    if (S <= 0.001) return;
+    const f = this.f;
+    const rag = f.rag;
+    const pel = this.pelvis;
+    const stagger = t < this.staggerUntil ? 0.35 : 1;
+    // Поза таза.
+    quatFromYaw(this.heading, _q1);
+    _qLean.setFromAxisAngle(_X, this.lean);
+    _q1.multiply(_qLean);
+    _q2.copy(pel.rot).invert();
+    _q3.copy(_q1).multiply(_q2);
+    const e = rotVecFromQuat(_q3, _v1);
+    const w = pel.ang;
+    const freq = 13;
+    const kp = freq * freq, kd = 2 * freq;
+    const denom = 1 + kp * dt * dt + kd * dt;
+    const dw = _v2.copy(e).addScaledVector(w, -dt).multiplyScalar(kp).addScaledVector(w, -kd).multiplyScalar(dt / denom);
+    const core = f.coreBodies();
+    // поворот вокруг таза: бёдра остаются над стопами
+    rag.rotateGroup(core, pel.com, dw, 2600 * S * stagger * f.sk.build.strength * dt);
+
+    // Вертикаль.
+    const upperMass = f.supportMass();
+    const coreMass = f.groupMass(core);
+    const yT = f.sk.standPelvisY - this.crouch;
+    const y = pel.pos.y;
+    const vy = pel.lin.y;
+    const fv = 10;
+    const kpv = fv * fv, kdv = 2 * fv;
+    let dvy = ((kpv * (yT - y - dt * vy) - kdv * vy) * dt) / (1 + kpv * dt * dt + kdv * dt);
+    dvy = clamp(dvy, -6 * dt, 14 * dt);
+    if (this.airborne) dvy = 0;
+    const g = this.airborne ? 0 : GRAVITY * dt;
+    const totalDvY = (g + dvy) * S;
+    // Горизонталь.
+    _v3.set(this.moveVel.x - pel.lin.x, 0, this.moveVel.z - pel.lin.z);
+    const kh = 1 - Math.exp(-16 * dt);
+    _v3.multiplyScalar(kh);
+    const aMax = 28 * dt;
+    if (_v3.length() > aMax) _v3.setLength(aMax);
+    if (this.airborne) _v3.set(0, 0, 0);
+    _v3.multiplyScalar(S * stagger);
+    _v3.y = totalDvY;
+    // распределяем по ядру так, чтобы суммарный импульс соответствовал массе верхней части
+    _v3.multiplyScalar(upperMass / Math.max(coreMass, 1e-3));
+    rag.pushGroup(core, _v3);
+  }
+
+  /** Цели позвоночника и головы. */
+  applySpine(): void {
+    const f = this.f;
+    const rag = f.rag;
+    const tw = this.twist;
+    _q1.setFromAxisAngle(_Y, tw * 0.35);
+    _q2.setFromAxisAngle(_X, this.lean * 0.4 + this.f.arms.chestLean * 0.4);
+    rag.seg.lumbar.relTarget.copy(_q1).multiply(_q2);
+    _q1.setFromAxisAngle(_Y, tw * 0.65);
+    _q2.setFromAxisAngle(_X, this.lean * 0.6 + this.f.arms.chestLean * 0.6);
+    rag.seg.chest.relTarget.copy(_q1).multiply(_q2);
+    // голова смотрит на цель
+    let hy = -tw * 0.6;
+    let hp = -0.08;
+    if (this.lookAt) {
+      const head = rag.seg.head.cache.pos;
+      const chest = rag.seg.chest.cache;
+      const cy = yawOf(_v1.set(0, 0, 1).applyQuaternion(chest.rot).x, _v1.z);
+      const ty = yawOf(this.lookAt.x - head.x, this.lookAt.z - head.z);
+      hy = clamp(wrapAngle(ty - cy), -1.0, 1.0);
+      const dist = Math.hypot(this.lookAt.x - head.x, this.lookAt.z - head.z);
+      hp = clamp(Math.atan2(head.y - this.lookAt.y, Math.max(dist, 0.3)), -0.3, 0.6);
+    }
+    _q1.setFromAxisAngle(_Y, hy);
+    _q2.setFromAxisAngle(_X, hp);
+    rag.seg.head.relTarget.copy(_q1).multiply(_q2);
+    for (const id of ['lumbar', 'chest', 'head'] as SegId[]) rag.seg[id].muscleScale = this.mode === 'stand' ? 1 : rag.seg[id].muscleScale;
+  }
+
+  /** IK ног к целям ступней. */
+  solveLegs(fwd: Vector3): void {
+    const f = this.f;
+    const rag = f.rag;
+    const sk = f.sk;
+    const pel = rag.seg.pelvis.cache;
+    const pelInv = _q3.copy(pel.rot).invert();
+    for (const s of ['L', 'R'] as LimbSide[]) {
+      const [th, sn, ft] = LEG_CHAIN[s];
+      if (!rag.seg[th].attached) continue;
+      const hip = rag.jointWorld(th, _v1);
+      const foot = this.feet[s];
+      const target = _v2.copy(foot.target);
+      target.y += sk.ankleY;
+      // колено вперёд и немного наружу
+      const bend = _v3.copy(fwd).addScaledVector(_X.clone().applyQuaternion(pel.rot), sideSign(s) * 0.15);
+      solveTwoBone(hip, target, sk.thighLen, sk.shinLen, bend, 1, _ik);
+      // бедро относительно фактического таза
+      rag.seg[th].relTarget.copy(pelInv).multiply(_ik.upper);
+      const upInv = _q1.copy(_ik.upper).invert();
+      rag.seg[sn].relTarget.copy(upInv).multiply(_ik.lower);
+      // стопа: горизонтально, по курсу
+      const footYaw = this.heading + sideSign(s) * 0.12;
+      quatFromYaw(footYaw, _q2);
+      if (foot.swing) {
+        _qLean.setFromAxisAngle(_X, -0.25 * Math.sin(Math.PI * foot.t));
+        _q2.multiply(_qLean);
+      }
+      const loInv = _q1.copy(_ik.lower).invert();
+      rag.seg[ft].relTarget.copy(loInv).multiply(_q2);
+      for (const id of [th, sn, ft]) rag.seg[id].muscleScale = 1;
+    }
+  }
+
+  private updateFallen(dt: number): void {
+    const f = this.f;
+    this.support = 0;
+    this.airborne = false;
+    this.moveVel.multiplyScalar(0.9);
+    // расслабленная поза с остаточным тонусом
+    const tone = f.status === 'active' ? 0.35 : 0.12;
+    this.relaxPose(tone);
+    this.heading = yawOf(_v1.set(0, 0, 1).applyQuaternion(f.rag.seg.pelvis.cache.rot).x, _v1.z);
+  }
+
+  relaxPose(tone: number): void {
+    const rag = this.f.rag;
+    for (const id of Object.keys(rag.seg) as SegId[]) {
+      const s = rag.seg[id];
+      s.muscleScale = tone;
+      s.relTarget.identity();
+    }
+    // слегка согнутые колени и локти
+    for (const s of ['L', 'R'] as LimbSide[]) {
+      rag.seg[s === 'L' ? 'shinL' : 'shinR'].relTarget.setFromAxisAngle(_X, 0.35);
+      rag.seg[s === 'L' ? 'foreArmL' : 'foreArmR'].relTarget.setFromAxisAngle(_X, -0.5);
+    }
+  }
+
+  private updateGetup(dt: number): void {
+    const f = this.f;
+    const k = smoothstep(0.15, 1.1, this.modeT);
+    // ноги подтягиваем под таз
+    const p = this.pelvis.pos;
+    const fwd = dirFromYaw(this.heading, _fwd);
+    const left = _v2.set(fwd.z, 0, -fwd.x);
+    let grounded = 0;
+    for (const s of ['L', 'R'] as LimbSide[]) {
+      if (!f.legOk(s)) continue;
+      const ft = this.feet[s];
+      ft.swing = false;
+      ft.plant.set(p.x, 0, p.z).addScaledVector(left, sideSign(s) * f.sk.hipX * 1.2);
+      ft.target.copy(ft.plant);
+      const ank = f.rag.jointWorld(LEG_CHAIN[s][2], _v1);
+      if (ank.y < 0.3) grounded++;
+    }
+    this.moveVel.set(0, 0, 0);
+    this.crouch = (1 - k) * 0.45;
+    this.lean = (1 - k) * 0.5;
+    this.twist = 0;
+    const hop = f.caps.move === 'hop';
+    // подъём только при контакте стоп с землёй
+    this.support = grounded > 0 ? k * (hop ? 0.85 : 1) : 0;
+    this.solveLegs(fwd);
+    this.applyRoot(dt, 0, this.support);
+    this.applySpine();
+    for (const id of ['lumbar', 'chest', 'head'] as SegId[]) f.rag.seg[id].muscleScale = 0.5 + 0.5 * k;
+  }
+
+  /** Ползание: свободная кисть цепляется за поверхность и подтягивает корпус. */
+  private updateCrawl(dt: number, t: number): void {
+    const f = this.f;
+    const rag = f.rag;
+    this.support = 0;
+    this.airborne = false;
+    // направление ползания
+    const it = f.intent;
+    const wants = f.canLocomote() && it.active && it.mag > 0;
+    if (wants) this.heading = approachAngle(this.heading, yawOf(it.dir.x, it.dir.z), 2.5 * dt);
+    else if (f.focus) {
+      const tp = f.focus.rag.seg.pelvis.cache.pos;
+      const p = this.pelvis.pos;
+      this.heading = approachAngle(this.heading, yawOf(tp.x - p.x, tp.z - p.z), 1.2 * dt);
+    }
+    // корпус: ничком, поясница и грудь прямые; ноги/культи расслаблены
+    this.relaxPose(0.3);
+    for (const id of ['lumbar', 'chest'] as SegId[]) {
+      rag.seg[id].muscleScale = 0.6;
+      rag.seg[id].relTarget.identity();
+    }
+    // голова приподнята
+    rag.seg.head.relTarget.setFromAxisAngle(_X, -0.6);
+    rag.seg.head.muscleScale = 0.6;
+
+    // Лёгкое ориентирование корпуса лицом вниз и по курсу — только при опоре кистью.
+    const anchored = this.crawlPhase === 'pull';
+    const chest = rag.seg.chest.cache;
+    // целевая поза груди: лежит ничком (локальная +Y вдоль курса, +Z вниз)
+    const fwd = dirFromYaw(this.heading, _fwd);
+    const target = _q1;
+    {
+      // базис: локальная +Y — по курсу, +Z — вниз (ничком)
+      const y = _v2.copy(fwd);
+      const z = _v3.set(0, -1, 0);
+      const x = _v1.crossVectors(y, z).normalize();
+      quatFromBasis(x, y, z, target);
+    }
+    _q2.copy(chest.rot).invert();
+    _q3.copy(target).multiply(_q2);
+    const e = rotVecFromQuat(_q3, _v1);
+    const fr = 6;
+    const kp = fr * fr, kd = 2 * fr;
+    const dw = _v2.copy(e).addScaledVector(chest.ang, -dt).multiplyScalar(kp).addScaledVector(chest.ang, -kd).multiplyScalar(dt / (1 + kp * dt * dt + kd * dt));
+    const core = f.coreBodies();
+    rag.rotateGroup(core, f.groupCom(core, _v3), dw, (anchored ? 140 : 40) * dt);
+
+    // Цикл руки.
+    const arm = f.crawlArmSide();
+    this.crawlActive = !!arm && wants;
+    if (!arm) {
+      this.crawlPhase = 'rest';
+      return;
+    }
+    const two = f.armOk('L') && f.armOk('R') && !f.hands.L && !f.hands.R;
+    const shoulder = rag.jointWorld(arm === 'L' ? 'upperArmL' : 'upperArmR', new Vector3());
+    const chestH = Math.max(0.12, chest.pos.y);
+    this.crawlT += dt;
+    const reachT = two ? 0.32 : 0.42;
+    const pullT = two ? 0.38 : 0.5;
+    const restT = two ? 0.02 : 0.18;
+    if (!wants) {
+      this.crawlPhase = 'rest';
+      this.crawlHandTarget.copy(shoulder).addScaledVector(fwd, 0.25);
+      this.crawlHandTarget.y = 0.06;
+      this.crawlArm = arm;
+      return;
+    }
+    if (this.crawlArm !== arm) {
+      this.crawlArm = arm;
+      this.crawlPhase = 'reach';
+      this.crawlT = 0;
+    }
+    if (this.crawlPhase === 'rest' && this.crawlT > restT) {
+      this.crawlPhase = 'reach';
+      this.crawlT = 0;
+    }
+    if (this.crawlPhase === 'reach') {
+      const k = smoothstep(0, 1, this.crawlT / reachT);
+      this.crawlHandTarget.copy(shoulder).addScaledVector(fwd, 0.15 + 0.45 * k);
+      this.crawlHandTarget.y = 0.05 + 0.18 * Math.sin(Math.PI * k) + chestH * 0.0;
+      const hand = rag.seg[arm === 'L' ? 'handL' : 'handR'].cache.pos;
+      if (this.crawlT >= reachT && hand.y < 0.16) {
+        this.crawlPhase = 'pull';
+        this.crawlT = 0;
+        this.crawlAnchor.set(hand.x, Math.max(hand.y, 0.04), hand.z);
+      } else if (this.crawlT > reachT * 2) {
+        this.crawlPhase = 'pull';
+        this.crawlT = 0;
+        this.crawlAnchor.set(hand.x, 0.05, hand.z);
+      }
+    } else if (this.crawlPhase === 'pull') {
+      // кисть держит опору, корпус подтягивается
+      this.crawlHandTarget.copy(this.crawlAnchor);
+      const handSeg = rag.seg[arm === 'L' ? 'handL' : 'handR'].cache;
+      // удержание кисти у якоря (сцепление с поверхностью)
+      _v1.subVectors(this.crawlAnchor, handSeg.pos).multiplyScalar(12 * dt * handSeg.mass * 3);
+      handSeg.body.applyImpulse(_v1, true);
+      // подтягивание корпуса к якорю
+      _v1.set(this.crawlAnchor.x - chest.pos.x, 0, this.crawlAnchor.z - chest.pos.z);
+      const dist = _v1.length();
+      if (dist > 0.08) {
+        _v1.normalize();
+        const vel = chest.lin.x * _v1.x + chest.lin.z * _v1.z;
+        const want = 1.15 * (two ? 1 : 0.85);
+        const dv = clamp(want - vel, 0, 2.5) * (1 - Math.exp(-10 * dt));
+        rag.pushGroup(f.coreBodies(), _v1.multiplyScalar(dv));
+      }
+      if (this.crawlT >= pullT) {
+        this.crawlPhase = 'rest';
+        this.crawlT = 0;
+        this.crawlCycles++;
+      }
+    }
+  }
+
+  /** Сдался / выбыл. */
+  private updateDown(dt: number, t: number): void {
+    const f = this.f;
+    this.airborne = false;
+    if (f.status === 'surrendered' && f.legCount() >= 1 && this.mode !== 'fallen') {
+      // становится на колени: опора снижается
+      this.mode = 'down';
+      this.crouchTarget = 0.42;
+      this.crouch = approach(this.crouch, this.crouchTarget, dt * 0.8);
+      this.moveVel.multiplyScalar(0.85);
+      this.lean = approach(this.lean, 0.35, dt);
+      this.twist = 0;
+      const fwd = dirFromYaw(this.heading, _fwd);
+      const p = this.pelvis.pos;
+      const left = _v2.set(fwd.z, 0, -fwd.x);
+      for (const s of ['L', 'R'] as LimbSide[]) {
+        const ft = this.feet[s];
+        ft.swing = false;
+        ft.target.set(p.x, 0, p.z).addScaledVector(left, sideSign(s) * 0.12).addScaledVector(fwd, -0.25);
+      }
+      this.solveLegs(fwd);
+      this.support = approach(this.support, this.uprightness() > 0.6 ? 0.6 : 0, dt * 2);
+      if (this.support > 0.05) this.applyRoot(dt, t, this.support);
+      this.applySpine();
+      if (this.uprightness() < 0.5) this.mode = 'fallen';
+      return;
+    }
+    this.setMode('fallen');
+    this.updateFallen(dt);
+  }
+}

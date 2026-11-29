@@ -1,0 +1,103 @@
+import type { ItemKind } from '../sim/items/profiles';
+
+export interface Settings {
+  sound: boolean;
+  vibration: boolean;
+  hitMarks: boolean;
+  shake: number;
+  mirrorHud: boolean;
+  sensitivity: number;
+  quality: 'high' | 'low';
+}
+
+export interface SaveData {
+  version: 1;
+  /** Наибольший открытый бой (1..12). */
+  unlocked: number;
+  /** Пройденные бои. */
+  completed: number[];
+  weapon: ItemKind;
+  weapons: ItemKind[];
+  settings: Settings;
+  lastMission: number;
+  tutorialSeen: boolean;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  sound: true, vibration: true, hitMarks: true, shake: 1, mirrorHud: false, sensitivity: 1, quality: 'high',
+};
+
+export function defaultSave(): SaveData {
+  return {
+    version: 1, unlocked: 1, completed: [], weapon: 'long_sword', weapons: ['long_sword'],
+    settings: { ...DEFAULT_SETTINGS }, lastMission: 1, tutorialSeen: false,
+  };
+}
+
+const KEY = 'inertsiya-klinka.save.v1';
+const WEAPONS: ItemKind[] = ['long_sword', 'short_sword', 'hammer'];
+
+/** Проверка значений и восстановление заводских настроек при повреждении. */
+export function validateSave(raw: unknown): SaveData {
+  const d = defaultSave();
+  if (!raw || typeof raw !== 'object') return d;
+  const r = raw as Record<string, unknown>;
+  if (r.version !== 1) return d;
+  const num = (x: unknown, lo: number, hi: number, def: number) =>
+    typeof x === 'number' && Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : def;
+  d.unlocked = Math.round(num(r.unlocked, 1, 12, 1));
+  d.completed = Array.isArray(r.completed) ? (r.completed.filter((x) => typeof x === 'number' && x >= 1 && x <= 12) as number[]) : [];
+  d.weapons = Array.isArray(r.weapons) ? (r.weapons.filter((x) => WEAPONS.includes(x as ItemKind)) as ItemKind[]) : ['long_sword'];
+  if (!d.weapons.includes('long_sword')) d.weapons.unshift('long_sword');
+  d.weapon = WEAPONS.includes(r.weapon as ItemKind) && d.weapons.includes(r.weapon as ItemKind) ? (r.weapon as ItemKind) : 'long_sword';
+  d.lastMission = Math.round(num(r.lastMission, 1, 12, 1));
+  d.tutorialSeen = r.tutorialSeen === true;
+  const s = (r.settings ?? {}) as Record<string, unknown>;
+  d.settings = {
+    sound: typeof s.sound === 'boolean' ? s.sound : true,
+    vibration: typeof s.vibration === 'boolean' ? s.vibration : true,
+    hitMarks: typeof s.hitMarks === 'boolean' ? s.hitMarks : true,
+    shake: num(s.shake, 0, 1.5, 1),
+    mirrorHud: typeof s.mirrorHud === 'boolean' ? s.mirrorHud : false,
+    sensitivity: num(s.sensitivity, 0.75, 1.4, 1),
+    quality: s.quality === 'low' ? 'low' : 'high',
+  };
+  return d;
+}
+
+/** Хранилище: при запрете записи или повреждённых данных игра работает в памяти. */
+export class SaveStore {
+  data: SaveData;
+  persistent = true;
+
+  constructor() {
+    this.data = this.load();
+  }
+
+  private load(): SaveData {
+    try {
+      const s = window.localStorage.getItem(KEY);
+      if (!s) return defaultSave();
+      return validateSave(JSON.parse(s));
+    } catch {
+      this.persistent = false;
+      return defaultSave();
+    }
+  }
+
+  save(): void {
+    if (!this.persistent) return;
+    try {
+      window.localStorage.setItem(KEY, JSON.stringify(this.data));
+    } catch {
+      this.persistent = false;
+    }
+  }
+
+  completeMission(id: number, unlock?: ItemKind): void {
+    if (!this.data.completed.includes(id)) this.data.completed.push(id);
+    this.data.unlocked = Math.max(this.data.unlocked, Math.min(12, id + 1));
+    if (unlock && !this.data.weapons.includes(unlock)) this.data.weapons.push(unlock);
+    this.save();
+  }
+}
