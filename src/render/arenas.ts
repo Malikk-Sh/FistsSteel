@@ -28,8 +28,8 @@ export const ARENA_THEMES: Record<ArenaId, ArenaTheme> = {
   },
   foundry: {
     id: 'foundry', name: 'Литейный зал', background: 0x1f1c1b, fog: [0x1f1c1b, 12, 30],
-    hemiSky: 0x9aa0a8, hemiGround: 0x2a2522, hemiIntensity: 0.75, sun: 0xffc48a, sunIntensity: 2.6,
-    sunDir: [0.75, 0.85, 0.3], floor: 0x4a4d52, floorOuter: 0x34363a, line: 0x8a8f96, rim: 0x6a4b36,
+    hemiSky: 0xaab0b8, hemiGround: 0x3a3330, hemiIntensity: 1.05, sun: 0xffc48a, sunIntensity: 2.9,
+    sunDir: [0.75, 0.85, 0.3], floor: 0x5a5d63, floorOuter: 0x34363a, line: 0x8a8f96, rim: 0x6a4b36,
   },
   terrace: {
     id: 'terrace', name: 'Открытая терраса', background: 0xd6e6ee, fog: [0xe8eef0, 20, 60],

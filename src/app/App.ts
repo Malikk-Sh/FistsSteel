@@ -496,36 +496,52 @@ export class App {
       const f = who();
       if (f) b.sim.combat.forceDisarm(f, hand);
     };
-    const el = h('div', { class: 'bench' },
+    const toggle = button('Стенд ▸', 'bench-toggle', () => {
+      el.classList.toggle('collapsed');
+      toggle.textContent = el.classList.contains('collapsed') ? 'Стенд ▸' : 'Стенд ▾';
+    });
+    const stepBtn = button('Шаг: выкл', '', () => {
+      b.stepMode = !b.stepMode;
+      stepBtn.textContent = b.stepMode ? 'Шаг: вкл' : 'Шаг: выкл';
+    });
+    const recBtn = button('Запись', '', () => {
+      if (b.recording) {
+        b.replay = null;
+        recBtn.textContent = `Записано ${b.recording.length}`;
+        try {
+          localStorage.setItem('ik.rec', JSON.stringify(b.recording.map((i) => ({ ...i, dir: [i.dir.x, i.dir.z] }))));
+        } catch {
+          /* запись в память недоступна */
+        }
+        b.recording = null;
+      } else {
+        b.restart();
+        b.recording = [];
+        recBtn.textContent = 'Стоп записи';
+      }
+    });
+    const immob = (who: () => import('../sim/fighter/Fighter').Fighter) => () => {
+      const f = who();
+      if (!f) return;
+      f.immobile = !f.immobile;
+      f.refreshCaps(b.sim.time);
+    };
+    const el = h('div', { class: 'bench collapsed' },
+      toggle,
       button('Сброс', '', () => {
         b.restart();
         this.input.enabled = true;
       }),
-      button('Пауза', '', () => this.openPause()),
-      button('Шаг: выкл', '', () => {
-        b.stepMode = !b.stepMode;
-        (el.children[2] as HTMLElement).textContent = b.stepMode ? 'Шаг: вкл' : 'Шаг: выкл';
-      }),
+      stepBtn,
       button('+1 тик', '', () => b.requestStep()),
-      button('Запись', '', () => {
-        if (b.recording) {
-          b.replay = null;
-          (el.children[4] as HTMLElement).textContent = `Записано ${b.recording.length}`;
-          localStorage.setItem('ik.rec', JSON.stringify(b.recording.map((i) => ({ ...i, dir: [i.dir.x, i.dir.z] }))));
-          b.recording = null;
-        } else {
-          b.restart();
-          b.recording = [];
-          (el.children[4] as HTMLElement).textContent = 'Стоп записи';
-        }
-      }),
+      recBtn,
       button('Повтор', '', () => {
         try {
           const raw = JSON.parse(localStorage.getItem('ik.rec') ?? '[]') as { dir: [number, number] }[];
           b.restart();
           b.replay = raw.map((r) => ({ ...(r as object), dir: new THREE.Vector3(r.dir[0], 0, r.dir[1]) }) as unknown as import('../sim/fighter/Intent').Intent);
         } catch {
-          /* ignore */
+          /* нет записи */
         }
       }),
       h('div', { class: 'small', style: 'text-align:right;font-weight:800' }, 'Соперник'),
@@ -535,12 +551,14 @@ export class App {
       button('Отсечь пр. ногу', '', sev(foe, 'thighR')),
       button('Выбить пр.', '', dis(foe, 'R')),
       button('Выбить лев.', '', dis(foe, 'L')),
+      button('Обездвижить', '', immob(foe)),
       h('div', { class: 'small', style: 'text-align:right;font-weight:800' }, 'Герой'),
       button('Отсечь лев. руку', '', sev(hero, 'upperArmL')),
       button('Отсечь пр. руку', '', sev(hero, 'upperArmR')),
       button('Отсечь лев. ногу', '', sev(hero, 'thighL')),
       button('Отсечь пр. ногу', '', sev(hero, 'thighR')),
       button('Выбить оружие', '', dis(hero, hero().dominant)),
+      button('Обездвижить', '', immob(hero)),
     );
     this.benchEl = el;
     this.ui.append(el);

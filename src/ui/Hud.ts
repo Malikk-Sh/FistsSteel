@@ -149,12 +149,12 @@ export class Hud {
     for (const b of this.heightBtns) b.classList.toggle('on', Number(b.dataset.h) === hv);
     if (user) {
       this.cb.onHeight(hv);
-      for (const b of this.heightBtns) b.classList.remove('hint');
+      for (const b of this.heightBtns) b.classList.remove('pulse');
     }
   }
 
   highlightHeight(hv: 0 | 1 | 2): void {
-    for (const b of this.heightBtns) b.classList.toggle('hint', Number(b.dataset.h) === hv);
+    for (const b of this.heightBtns) b.classList.toggle('pulse', Number(b.dataset.h) === hv);
   }
 
   showHint(text: string): void {

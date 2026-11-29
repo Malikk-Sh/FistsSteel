@@ -6,7 +6,16 @@ export default defineConfig({
     target: 'es2022',
     outDir: 'dist',
     assetsInlineLimit: 0,
-    chunkSizeWarningLimit: 4096,
+    // физический модуль Rapier (wasm встроен) — самый большой кусок; отдельные чанки кэшируются независимо
+    chunkSizeWarningLimit: 4500,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          rapier: ['@dimforge/rapier3d-compat'],
+          three: ['three'],
+        },
+      },
+    },
   },
   server: { host: true },
   test: {
