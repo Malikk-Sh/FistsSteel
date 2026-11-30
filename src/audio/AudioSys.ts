@@ -92,39 +92,68 @@ export class AudioSys {
     o.stop(t + dur + attack + 0.05);
   }
 
-  /** Металл по металлу: короткий высокий звук; отбив — чистый звон. */
-  clang(intensity: number, parry: boolean): void {
-    if (!this.ok(parry ? 'parry' : 'clang', 0.05)) return;
+  /** Металл по металлу: короткий звон и небольшой отскок; с молотом — ниже и глуше. */
+  clang(intensity: number, heavy = false): void {
+    if (!this.ok('clang', 0.05)) return;
     const t = this.ctx!.currentTime;
-    const f0 = (parry ? 820 : 620) * (0.92 + Math.random() * 0.16);
-    const k = Math.min(1, 0.35 + intensity * 0.5);
-    const dur = parry ? 0.9 : 0.32;
+    const f0 = (heavy ? 470 : 620) * (0.92 + Math.random() * 0.16);
+    const k = Math.min(1, 0.3 + intensity * 0.5);
+    const dur = heavy ? 0.42 : 0.3;
     for (const [m, a] of [[1, 0.5], [2.76, 0.3], [5.4, 0.18], [8.93, 0.1]] as [number, number][]) {
-      this.tone(t, f0 * m, dur * (1.2 - m * 0.06), a * k * (parry ? 0.55 : 0.4), 'sine');
+      this.tone(t, f0 * m, dur * (1.2 - m * 0.06), a * k * 0.4, 'sine');
     }
     this.noiseBurst(t, 0.03, 'highpass', 3000, 0.7, 0.5 * k);
+    if (heavy) this.tone(t, 110, 0.18, 0.4 * k, 'sine', 70);
   }
 
-  /** Металл по щиту: глухой щелчок. */
-  shield(intensity: number): void {
+  /** Точный отбив: чистый звон с коротким взлётом — отличается от обычного столкновения. */
+  parry(intensity: number): void {
+    if (!this.ok('parry', 0.06)) return;
+    const t = this.ctx!.currentTime;
+    const f0 = 860 * (0.96 + Math.random() * 0.08);
+    const k = Math.min(1, 0.5 + intensity * 0.4);
+    for (const [m, a] of [[1, 0.55], [2.76, 0.32], [5.4, 0.2], [8.93, 0.12]] as [number, number][]) {
+      this.tone(t, f0 * m, 0.95 * (1.2 - m * 0.06), a * k * 0.55, 'sine');
+    }
+    this.tone(t, 1300, 0.12, 0.18 * k, 'triangle', 2400);
+    this.noiseBurst(t, 0.04, 'highpass', 4200, 0.8, 0.6 * k);
+  }
+
+  /** Удар по щиту: глухой щелчок дерева с окантовкой; молот — с низким толчком. */
+  shield(intensity: number, heavy = false): void {
     if (!this.ok('shield', 0.05)) return;
     const t = this.ctx!.currentTime;
     const k = Math.min(1, 0.4 + intensity * 0.5);
     this.noiseBurst(t, 0.12, 'lowpass', 900, 1, 0.8 * k);
     this.tone(t, 130, 0.16, 0.6 * k, 'sine', 80);
     this.tone(t, 420, 0.06, 0.25 * k, 'triangle');
+    if (heavy) this.tone(t, 70, 0.3, 0.7 * k, 'sine', 40);
   }
 
-  /** Молот: низкий удар. */
-  hammer(intensity: number): void {
+  /** Молот: низкий удар; по броне — с глухим металлическим отзвуком. */
+  hammer(intensity: number, armored = false): void {
     if (!this.ok('hammer', 0.06)) return;
     const t = this.ctx!.currentTime;
     const k = Math.min(1, 0.5 + intensity * 0.5);
-    this.tone(t, 95, 0.35, 0.9 * k, 'sine', 38);
-    this.noiseBurst(t, 0.18, 'lowpass', 500, 0.8, 0.9 * k);
+    this.tone(t, 95, 0.38, 0.9 * k, 'sine', 36);
+    this.noiseBurst(t, 0.2, 'lowpass', 480, 0.8, 0.9 * k);
+    if (armored) {
+      this.tone(t, 240, 0.35, 0.3 * k, 'sine', 200);
+      this.tone(t, 610, 0.22, 0.12 * k, 'sine');
+    }
   }
 
-  /** Рубящий контакт по телу. */
+  /** Клинок по броне: короткий металлический лязг без режущего шороха. */
+  armorHit(intensity: number): void {
+    if (!this.ok('armor', 0.05)) return;
+    const t = this.ctx!.currentTime;
+    const k = Math.min(1, 0.35 + intensity * 0.5);
+    const f0 = 380 * (0.94 + Math.random() * 0.12);
+    for (const [m, a] of [[1, 0.5], [2.4, 0.3], [4.1, 0.16]] as [number, number][]) this.tone(t, f0 * m, 0.2, a * k * 0.45, 'sine');
+    this.noiseBurst(t, 0.05, 'bandpass', 2600, 1.2, 0.6 * k);
+  }
+
+  /** Рубящий контакт по ткани и телу. */
   cut(intensity: number): void {
     if (!this.ok('cut', 0.04)) return;
     const t = this.ctx!.currentTime;
@@ -137,7 +166,7 @@ export class AudioSys {
     if (!this.ok('sever', 0.05)) return;
     const t = this.ctx!.currentTime;
     this.noiseBurst(t, 0.16, 'bandpass', 1500, 1.0, 0.8, 500);
-    this.tone(t, 80, 0.2, 0.6, 'sine', 45);
+    this.tone(t, 80, 0.22, 0.65, 'sine', 42);
   }
 
   /** Кулак: короткий приглушённый звук. */
@@ -149,10 +178,32 @@ export class AudioSys {
     this.tone(t, 150, 0.07, 0.5 * k, 'sine', 90);
   }
 
-  whoosh(heavy: boolean): void {
+  /** Потеря хвата: один короткий акцент на одно освобождение. */
+  gripLoss(): void {
+    if (!this.ok('grip', 0.08)) return;
+    const t = this.ctx!.currentTime;
+    this.tone(t, 1250, 0.07, 0.16, 'triangle', 900);
+    this.noiseBurst(t, 0.06, 'highpass', 2200, 0.8, 0.25);
+  }
+
+  /** Выпавший предмет ударился о пол: звон металла и дребезг. */
+  itemFloor(intensity: number, heavy = false): void {
+    if (!this.ok('floor', 0.07)) return;
+    const t = this.ctx!.currentTime;
+    const k = Math.min(1, 0.3 + intensity * 0.6);
+    const f0 = heavy ? 300 : 1050 * (0.9 + Math.random() * 0.2);
+    this.tone(t, f0, heavy ? 0.25 : 0.16, 0.3 * k, 'sine');
+    this.tone(t + 0.045, f0 * 1.07, heavy ? 0.18 : 0.1, 0.18 * k, 'sine');
+    this.tone(t, f0 * 2.7, 0.08, 0.1 * k, 'sine');
+    this.noiseBurst(t, 0.05, heavy ? 'lowpass' : 'highpass', heavy ? 500 : 2500, 0.8, 0.35 * k);
+  }
+
+  /** Свист на максимуме скорости дуги; громче на быстрой дуге. */
+  whoosh(heavy: boolean, speed = 15): void {
     if (!this.ok('whoosh', 0.08)) return;
     const t = this.ctx!.currentTime;
-    this.noiseBurst(t, heavy ? 0.32 : 0.22, 'bandpass', heavy ? 380 : 650, 1.4, heavy ? 0.28 : 0.22, heavy ? 900 : 1700);
+    const k = Math.min(1.2, 0.5 + speed / (heavy ? 18 : 40));
+    this.noiseBurst(t, heavy ? 0.3 : 0.2, 'bandpass', heavy ? 380 : 650, 1.4, (heavy ? 0.28 : 0.22) * k, heavy ? 900 : 1800);
   }
 
   step(): void {

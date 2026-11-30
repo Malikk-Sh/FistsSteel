@@ -25,6 +25,8 @@ interface Surface {
   knock: number;
   limbSide?: LimbSide;
   segId?: SegId;
+  /** Пассивная поверхность (оружие вне активной дуги): только встречи предметов, без урона телу. */
+  passive: boolean;
 }
 
 /** Цель: сегмент тела или защитный предмет. */
@@ -118,8 +120,9 @@ let arcSeq = 1;
 export class Combat {
   readonly sim: Simulation;
   private limbArcs = new Map<number, LimbArc>();
-  private severQueue: { f: Fighter; seg: SegId; pos: Vector3 }[] = [];
-  private releaseQueue: { f: Fighter; hand: LimbSide; pos: Vector3 }[] = [];
+  private readonly passiveKeys = new Set<string>();
+  private severQueue: { f: Fighter; seg: SegId; pos: Vector3; dir: Vector3; by: number; I: number }[] = [];
+  private releaseQueue: { f: Fighter; hand: LimbSide; pos: Vector3; dir: Vector3; by: number }[] = [];
   /** Защита от повторного звука для одной пары предметов. */
   private clashCooldown = new Map<string, number>();
   /** Журнал последствий (для экранов исхода и тестов). */
@@ -132,6 +135,7 @@ export class Combat {
     this.sim = sim;
   }
 
+  /** Подтверждённая дуга: новый идентификатор, сброс начислений и отслеживания пика скорости. */
   newWeaponArc(f: Fighter): void {
     const h = f.caps.weaponHand;
     if (!h) return;
@@ -139,7 +143,10 @@ export class Combat {
     if (!it) return;
     it.arcId = arcSeq++;
     it.hitKeys.clear();
-    it.arcSpeedOn = true;
+    it.activeArc = true;
+    it.arcPeakDone = false;
+    // отрицательное значение: ждём, пока скорость замаха спадёт
+    it.arcPeakSpeed = -Math.max(it.tipSpeed, 0.01);
   }
 
   newLimbArc(f: Fighter, kind: 'fist' | 'kick', side: LimbSide): void {
@@ -151,19 +158,42 @@ export class Combat {
     if (this.log.length > 200) this.log.shift();
   }
 
-  /** Обновление скоростей предметов и автоматическое начало дуги при новом разгоне. */
+  /**
+   * Скорости предметов; свист — в районе максимальной скорости подтверждённой дуги;
+   * звон выпавшего предмета — при первом значимом контакте с полом.
+   * Новая дуга от скачка скорости не начинается: дуги рождаются только командами.
+   */
   private updateArcs(dt: number): void {
     for (const it of this.sim.items) {
       if (it.removed) continue;
       const sp = it.prevTip.distanceTo(it.tip) / dt;
       it.tipSpeed = sp;
-      if (!it.held) continue;
-      if (sp > 5.5 && !it.arcSpeedOn) {
-        it.arcSpeedOn = true;
-        it.arcId = arcSeq++;
-        it.hitKeys.clear();
-      } else if (sp < 2.2 && it.arcSpeedOn) {
-        it.arcSpeedOn = false;
+      if (it.held) {
+        if (!it.activeArc || it.arcPeakDone) continue;
+        const heavy = it.profile.kind === 'hammer';
+        const thr = heavy ? 4 : 9;
+        // инерция замаха гасится, затем отслеживается пик рабочей дуги
+        if (it.arcPeakSpeed < 0) {
+          if (sp < -it.arcPeakSpeed * 0.75 || sp < 3) it.arcPeakSpeed = 0;
+          continue;
+        }
+        if (sp >= it.arcPeakSpeed) it.arcPeakSpeed = sp;
+        else if (it.arcPeakSpeed > thr && sp < it.arcPeakSpeed * 0.92) {
+          it.arcPeakDone = true;
+          const owner = it.holder!.fighterId;
+          this.sim.events.push({ type: 'swing', fighter: owner, item: it.id, heavy, pos: it.tip.clone(), speed: it.arcPeakSpeed });
+        }
+        continue;
+      }
+      if (it.awaitFloor) {
+        const low = Math.min(it.cache.pos.y, it.tip.y);
+        const vy = it.cache.lin.y;
+        if (low < 0.1 && (vy < -0.9 || sp > 2.5)) {
+          it.awaitFloor = false;
+          const p = it.cache.pos.y < it.tip.y ? it.cache.pos.clone() : it.tip.clone();
+          p.y = 0.02;
+          this.sim.events.push({ type: 'itemFloor', item: it.id, kind: it.profile.kind, pos: p, intensity: clamp(Math.max(-vy, sp * 0.4) / 4, 0.2, 1.2) });
+        } else if (this.sim.time - it.droppedAt > 3) it.awaitFloor = false;
       }
     }
   }
@@ -175,12 +205,13 @@ export class Combat {
       for (const s of ['L', 'R'] as LimbSide[]) {
         const it = f.hands[s];
         if (!it || it.profile.category !== 'weapon') continue;
-        if (it.arcId === 0) it.arcId = arcSeq++;
         const p = it.profile;
+        // урон телу — только в активной фазе подтверждённой дуги; вне её клинок лишь встречает предметы
+        const active = f.arms.weaponActive(it) && it.arcId > 0;
         out.push({
           kind: 'weapon', owner: f, item: it, cache: it.cache, a: p.activeA, b: p.activeB, r: p.activeR,
-          arcKey: `w${it.arcId}`, hitKeys: it.hitKeys, damage: p.damage, refSpeed: p.refSpeed,
-          torsoDose: p.torsoDose, load: p.bluntLoad, knock: p.knockback,
+          arcKey: active ? `w${it.arcId}` : `p${it.id}`, hitKeys: active ? it.hitKeys : this.passiveKeys, damage: p.damage, refSpeed: p.refSpeed,
+          torsoDose: p.torsoDose, load: p.bluntLoad, knock: p.knockback, passive: !active,
         });
       }
       const la = this.limbArcs.get(f.id);
@@ -195,7 +226,7 @@ export class Combat {
             kind: la.kind, owner: f, item: null, cache: seg.cache, a: d.hitA, b: d.hitB, r: d.hitR + 0.01,
             arcKey: `l${la.id}`, hitKeys: la.hitKeys, damage: 'blunt', refSpeed: la.kind === 'fist' ? 6.5 : 6.0,
             torsoDose: la.kind === 'fist' ? 18 : 27, load: 22, knock: la.kind === 'fist' ? 0.5 : 0.9,
-            limbSide: la.side, segId,
+            limbSide: la.side, segId, passive: false,
           });
         }
       }
@@ -289,6 +320,7 @@ export class Combat {
     for (const s of surfaces) {
       for (const tg of targets) {
         if (tg.owner === s.owner) continue;
+        if (tg.kind === 'seg' && s.passive) continue;
         if (tg.kind === 'seg' && !this.sim.friendlyFire && tg.owner.team === s.owner.team) continue;
         if (tg.kind === 'seg' && tg.owner.status !== 'active' && tg.owner.status !== 'surrendered') {
           // по выбывшим бить можно физически, но урон не нужен
@@ -331,29 +363,47 @@ export class Combat {
       const it = q.f.releaseItem(q.hand, t);
       if (it) {
         this.stats.disarms++;
-        this.sim.events.push({ type: 'disarm', fighter: q.f.id, item: it.id, pos: q.pos });
+        this.flingItem(it, q.dir);
+        this.sim.events.push({ type: 'disarm', fighter: q.f.id, item: it.id, pos: q.pos, dir: q.dir.clone(), by: q.by });
         q.f.lastEvent = `${q.f.name} выронил ${it.profile.name.toLowerCase()}`;
         this.record(q.f.lastEvent);
       }
     }
     this.releaseQueue.length = 0;
-    for (const q of this.severQueue) this.doSever(q.f, q.seg, q.pos, t);
+    const severed = new Set<Fighter>();
+    for (const q of this.severQueue) {
+      if (this.doSever(q.f, q.seg, q.pos, t, q.dir, q.by, q.I)) severed.add(q.f);
+    }
     this.severQueue.length = 0;
     // Пересчёт функций всех бойцов одновременно.
     for (const f of this.sim.fighters) {
-      const before = f.status;
       if (f.refreshCaps(t)) {
         this.sim.events.push({ type: 'status', fighter: f.id, status: f.status, reason: f.statusReason });
         f.lastEvent = `${f.name} ${f.statusReason}`;
         this.record(f.lastEvent);
-      }
-      void before;
-      // падение (для пыли)
-      if (f.motor.mode === 'fallen' && f.motor.modeT === 0) {
-        // modeT обнуляется при входе в режим
+        // решающее событие: короткая остановка подлиннее, чтобы контакт и первые последствия читались
+        if (f.lastHitAt >= t - 1e-6 || severed.has(f)) this.requestHitstop(0.06);
       }
     }
-    // уход в сон отделённых частей
+  }
+
+  /** Запрос остановки времени: внутри тика берётся самый важный сигнал. */
+  requestHitstop(s: number): void {
+    this.hitstopRequest = Math.max(this.hitstopRequest, s);
+  }
+
+  /** Выпавший предмет отлетает по импульсу удара и вращается. */
+  private flingItem(it: Item, dir: Vector3): void {
+    const m = it.cache.mass;
+    const d = _v1.copy(dir).setY(0);
+    if (d.lengthSq() < 1e-6) d.set(1, 0, 0);
+    d.normalize();
+    it.body.applyImpulse({ x: d.x * m * 1.6, y: m * 1.8, z: d.z * m * 1.6 }, true);
+    const axis = _v2.set(0, 1, 0).applyQuaternion(it.cache.rot).cross(d);
+    if (axis.lengthSq() < 1e-6) axis.set(0, 0, 1);
+    axis.normalize();
+    const I = Math.max(it.profile.inertia.x, 0.05);
+    it.body.applyTorqueImpulse({ x: axis.x * I * 8, y: axis.y * I * 8, z: axis.z * I * 8 }, true);
   }
 
   private armorFactor(f: Fighter, seg: SegId, dmg: 'cut' | 'blunt'): { k: number; armored: boolean } {
@@ -407,11 +457,16 @@ export class Combat {
     }
     const { k: mat, armored } = this.armorFactor(f, seg, dmg);
     const segS = f.rag.seg[seg];
-    // отдача
+    // отдача: локальная реакция в точке контакта, часть импульса уходит соседнему звену;
+    // импульс ограничен — сильный удар не отбрасывает бойца через арену
     const kdir = vrel.lengthSq() > 1e-6 ? vrel.clone().normalize() : c.normal.clone();
     kdir.y = Math.max(kdir.y, -0.2);
-    const kImp = (s.kind === 'weapon' ? 9 : 6) * s.knock * I;
-    segS.cache.body.applyImpulseAtPoint(kdir.multiplyScalar(kImp), c.point, true);
+    kdir.normalize();
+    const kImp = Math.min((s.kind === 'weapon' ? 9 : 6) * s.knock * I, 20);
+    segS.cache.body.applyImpulseAtPoint(_v1.copy(kdir).multiplyScalar(kImp * 0.7), c.point, true);
+    const parent = segS.def.parent ? f.rag.seg[segS.def.parent] : null;
+    if (parent && parent.attached) parent.cache.body.applyImpulse(_v1.copy(kdir).multiplyScalar(kImp * 0.3), true);
+    else segS.cache.body.applyImpulseAtPoint(_v1.copy(kdir).multiplyScalar(kImp * 0.3), c.point, true);
     // броня теряет запас
     const ar = f.armor.get(seg);
     if (ar && !ar.broken) {
@@ -423,11 +478,22 @@ export class Combat {
         this.record(`${f.name}: ${ARMOR_PROFILES[ar.kind].name.toLowerCase()} расколот`);
       }
     }
+    const hammer = s.load >= 80;
+    const heavy = (hammer && I >= 0.55) || (s.kind === 'weapon' && I >= 0.85) || (s.kind === 'kick' && I >= 0.8);
+    // сильное попадание — заметная перестановка опорной стопы
+    if (heavy && f.motor.mode === 'stand') f.motor.knock(kdir, hammer ? 1.6 + 0.6 * I : 0.9 + 0.4 * I);
+    // остановка времени по уровням: слабое — без остановки, сильное обычное — 20 мс, мощный молот — 45 мс
+    if (hammer && I >= 0.7) this.requestHitstop(0.045);
+    else if (I >= 0.75 && s.kind === 'weapon') this.requestHitstop(0.02);
+    else if (I >= 0.9) this.requestHitstop(0.015);
     this.stats.hits++;
     if (dmg === 'blunt') this.stats.bluntHits++;
     f.lastHitAt = t;
     f.lastInjury = { seg, at: t, kind: dmg };
-    this.sim.events.push({ type: 'hit', pos: c.point.clone(), fighter: f.id, seg, intensity: I, dmg, armored, by: s.owner.id, source: s.kind });
+    this.sim.events.push({
+      type: 'hit', pos: c.point.clone(), dir: kdir.clone(), fighter: f.id, seg, intensity: I, dmg, armored, by: s.owner.id,
+      source: s.kind, heavy, material: armored ? 'armor' : 'cloth',
+    });
     // прерывание подбора
     f.arms.reachItem = null;
     if (isCore(seg)) {
@@ -447,7 +513,9 @@ export class Combat {
     if (dmg === 'cut') {
       segS.integrity -= 80 * I * mat;
       if (segS.integrity <= 0 && !this.severQueue.some((q) => q.f === f && q.seg === seg)) {
-        this.severQueue.push({ f, seg, pos: c.point.clone() });
+        const arcDir = s.cache.velocityAt(c.point, new Vector3());
+        if (arcDir.lengthSq() < 1e-6) arcDir.copy(kdir);
+        this.severQueue.push({ f, seg, pos: c.point.clone(), dir: arcDir.normalize(), by: s.owner.id, I });
       }
     } else {
       segS.load += load * I * mat;
@@ -471,21 +539,21 @@ export class Combat {
     // попадание по рабочей кисти расходует хват
     const limb = limbOf(seg);
     if (limb && limb.kind === 'arm' && f.hands[limb.side]) {
-      this.drainGrip(f, limb.side, (s.load >= 80 ? 65 : 22) * I, c.point, t);
+      this.drainGrip(f, limb.side, (s.load >= 80 ? 65 : 22) * I, c.point, t, kdir, s.owner.id);
     }
   }
 
-  private drainGrip(f: Fighter, hand: LimbSide, amount: number, pos: Vector3, t: number): void {
+  private drainGrip(f: Fighter, hand: LimbSide, amount: number, pos: Vector3, t: number, dir?: Vector3, by = -1): void {
     if (!f.hands[hand]) return;
     f.grip[hand] -= amount;
     f.gripPauseUntil[hand] = t + 0.6;
     if (f.grip[hand] <= 0 && !this.releaseQueue.some((q) => q.f === f && q.hand === hand)) {
       f.grip[hand] = 0;
-      this.releaseQueue.push({ f, hand, pos: pos.clone() });
+      this.releaseQueue.push({ f, hand, pos: pos.clone(), dir: (dir ?? new Vector3(0, 1, 0)).clone(), by });
     }
   }
 
-  /** Встреча с защитным предметом: отбив, обычный звон, щит. */
+  /** Встреча с защитным предметом: точный отбив, обычное столкновение, щит; пассивное касание — тихо. */
   private applyDefensive(c: Candidate, t: number): void {
     const s = c.s;
     const tg = c.t;
@@ -498,16 +566,20 @@ export class Combat {
     this.clashCooldown.set(pairKey, t + 0.12);
     // продолжающийся контакт той же пары — одно событие
     if (quiet) return;
+    const ndir = c.normal.clone();
     if (tg.kind === 'shield') {
+      // пассивное касание щита клинком в стойке не даёт события
+      if (s.passive && I < 0.35) return;
       // щит гасит удар по закрытой зоне, если кисть удержала предмет
       this.stats.shieldBlocks++;
       const side = def.hands.L === tg.item ? 'L' : 'R';
-      this.drainGrip(def, side, (s.load >= 80 ? 65 : 14) * I, c.point, t);
+      this.drainGrip(def, side, (s.load >= 80 ? 65 : 14) * I, c.point, t, vrel.clone().normalize(), att.id);
       const n = c.normal.clone();
       tg.cache.body.applyImpulseAtPoint(vrel.clone().multiplyScalar(0.35 * s.cache.mass * clamp(I, 0, 1.2)), c.point, true);
       // отскок атакующей поверхности
       s.cache.body.applyImpulseAtPoint(n.multiplyScalar(-Math.sign(vrel.dot(c.normal) || 1) * 1.2 * I * s.cache.mass), c.point, true);
-      if (!quiet) this.sim.events.push({ type: 'clash', pos: c.point.clone(), intensity: I, parry: false, attacker: att.id, defender: def.id, material: 'shield' });
+      if (s.load >= 80 && I >= 0.7) this.requestHitstop(0.035);
+      this.sim.events.push({ type: 'clash', pos: c.point.clone(), dir: ndir, intensity: I, parry: false, attacker: att.id, defender: def.id, material: 'shield', kind: 'block', heavy: s.load >= 80 });
       return;
     }
     // клинок против клинка/рукояти
@@ -520,35 +592,47 @@ export class Combat {
     const vA = wa.cache.velocityAt(c.point, new Vector3()).length();
     const vB = wb.cache.velocityAt(c.point, new Vector3()).length();
     const movingBoth = vA > 1.0 && vB > 0.6;
-    const aWin = att.arms.parryActive(t) && wa.profile.parry !== null;
-    const bWin = def.arms.parryActive(t) && wb.profile.parry !== null;
+    const aWin = att.arms.parryActive(t) && wa.profile.parry !== null && att.grip[att.hands.L === wa ? 'L' : 'R'] > 0;
+    const bWin = def.arms.parryActive(t) && wb.profile.parry !== null && def.grip[def.hands.L === wb ? 'L' : 'R'] > 0;
+    const aAct = att.arms.weaponActive(wa);
+    const bAct = def.arms.weaponActive(wb);
     let parry = false;
     let parrier: Fighter | null = null;
     let victim: Fighter | null = null;
     let victimItem: Item | null = null;
+    // точный отбив: встреча в окне защиты с клинком, который действительно атакует
     if (crossing && movingBoth && aWin !== bWin) {
-      parry = true;
-      parrier = aWin ? att : def;
-      victim = aWin ? def : att;
-      victimItem = aWin ? wb : wa;
+      const v = aWin ? def : att;
+      const vItem = aWin ? wb : wa;
+      const vActive = aWin ? bAct : aAct;
+      if (vActive) {
+        parry = true;
+        parrier = aWin ? att : def;
+        victim = v;
+        victimItem = vItem;
+      }
     }
-    this.stats.clashes++;
     if (parry && parrier && victim && victimItem) {
+      this.stats.clashes++;
       this.stats.parries++;
-      // входящий взмах отклоняется, ведущая рука нападающего задерживается
+      // входящий взмах отклоняется, ведущая рука нападающего отводится, короткая потеря готовности
       const vv = victimItem.cache.velocityAt(c.point, new Vector3());
       const dir = vv.clone().multiplyScalar(-1);
       dir.addScaledVector(c.normal, vv.dot(c.normal) > 0 ? -1 : 1).normalize();
-      victimItem.body.applyImpulseAtPoint(dir.multiplyScalar(4.5 * victimItem.cache.mass), c.point, true);
+      victimItem.body.applyImpulseAtPoint(dir.clone().multiplyScalar(4.5 * victimItem.cache.mass), c.point, true);
       victim.arms.onParried(t);
+      parrier.arms.onParrySuccess(t);
       const vh = victim.hands.L === victimItem ? 'L' : 'R';
-      this.drainGrip(victim, vh, 35, c.point, t);
-      this.hitstopRequest = Math.max(this.hitstopRequest, 0.045);
+      this.drainGrip(victim, vh, 35, c.point, t, dir, parrier.id);
+      this.requestHitstop(0.045);
       parrier.lastEvent = `${parrier.name} отбил удар`;
       this.record(parrier.lastEvent);
-      this.sim.events.push({ type: 'clash', pos: c.point.clone(), intensity: Math.max(I, 0.8), parry: true, attacker: victim.id, defender: parrier.id, material: 'metal' });
+      this.sim.events.push({ type: 'clash', pos: c.point.clone(), dir, intensity: Math.max(I, 0.8), parry: true, attacker: victim.id, defender: parrier.id, material: 'metal', kind: 'parry', heavy: false });
       return;
     }
+    // оба клинка вне активной дуги: тихое касание без события
+    if (!aAct && !bAct && I < 0.35) return;
+    this.stats.clashes++;
     // обычный контакт: решатель разводит тела, мелкий отскок обоих клинков
     if (I >= 0.12) {
       const n = c.normal.clone();
@@ -558,25 +642,49 @@ export class Combat {
       // хват: эталон обычного столкновения мечей — 22, молота — 65
       const ha = att.hands.L === wa ? 'L' : 'R';
       const hb = def.hands.L === wb ? 'L' : 'R';
-      this.drainGrip(def, hb, wa.profile.clashGrip * clamp(I, 0, 1.3) * (wa.profile.weight / Math.max(wb.profile.weight, 0.5)) ** 0.5, c.point, t);
-      this.drainGrip(att, ha, wb.profile.clashGrip * clamp(I, 0, 1.3) * 0.5, c.point, t);
+      const rdir = vrel.clone().normalize();
+      this.drainGrip(def, hb, wa.profile.clashGrip * clamp(I, 0, 1.3) * (wa.profile.weight / Math.max(wb.profile.weight, 0.5)) ** 0.5, c.point, t, rdir, att.id);
+      this.drainGrip(att, ha, wb.profile.clashGrip * clamp(I, 0, 1.3) * 0.5, c.point, t, rdir.clone().negate(), def.id);
     }
-    if (!quiet) this.sim.events.push({ type: 'clash', pos: c.point.clone(), intensity: I, parry: false, attacker: att.id, defender: def.id, material: 'metal' });
+    if (wa.profile.kind === 'hammer' && I >= 0.7) this.requestHitstop(0.03);
+    this.sim.events.push({ type: 'clash', pos: c.point.clone(), dir: ndir, intensity: I, parry: false, attacker: att.id, defender: def.id, material: 'metal', kind: 'clash', heavy: wa.profile.kind === 'hammer' || wb.profile.kind === 'hammer' });
   }
 
-  /** Отделение сегмента: один раз, на ближайшем разрешённом стыке. */
-  private doSever(f: Fighter, seg: SegId, pos: Vector3, t: number): void {
+  /**
+   * Отделение сегмента: один раз, на ближайшем разрешённом стыке, в тот же тик.
+   * Ветвь сохраняет свои скорости и получает ограниченный импульс по дуге; предмет в отделённой
+   * кисти освобождается в тот же момент; остаток тела получает локальный отклик.
+   */
+  private doSever(f: Fighter, seg: SegId, pos: Vector3, t: number, dir?: Vector3, by = -1, I = 1): boolean {
     const s = f.rag.seg[seg];
-    if (!s.attached) return;
+    if (!s.attached) return false;
+    const parentId = s.def.parent;
     const list = f.rag.sever(seg);
-    if (list.length === 0) return;
+    if (list.length === 0) return false;
     this.stats.severs++;
+    const d = (dir ?? new Vector3(0, 0, 1)).clone();
+    if (d.lengthSq() < 1e-6) d.set(0, 0, 1);
+    d.normalize();
+    // ограниченный импульс по дуге (+ немного вверх), по массе ветви
+    for (const id of list) {
+      const b = f.rag.seg[id].cache;
+      const k = clamp(1.2 + 1.6 * I, 1.2, 3.2);
+      b.body.applyImpulse({ x: d.x * b.mass * k, y: b.mass * 0.9, z: d.z * b.mass * k }, true);
+    }
+    // местный отклик остатка тела
+    if (parentId && f.rag.seg[parentId].attached) {
+      const pb = f.rag.seg[parentId].cache;
+      pb.body.applyImpulse({ x: d.x * pb.mass * 0.8, y: 0, z: d.z * pb.mass * 0.8 }, true);
+    }
     // предметы в отделённых кистях освобождаются на этом же шаге
     for (const side of ['L', 'R'] as LimbSide[]) {
       const hand = ARM_CHAIN[side][2];
       if (list.includes(hand) && f.hands[side]) {
         const it = f.releaseItem(side, t);
-        if (it) this.sim.events.push({ type: 'disarm', fighter: f.id, item: it.id, pos: pos.clone() });
+        if (it) {
+          this.stats.disarms++;
+          this.sim.events.push({ type: 'disarm', fighter: f.id, item: it.id, pos: pos.clone(), dir: d.clone(), by });
+        }
       }
     }
     // снять цели с отсутствующей ветви
@@ -585,11 +693,13 @@ export class Combat {
       f.rag.extra[id].length = 0;
     }
     f.lastInjury = { seg, at: t, kind: 'sever' };
-    this.sim.events.push({ type: 'sever', pos: pos.clone(), fighter: f.id, seg, segs: list });
+    this.requestHitstop(0.035);
+    this.sim.events.push({ type: 'sever', pos: pos.clone(), dir: d.clone(), fighter: f.id, seg, segs: list, by, intensity: I });
     const names: Record<string, string> = { upperArm: 'руку', foreArm: 'предплечье', hand: 'кисть', thigh: 'ногу', shin: 'голень', foot: 'стопу' };
     const base = seg.replace(/[LR]$/, '');
     f.lastEvent = `${f.name} потерял ${names[base] ?? 'часть тела'}`;
     this.record(f.lastEvent);
+    return true;
   }
 
   /** Стендовая операция: отделить сегмент напрямую (кнопка события). */
@@ -605,9 +715,9 @@ export class Combat {
   forceDisarm(f: Fighter, hand: LimbSide): void {
     const it = f.releaseItem(hand, this.sim.time);
     if (it) {
-      this.sim.events.push({ type: 'disarm', fighter: f.id, item: it.id, pos: it.cache.pos.clone() });
-      // предмет получает скорость из физического состояния
-      it.body.applyImpulse({ x: 0.8, y: 1.5, z: 0.4 }, true);
+      const dir = new Vector3(0.8, 0, 0.4).normalize();
+      this.flingItem(it, dir);
+      this.sim.events.push({ type: 'disarm', fighter: f.id, item: it.id, pos: it.cache.pos.clone(), dir, by: -1 });
     }
     f.refreshCaps(this.sim.time);
   }

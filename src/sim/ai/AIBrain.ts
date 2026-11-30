@@ -2,15 +2,19 @@ import { Vector3 } from 'three';
 import type { Simulation } from '../Simulation';
 import type { Fighter } from '../fighter/Fighter';
 import type { Item } from '../items/Item';
+import type { AttackDir } from '../fighter/Intent';
 import { ARM_CHAIN, LimbSide } from '../body/skeleton';
 import { Rng, clamp, wrapAngle, yawOf } from '../math';
 
-type AIState = 'approach' | 'hold' | 'attack' | 'open' | 'retreat' | 'pickup' | 'wait' | 'defend';
+type AIState = 'approach' | 'hold' | 'windup' | 'attack' | 'open' | 'retreat' | 'pickup' | 'wait';
 
 const REACTION: Record<number, number> = { 0: 0.36, 1: 0.28, 2: 0.22 };
+const PARRY_CHANCE: Record<number, number> = { 0: 0.2, 1: 0.4, 2: 0.6 };
 
 /**
- * ИИ ведёт бойца тем же «виртуальным пальцем», что и игрок.
+ * ИИ ведёт бойца теми же командами, что и игрок: непрерывное движение джойстика,
+ * явные одноразовые команды атаки и отбива. Перед атакой видна подготовка
+ * (палец «в зоне атаки»: кисть и плечо уходят в замах), после промаха — открытость.
  * Решения 8–12 раз в секунду; реакция — на видимую позу и движение оружия соперника.
  */
 export class AIBrain {
@@ -23,20 +27,26 @@ export class AIBrain {
   private moveDir = new Vector3(0, 0, 1);
   private moveMag = 0;
   private pressed = false;
-  private sideTurnAt = -1;
-  private sideTurnSign = 1;
+  private armed = false;
   private attackEnd = 0;
-  private seenThreatAt = -10;
+  private windupEnd = 0;
+  private plannedDir: AttackDir = 'center';
   private pickupItem: Item | null = null;
   private pickupBestDist = Infinity;
   private pickupProgressAt = 0;
   private unreachable = new Set<number>();
   private strafeSign = 1;
+  /** Отбив, запланированный на момент ожидаемой встречи клинков. */
+  private parryAt = -1;
+  /** Атака соперника, на которую уже принято решение (номер его замаха). */
+  private judgedSwing = -1;
+  private pendingAttack: AttackDir | null = null;
   /** Разрешение атаковать от координатора группы. */
   allowAttack = true;
   /** Начальная задержка (стойка до первого осмысленного движения). */
   startDelay = 0.6;
   attacksDone = 0;
+  parriesTried = 0;
 
   constructor(f: Fighter, sim: Simulation, seed: number) {
     this.f = f;
@@ -50,19 +60,35 @@ export class AIBrain {
     this.stateT = 0;
   }
 
-  private prepTime(): number {
-    const base = this.f.spec.prep ?? 1;
-    const style = this.f.info.aiStyle;
-    const k = style === 'heavy' ? 1.6 : style === 'fists' ? 0.55 : 1;
-    // видимая подготовка: игрок успевает прочитать стойку соперника
-    return (0.75 + this.rng.next() * 0.4) * base * k;
+  private style(): 'fists' | 'sword' | 'shield' | 'heavy' | 'veteran' {
+    const st = this.f.info.aiStyle;
+    if (st === 'none') return this.f.caps.weaponHand ? 'sword' : 'fists';
+    return st;
   }
 
-  private reach(): number {
+  /** Пауза в стойке перед замахом. */
+  private holdTime(): number {
+    const base = this.f.spec.prep ?? 1;
+    const style = this.style();
+    const k = style === 'heavy' ? 1.4 : style === 'fists' ? 0.55 : 1;
+    return (0.45 + this.rng.next() * 0.35) * base * k;
+  }
+
+  /** Видимая подготовка (перенос веса, плечо назад) перед командой атаки. */
+  private telegraphTime(): number {
+    const base = this.f.spec.prep ?? 1;
+    const style = this.style();
+    const t = style === 'heavy' ? 0.55 : style === 'fists' ? 0.22 : style === 'veteran' ? 0.28 : 0.4;
+    return t * Math.max(0.8, Math.min(base, 1.8));
+  }
+
+  /** Дистанция таз–таз, с которой атака достаёт корпус соперника. */
+  private strikeRange(): number {
     const p = this.f.weaponProfile();
-    if (p) return p.reach + 0.55;
-    if (this.f.caps.kick !== 'none') return 0.95;
-    return 0.75;
+    if (p) return p.reach * 0.62 + 0.92;
+    if (this.f.caps.kick === 'low') return 0.85;
+    if (this.f.caps.kick !== 'none') return 1.05;
+    return 0.95;
   }
 
   /** Вызывается каждый тик до физики. */
@@ -73,24 +99,32 @@ export class AIBrain {
     if (f.status !== 'active') {
       it.active = false;
       it.mag = 0;
+      it.armed = false;
       return;
     }
     if (t >= this.nextThink) {
       this.think(t);
       this.nextThink = t + 0.08 + this.rng.next() * 0.04;
     }
-    // боковой взмах: резкий поворот ввода
-    if (this.sideTurnAt > 0 && t >= this.sideTurnAt && this.pressed) {
-      const y = yawOf(this.moveDir.x, this.moveDir.z) + this.sideTurnSign * 1.45;
-      this.moveDir.set(Math.sin(y), 0, Math.cos(y));
-      this.sideTurnAt = -1;
+    // отбив в рассчитанный момент
+    if (this.parryAt > 0 && t >= this.parryAt) {
+      this.parryAt = -1;
+      it.parry = true;
+      this.parriesTried++;
+    }
+    // команда атаки после видимой подготовки
+    if (this.state === 'windup' && t >= this.windupEnd && this.pendingAttack) {
+      it.attack = this.pendingAttack;
+      this.pendingAttack = null;
+      this.armed = false;
+      this.setState('attack');
+      const prof = f.weaponProfile();
+      this.attackEnd = t + (prof ? prof.prepTime + (this.plannedDir === 'left' || this.plannedDir === 'right' ? prof.sideTime : prof.strikeTime) + 0.05 : 0.45);
     }
     it.active = this.pressed;
     it.mag = this.pressed ? this.moveMag : 0;
     it.dir.copy(this.moveDir);
-    it.cancelled = false;
-    // сближение, отход и подбор — без нового удара
-    it.calm = this.state === 'approach' || this.state === 'retreat' || this.state === 'pickup' || this.state === 'open';
+    it.armed = this.armed;
   }
 
   private target(): Fighter | null {
@@ -106,7 +140,70 @@ export class AIBrain {
   private release(): void {
     this.pressed = false;
     this.moveMag = 0;
-    this.sideTurnAt = -1;
+  }
+
+  /** Выбор направления атаки по стилю и экипировке соперника. */
+  private chooseDir(tgt: Fighter): AttackDir {
+    const f = this.f;
+    const style = this.style();
+    if (f.spec.prep && f.spec.prep >= 2) return 'center'; // учебный мечник: один и тот же читаемый замах
+    // щит соперника закрывает его сторону: удар с другой стороны
+    const sh = tgt.caps.shieldHand;
+    if (sh && f.caps.weaponHand && this.rng.chance(0.6)) return sh === 'L' ? 'left' : 'right';
+    const r = this.rng.next();
+    if (!f.caps.weaponHand) return r < 0.5 ? 'center' : r < 0.75 ? 'high' : 'low';
+    switch (style) {
+      case 'veteran':
+        return r < 0.35 ? 'center' : r < 0.55 ? 'high' : r < 0.7 ? 'low' : r < 0.85 ? 'left' : 'right';
+      case 'heavy':
+        return r < 0.6 ? 'center' : r < 0.85 ? 'high' : 'right';
+      default:
+        return r < 0.65 ? 'center' : r < 0.82 ? 'high' : 'right';
+    }
+  }
+
+  private startWindup(t: number, tgt: Fighter, telegraphK = 1): void {
+    this.plannedDir = this.chooseDir(tgt);
+    this.pendingAttack = this.plannedDir;
+    this.windupEnd = t + this.telegraphTime() * telegraphK;
+    this.armed = true;
+    this.release();
+    this.setState('windup');
+  }
+
+  /** Реакция на подготовку и дугу соперника: отбив в рассчитанный момент или отступление. */
+  private considerDefense(t: number, tgt: Fighter, dist: number): boolean {
+    const f = this.f;
+    const ta = tgt.arms;
+    const prepping = ta.wState === 'prep' || ta.fState === 'prep' || ta.kState === 'prep';
+    const active = ta.isAttacking();
+    const reach = (tgt.weaponProfile()?.reach ?? 0.5) * 0.62 + 1.1;
+    if (!(prepping || active) || dist > reach + 0.4) return false;
+    if (this.judgedSwing === ta.swingsStarted) return this.state === 'retreat';
+    // реакция на видимую подготовку
+    const seen = t - ta.strikeStartedAt;
+    const reaction = REACTION[f.spec.resilience] ?? 0.3;
+    if (seen < reaction * 0.5) return false;
+    this.judgedSwing = ta.swingsStarted;
+    const prof = f.weaponProfile();
+    const tp = tgt.weaponProfile();
+    if (prof && prof.parry && tp && this.state !== 'attack' && this.rng.chance(PARRY_CHANCE[f.spec.resilience] ?? 0.3)) {
+      // ожидаемая встреча: остаток подготовки + начало дуги
+      const prepLeft = ta.wState === 'prep' ? Math.max(0, ta.wDur - ta.wT) : 0;
+      const contact = t + prepLeft + (active ? 0.04 : tp.strikeTime * 0.35);
+      const err = (this.rng.next() - 0.5) * 0.12;
+      this.parryAt = Math.max(t, contact - 0.1 + err);
+      return false;
+    }
+    if (f.caps.move !== 'none' && this.rng.chance(0.4)) {
+      const p = f.pelvisPos(), q = tgt.pelvisPos();
+      this.press(new Vector3(p.x - q.x, 0, p.z - q.z), 0.85);
+      this.armed = false;
+      this.pendingAttack = null;
+      this.setState('retreat');
+      return true;
+    }
+    return false;
   }
 
   private think(t: number): void {
@@ -118,6 +215,8 @@ export class AIBrain {
     }
     if (!tgt) {
       this.release();
+      this.armed = false;
+      this.pendingAttack = null;
       this.setState('wait');
       return;
     }
@@ -126,42 +225,43 @@ export class AIBrain {
     const to = new Vector3(tp.x - p.x, 0, tp.z - p.z);
     const dist = to.length();
     const dirTo = to.clone().normalize();
-    const style = f.info.aiStyle;
+    const style = this.style();
     const canMove = f.caps.move !== 'none';
-    const reaction = REACTION[f.spec.resilience] ?? 0.3;
 
-    // 1) восстановить опору — мотор сам; при падении ждём
+    // 1) лёжа: толчок ногой, если соперник рядом; иначе ждём подъёма
     if (f.motor.mode === 'fallen' || f.motor.mode === 'getup') {
-      // лёжа: толчок ногой, если соперник рядом
-      if (f.motor.mode === 'fallen' && f.caps.kick === 'low' && dist < 1.05 && this.allowAttack) {
-        if (this.state !== 'attack') this.startAttack(t, dirTo, style);
-        else if (t >= this.attackEnd) {
-          this.release();
-          this.setState('hold');
-        }
-        return;
+      this.armed = false;
+      this.pendingAttack = null;
+      if (f.motor.mode === 'fallen' && f.caps.kick === 'low' && dist < 1.05 && this.allowAttack && t >= this.attackEnd) {
+        f.intent.attack = 'center';
+        this.attackEnd = t + 1.0;
       }
       this.release();
+      if (this.state !== 'wait') this.setState('wait');
       return;
     }
 
     // 2) подбор оружия в безопасной паузе
     if (!f.caps.weaponHand && f.caps.freeHand && f.spec.resilience >= 1 && style !== 'fists' && canMove) {
       const item = this.pickCandidate();
-      // безопасная пауза: соперник далеко или не готовит удар, а рукоять рядом
       const itemNear = item ? Math.hypot(item.cache.pos.x - p.x, item.cache.pos.z - p.z) < 1.6 : false;
       const threatBusy = tgt.arms.isAttacking() || tgt.arms.isPreparing();
-      const safe = dist > 2.2 || tgt.status !== 'active' || (itemNear && !threatBusy);
+      // безопасная пауза: соперник не готовит удар (или далеко) — можно идти за оружием
+      const safe = dist > 2.2 || tgt.status !== 'active' || (!threatBusy && (dist > 0.8 || itemNear));
       if (item && safe) {
         if (this.pickupItem !== item) {
           this.pickupItem = item;
           this.pickupBestDist = Infinity;
           this.pickupProgressAt = t;
         }
+        this.armed = false;
+        this.pendingAttack = null;
         this.setState('pickup');
         const ip = item.cache.pos;
         const d = Math.hypot(ip.x - p.x, ip.z - p.z);
-        if (d < this.pickupBestDist - 0.05 || f.arms.reachItem) {
+        // летящий или скользящий предмет не считается недостижимым: прогресс меряется, когда он лёг
+        const moving = item.cache.lin.lengthSq() > 0.25;
+        if (d < this.pickupBestDist - 0.05 || f.arms.reachItem || moving) {
           this.pickupBestDist = Math.min(d, this.pickupBestDist);
           this.pickupProgressAt = t;
         } else if (t - this.pickupProgressAt > 0.8) {
@@ -180,58 +280,36 @@ export class AIBrain {
         return;
       }
     }
-    if (f.caps.weaponHand && f.caps.shieldHand && f.spec.resilience >= 2 && false) {
-      // место для сброса щита
-    }
     // ветеран без свободной кисти сбрасывает щит ради меча
     if (!f.caps.weaponHand && !f.caps.freeHand && f.caps.canDropShield && this.pickCandidate()) {
       f.intent.drop = true;
     }
 
     // 3) защита при замеченной подготовке соперника
-    const threatSwinging = tgt.arms.isAttacking() || tgt.arms.isPreparing();
-    const tReach = tgt.weaponProfile() ? tgt.weaponProfile()!.reach + 0.6 : 0.9;
-    if (threatSwinging && dist < tReach + 0.6) {
-      if (this.seenThreatAt < 0) this.seenThreatAt = t;
-    } else this.seenThreatAt = -1;
-    const reactNow = this.seenThreatAt > 0 && t - this.seenThreatAt >= reaction;
-    if (reactNow && this.state !== 'attack' && f.caps.weaponHand) {
-      // отпускание поднимает меч (отбив) или шаг назад
-      const parryChance = [0.25, 0.45, 0.65][f.spec.resilience];
-      if (this.pressed && this.rng.chance(parryChance)) {
-        this.release();
-        this.setState('defend');
-        return;
-      }
-      if (canMove && this.rng.chance(0.5)) {
-        this.press(dirTo.clone().multiplyScalar(-1), 0.8);
-        this.setState('retreat');
-        return;
-      }
-    }
+    if (this.state !== 'attack' && this.considerDefense(t, tgt, dist)) return;
 
+    const range = this.strikeRange();
     if (!canMove) {
       // обездвижен: бьём на месте, если соперник рядом
-      if (dist < this.reach() + 0.2 && this.allowAttack && this.state !== 'attack') {
-        this.startAttack(t, dirTo, style);
-      } else if (this.state === 'attack' && t > this.attackEnd) {
+      if (this.state === 'windup' || this.state === 'attack') {
+        if (this.state === 'attack' && t > this.attackEnd) this.setState('hold');
+      } else if (dist < range + 0.15 && this.allowAttack && this.stateT > 0.3) {
+        this.startWindup(t, tgt);
+      } else {
         this.release();
-        this.setState('hold');
-      } else if (this.state !== 'attack') this.release();
+        if (this.state !== 'hold') this.setState('hold');
+      }
       return;
     }
 
-    // Дистанция начала атаки: удар из стойки переносит корпус вперёд, клинок догоняет по дуге.
     const prof = f.weaponProfile();
-    const strikeFrom = prof ? prof.reach + 0.85 : f.caps.kick === 'low' ? 0.85 : f.caps.kick !== 'none' ? 1.15 : 1.05;
-    const lowKick = !prof && f.caps.kick === 'low';
-    const holdFar = strikeFrom + (lowKick ? 0.1 : 0.55);
-    const holdNear = strikeFrom - (prof ? 0.8 : 0.45);
+    const holdFar = range + (prof ? 0.5 : 0.35);
+    const holdNear = range - (prof ? 0.75 : 0.4);
     switch (this.state) {
       case 'wait':
       case 'approach': {
         if (dist > holdFar) {
-          // сближение (оружие в готовности)
+          // сближение (оружие в стойке)
           this.setState('approach');
           const lateral = new Vector3(-dirTo.z, 0, dirTo.x).multiplyScalar(this.strafeSign * 0.25);
           const spd = style === 'fists' || !prof ? 1 : style === 'heavy' ? 0.55 : 0.7;
@@ -243,27 +321,44 @@ export class AIBrain {
         break;
       }
       case 'hold': {
-        // видимая подготовка: оружие поднято, стоим на месте
         this.release();
+        // учебный мечник (бой 1) первым начинает обмен: читаемый замах вскоре после выхода на дистанцию
+        const firstEasy = this.attacksDone === 0 && (f.spec.prep ?? 1) >= 2;
         if (dist > holdFar + 0.6) {
           this.setState('approach');
-        } else if (dist < holdNear && this.stateT > 0.25) {
-          // слишком близко — разорвать дистанцию
-          this.press(dirTo.clone().multiplyScalar(-1), 0.75);
-          this.setState('retreat');
-        } else if (!this.allowAttack && dist < strikeFrom + 0.5 && this.stateT > 0.3) {
+        } else if (dist < holdNear && this.stateT > 0.2) {
+          // вплотную: соперник готовит удар — разорвать дистанцию, иначе бить с короткой подготовкой
+          const busy = tgt.arms.isPreparing() || tgt.arms.isAttacking();
+          if (this.allowAttack && !busy && (this.rng.chance(0.65) || style === 'fists' || !prof)) {
+            this.startWindup(t, tgt, 0.5);
+          } else {
+            this.press(dirTo.clone().multiplyScalar(-1), 0.75);
+            this.setState('retreat');
+          }
+        } else if (!this.allowAttack && dist < range + 0.4 && this.stateT > 0.3) {
           // в группе ждущий не лезет под удар: держит дистанцию
           this.press(dirTo.clone().multiplyScalar(-1), 0.5);
           this.setState('retreat');
-        } else if (this.stateT > this.prepTime() && this.allowAttack && dist <= strikeFrom + (f.caps.kick === 'low' ? 0.05 : 0.35)) {
-          this.startAttack(t, dirTo, style);
-        } else if (this.stateT > this.prepTime() * 1.8 && dist > strikeFrom + (lowKick ? 0.05 : 0.35)) {
-          // подшагнуть
+        } else if (dist > range + 0.1) {
+          // спокойно подшагнуть на дистанцию удара
+          if (this.stateT > (firstEasy ? 0.15 : 0.35)) this.press(dirTo, 0.45);
+        } else if (this.stateT > (firstEasy ? 0.3 : this.holdTime()) && this.allowAttack) {
+          this.startWindup(t, tgt);
+        }
+        break;
+      }
+      case 'windup': {
+        // видимая подготовка: стоим, плечо и кисть уходят назад; соперник ушёл — отменить
+        this.release();
+        if (dist > range + 0.9) {
+          this.armed = false;
+          this.pendingAttack = null;
           this.setState('approach');
         }
         break;
       }
       case 'attack': {
+        // смена направления движения во время дуги влияет только на шаг
         if (t >= this.attackEnd) {
           this.attacksDone++;
           if (style === 'fists' || !prof) {
@@ -273,15 +368,15 @@ export class AIBrain {
               this.press(dirTo.clone().multiplyScalar(-1), 0.7);
             } else this.setState('hold');
           } else {
-            // после промаха открывается: клинок опущен, медленный отход
+            // после промаха открывается: клинок в восстановлении, медленный отход
             this.setState('open');
-            this.press(dirTo.clone().multiplyScalar(-1), 0.22);
+            this.press(dirTo.clone().multiplyScalar(-1), 0.2);
           }
         }
         break;
       }
       case 'open': {
-        if (this.stateT > (style === 'heavy' ? 1.0 : 0.6)) {
+        if (this.stateT > (style === 'heavy' ? 1.0 : (f.spec.prep ?? 1) >= 2 ? 1.1 : 0.65)) {
           if (dist < holdNear + 0.3) {
             this.press(dirTo.clone().multiplyScalar(-1), 0.8);
             this.setState('retreat');
@@ -293,15 +388,10 @@ export class AIBrain {
         break;
       }
       case 'retreat': {
-        if (this.stateT > 0.55 || dist > strikeFrom) {
+        if (this.stateT > 0.55 || dist > range + 0.2) {
           this.release();
           this.setState('hold');
         }
-        break;
-      }
-      case 'defend': {
-        this.release();
-        if (this.stateT > 0.4) this.setState('hold');
         break;
       }
       case 'pickup': {
@@ -312,36 +402,13 @@ export class AIBrain {
     }
   }
 
-  private startAttack(t: number, dirTo: Vector3, style: string): void {
-    const f = this.f;
-    this.setState('attack');
-    // направленное движение из стойки = удар
-    const jitter = (this.rng.next() - 0.5) * 0.3;
-    const y = yawOf(dirTo.x, dirTo.z) + jitter;
-    const dir = new Vector3(Math.sin(y), 0, Math.cos(y));
-    if (style === 'fists' || !f.caps.weaponHand) {
-      this.press(dir, 0.7);
-      this.attackEnd = t + 0.22;
-      return;
-    }
-    this.press(dir, style === 'heavy' ? 0.8 : 0.9);
-    const prof = f.weaponProfile()!;
-    this.attackEnd = t + prof.strikeTime + 0.15;
-    // выраженный боковой взмах
-    const sideChance = style === 'heavy' ? 0.7 : style === 'veteran' ? 0.5 : 0.55;
-    if (this.rng.chance(sideChance)) {
-      this.sideTurnAt = t + prof.strikeTime * 0.75;
-      this.sideTurnSign = this.rng.chance(0.5) ? 1 : -1;
-      this.attackEnd = t + prof.strikeTime * 0.75 + prof.sideTime + 0.1;
-    }
-  }
-
   /** Ближайший доступный предмет-оружие. */
   private pickCandidate(): Item | null {
     const f = this.f;
     const p = f.pelvisPos();
     let best: Item | null = null;
-    let bd = 3.5;
+    // выбитое оружие отлетает и вращается — ищем по всей арене
+    let bd = 6;
     for (const it of this.sim.items) {
       if (it.held || it.removed || it.profile.category !== 'weapon' || it.unreachable) continue;
       if (this.unreachable.has(it.id)) continue;

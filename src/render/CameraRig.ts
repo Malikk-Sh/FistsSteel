@@ -1,22 +1,35 @@
 import * as THREE from 'three';
 import { clamp } from '../sim/math';
 
+const _r = new THREE.Vector3();
+const _u = new THREE.Vector3();
+const _f = new THREE.Vector3();
+const _d = new THREE.Vector3();
+
 /**
- * Камера: приподнятый ракурс в три четверти, фиксированный азимут.
- * Держит героя и ближайшую угрозу в средней полосе, в группе плавно отдаляется.
+ * Камера: приподнятый ракурс сбоку-спереди, фиксированный азимут (бойцы стоят вдоль ширины
+ * альбомного кадра). Кадр держит головы, стопы и рабочие участки оружия обоих бойцов с полями
+ * под HUD; масштаб отдаляется быстро и приближается медленно — без скачков на каждом взмахе.
  */
 export class CameraRig {
   readonly camera: THREE.PerspectiveCamera;
-  readonly pitch = (40 * Math.PI) / 180;
+  readonly pitch = (32 * Math.PI) / 180;
   readonly vfov = 34;
   private readonly target = new THREE.Vector3(0, 0, 0);
-  private dist = 11;
+  private dist = 8;
   private shakeT = 0;
   private shakeAmp = 0;
   shakeScale = 1;
   private readonly tmp = new THREE.Vector3();
   menuMode = false;
   private menuAngle = 0;
+  /** Поля кадра (доли половины экрана): сверху — полоса HUD, снизу — меньше. */
+  margins = { top: 0.3, bottom: 0.1, side: 0.1 };
+  /** Последний расчётный масштаб (для проверок). */
+  lastWant = 0;
+  /** Удержание максимума требуемого расстояния: взмах не «качает» масштаб. */
+  private holdWant = 0;
+  private holdT = 0;
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(this.vfov, aspect, 0.1, 200);
@@ -33,51 +46,86 @@ export class CameraRig {
   }
 
   snap(hero: THREE.Vector3): void {
-    this.target.copy(hero);
+    this.target.set(hero.x, 0, hero.z);
   }
 
-  /**
-   * hero — позиция героя (таз), threats — позиции активных противников (в порядке близости).
-   */
+  /** Совместимость: кадр по героям и угрозам (меню, старые вызовы). */
   update(dt: number, hero: THREE.Vector3, threats: THREE.Vector3[], instant = false): void {
-    const cam = this.camera;
     if (this.menuMode) {
+      const cam = this.camera;
       this.menuAngle += dt * 0.1;
       const t = this.tmp.set(hero.x, 1.1, hero.z);
       const r = 6.4;
       const a = 0.35 + Math.sin(this.menuAngle) * 0.5;
       cam.position.set(t.x + Math.sin(a) * r, 2.3, t.z + Math.cos(a) * r);
-      cam.lookAt(t.x, 1.45, t.z);
+      cam.lookAt(t.x, 1.3, t.z);
       return;
     }
-    // точка внимания: герой с поправкой к ближайшей угрозе
-    const focus = this.tmp.set(hero.x, 0, hero.z);
-    let minX = hero.x, maxX = hero.x, minZ = hero.z, maxZ = hero.z;
-    const near = threats.filter((p) => Math.hypot(p.x - hero.x, p.z - hero.z) < 9);
-    if (near.length > 0) {
-      const n0 = near[0];
-      focus.x = hero.x * 0.55 + n0.x * 0.45;
-      focus.z = hero.z * 0.55 + n0.z * 0.45;
-      for (const p of near) {
-        minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
-        minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z);
-      }
+    const pts = [hero.clone().setY(1.9), hero.clone().setY(0), ...threats.map((p) => p.clone().setY(1.9)), ...threats.map((p) => p.clone().setY(0))];
+    this.frame(dt, pts, hero, instant);
+  }
+
+  /** Кадрирование по набору мировых точек. */
+  frame(dt: number, points: THREE.Vector3[], hero: THREE.Vector3, instant = false): void {
+    const cam = this.camera;
+    if (this.menuMode) {
+      this.update(dt, hero, [], instant);
+      return;
     }
+    const p = this.pitch;
+    // базис камеры: вправо, вверх, вперёд (взгляд к -Z, наклон вниз)
+    _r.set(1, 0, 0);
+    _f.set(0, -Math.sin(p), -Math.cos(p));
+    _u.set(0, Math.cos(p), -Math.sin(p));
+    const base = this.tmp.set(hero.x, 0, hero.z);
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const q of points) {
+      _d.subVectors(q, base);
+      const x = _d.dot(_r), y = _d.dot(_u);
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+    }
+    if (!Number.isFinite(minX)) {
+      minX = maxX = 0;
+      minY = 0;
+      maxY = 1.8;
+    }
+    const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
     const tanV = Math.tan(((this.vfov / 2) * Math.PI) / 180);
     const tanH = tanV * cam.aspect;
-    const halfW = Math.max(Math.abs(maxX - focus.x), Math.abs(minX - focus.x)) + 1.15;
-    const halfH = Math.max(Math.abs(maxZ - focus.z), Math.abs(minZ - focus.z)) * Math.sin(this.pitch) + 1.5;
-    // рост героя 22–30% высоты экрана в дуэли; в группе — до читаемого предела
-    const dMin = 1.8 / 0.3 / (2 * tanV);
-    const dMax = 1.8 / (near.length > 1 ? 0.15 : 0.2) / (2 * tanV);
-    let want = Math.max(halfW / tanH, halfH / tanV, dMin);
+    const m = this.margins;
+    const ax = 1 - m.side;
+    const ay = 1 - (m.top + m.bottom) / 2;
+    // требуемое расстояние: каждая точка внутри полей с учётом её глубины
+    let want = 0;
+    for (const q of points) {
+      _d.subVectors(q, base);
+      const x = _d.dot(_r) - cx, y = _d.dot(_u) - cy, d = _d.dot(_f);
+      want = Math.max(want, Math.abs(x) / (tanH * ax) - d, Math.abs(y) / (tanV * ay) - d);
+    }
+    // рост бойца не больше ~55% высоты экрана, в толпе — не меньше ~16%
+    const dMin = 1.8 / 0.55 / (2 * tanV);
+    const dMax = 1.8 / 0.16 / (2 * tanV);
     want = clamp(want, dMin, dMax);
-    const k = instant ? 1 : 1 - Math.exp(-3.2 * dt);
-    this.dist += (want - this.dist) * (instant ? 1 : 1 - Math.exp(-1.6 * dt));
-    this.target.x += (focus.x - this.target.x) * k;
-    this.target.z += (focus.z - this.target.z) * k;
-    const look = new THREE.Vector3(this.target.x, 0.95, this.target.z - 0.15);
-    cam.position.set(look.x, look.y + Math.sin(this.pitch) * this.dist, look.z + Math.cos(this.pitch) * this.dist);
+    if (instant || want >= this.holdWant) {
+      this.holdWant = want;
+      this.holdT = 0;
+    } else {
+      this.holdT += dt;
+      // после 0.8 с удержания максимум плавно спадает к текущему требованию
+      if (this.holdT > 0.8) this.holdWant += (want - this.holdWant) * (1 - Math.exp(-1.5 * dt));
+    }
+    want = this.holdWant;
+    this.lastWant = want;
+    if (instant) this.dist = want;
+    else if (want > this.dist) this.dist += (want - this.dist) * (1 - Math.exp(-3.5 * dt));
+    else if (want < this.dist * 0.93) this.dist += (want - this.dist) * (1 - Math.exp(-0.8 * dt));
+    // центр содержимого смещён вниз на разницу полей (сверху полоса HUD)
+    const shiftY = ((m.bottom - m.top) / 2) * this.dist * tanV;
+    const focus = _d.copy(base).addScaledVector(_r, cx).addScaledVector(_u, cy - shiftY);
+    const k = instant ? 1 : 1 - Math.exp(-4 * dt);
+    this.target.lerp(focus, k);
+    cam.position.copy(this.target).addScaledVector(_f, -this.dist);
     if (this.shakeAmp > 0.001) {
       this.shakeT += dt;
       const a = this.shakeAmp;
@@ -85,7 +133,8 @@ export class CameraRig {
       cam.position.y += Math.sin(this.shakeT * 53 + 1.3) * a * 0.4;
       this.shakeAmp *= Math.exp(-9 * dt);
     }
-    cam.lookAt(look);
+    cam.lookAt(this.target);
+    cam.updateMatrixWorld();
   }
 
   /** Проекция точки мира на экран (0..1). */

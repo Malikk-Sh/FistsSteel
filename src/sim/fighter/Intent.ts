@@ -1,115 +1,103 @@
 import { Vector3 } from 'three';
-import { TURN_GESTURE_ANGLE, TURN_GESTURE_WINDOW } from '../constants';
 
-/** Намерение бойца на текущий тик: одинаково для игрока и ИИ («виртуальный палец»). */
+/**
+ * Направление атаки: тап — центральный удар, свайп вверх / вниз — высокий / низкий,
+ * влево / вправо — боковой удар с соответствующей стороны бойца.
+ */
+export type AttackDir = 'center' | 'high' | 'low' | 'left' | 'right';
+export const ATTACK_DIRS: AttackDir[] = ['center', 'high', 'low', 'left', 'right'];
+
+/**
+ * Намерение бойца на текущий тик: одинаково для игрока и ИИ.
+ * Движение — непрерывное состояние джойстика. Атака, отбив, подбор и сброс — одноразовые
+ * команды: симуляция потребляет их в одном тике и сбрасывает (раздел «явные команды по тикам»).
+ */
 export interface Intent {
-  /** Палец касается рабочей поверхности. */
+  /** Палец джойстика ведёт движение. */
   active: boolean;
   /** Направление движения по земле (единичный вектор в XZ), значимо при mag > 0. */
   dir: Vector3;
   /** 0..1, 0 — внутри мёртвой зоны. */
   mag: number;
-  /** 0 — низ, 1 — центр, 2 — верх. */
-  height: 0 | 1 | 2;
+  /** Подтверждённая атака в этом тике (одноразово). */
+  attack: AttackDir | null;
+  /** Нажата кнопка отбива в этом тике (одноразово). */
+  parry: boolean;
+  /** Палец лежит в зоне атаки, удар ещё не подтверждён: кисть может начать подготовку. */
+  armed: boolean;
   /** Импульсный запрос подбора (тап «Взять»). */
   pickup: boolean;
   /** Удержание «Бросить» завершено (400 мс). */
   drop: boolean;
-  /** Ввод отменён системой (фон, поворот, потеря захвата): отпускание без окна отбива. */
-  cancelled: boolean;
-  /** Спокойное перемещение без нового удара (используется ИИ при сближении). */
-  calm?: boolean;
 }
 
 export function makeIntent(): Intent {
-  return { active: false, dir: new Vector3(0, 0, 1), mag: 0, height: 1, pickup: false, drop: false, cancelled: false };
+  return { active: false, dir: new Vector3(0, 0, 1), mag: 0, attack: null, parry: false, armed: false, pickup: false, drop: false };
 }
 
 export function copyIntent(dst: Intent, src: Intent): Intent {
   dst.active = src.active;
   dst.dir.copy(src.dir);
   dst.mag = src.mag;
-  dst.height = src.height;
+  dst.attack = src.attack;
+  dst.parry = src.parry;
+  dst.armed = src.armed;
   dst.pickup = src.pickup;
   dst.drop = src.drop;
-  dst.cancelled = src.cancelled;
-  dst.calm = src.calm;
   return dst;
 }
 
-export interface GestureEvents {
-  /** Началось новое направленное движение. */
-  moveStart: boolean;
-  /** Отпускание после движения. */
-  release: boolean;
-  /** Длительность завершившегося движения (для release). */
-  releasedMoveTime: number;
-  /** Знак резкого поворота ввода: +1 — к левому боку (рост угла рыскания), -1 — к правому, 0 — нет. */
-  turn: number;
-  /** Идёт движение. */
-  moving: boolean;
-  /** Время непрерывного движения. */
-  moveTime: number;
+/** Сбросить одноразовые команды после тика. */
+export function clearOneShots(i: Intent): void {
+  i.attack = null;
+  i.parry = false;
+  i.pickup = false;
+  i.drop = false;
 }
 
-interface Sample {
-  t: number;
+/** Компактный кадр записи ввода (один тик). */
+export interface IntentFrame {
+  /** Движение: x, z направления и величина (0 — нет). */
   x: number;
   z: number;
+  m: number;
+  /** Атака (код направления) или пусто. */
+  k?: AttackDir;
+  p?: 1;
+  r?: 1;
+  u?: 1;
+  d?: 1;
 }
 
-/** Распознавание жестов: начало движения, отпускание, резкий поворот (>= 35° за 180 мс). */
-export class GestureTracker {
-  private hist: Sample[] = [];
-  private wasMoving = false;
-  private moveStartT = 0;
-  private lastTurnT = -10;
-  readonly ev: GestureEvents = { moveStart: false, release: false, releasedMoveTime: 0, turn: 0, moving: false, moveTime: 0 };
+export function intentToFrame(i: Intent): IntentFrame {
+  const fr: IntentFrame = {
+    x: Math.round(i.dir.x * 1000) / 1000,
+    z: Math.round(i.dir.z * 1000) / 1000,
+    m: i.active ? Math.round(i.mag * 1000) / 1000 : 0,
+  };
+  if (i.attack) fr.k = i.attack;
+  if (i.parry) fr.p = 1;
+  if (i.armed) fr.r = 1;
+  if (i.pickup) fr.u = 1;
+  if (i.drop) fr.d = 1;
+  return fr;
+}
 
-  reset(): void {
-    this.hist.length = 0;
-    this.wasMoving = false;
-    this.lastTurnT = -10;
+export function frameToIntent(fr: IntentFrame | undefined, i: Intent): Intent {
+  if (!fr) {
+    i.active = false;
+    i.mag = 0;
+    i.armed = false;
+    clearOneShots(i);
+    return i;
   }
-
-  update(t: number, intent: Intent): GestureEvents {
-    const ev = this.ev;
-    ev.moveStart = false;
-    ev.release = false;
-    ev.turn = 0;
-    const moving = intent.active && intent.mag > 0;
-    if (moving && !this.wasMoving) {
-      ev.moveStart = true;
-      this.moveStartT = t;
-      this.hist.length = 0;
-    }
-    if (!moving && this.wasMoving) {
-      ev.release = true;
-      // отмена системой не даёт окна отбива
-      ev.releasedMoveTime = intent.cancelled ? 0 : t - this.moveStartT;
-      this.hist.length = 0;
-    }
-    if (moving) {
-      this.hist.push({ t, x: intent.dir.x, z: intent.dir.z });
-      while (this.hist.length > 0 && this.hist[0].t < t - TURN_GESTURE_WINDOW - 1e-6) this.hist.shift();
-      // сравниваем текущее направление с самым старым в окне 180 мс
-      if (this.hist.length >= 2 && t - this.lastTurnT > TURN_GESTURE_WINDOW) {
-        const a = this.hist[0];
-        const cross = a.z * intent.dir.x - a.x * intent.dir.z; // >0: поворот к +X от +Z
-        const dot = a.x * intent.dir.x + a.z * intent.dir.z;
-        const ang = Math.atan2(Math.abs(cross), dot);
-        if (ang >= TURN_GESTURE_ANGLE) {
-          // +1 — угол рыскания растёт (поворот к левому боку бойца, локальная +X), -1 — к правому.
-          ev.turn = cross > 0 ? 1 : -1;
-          this.lastTurnT = t;
-          this.hist.length = 0;
-          this.hist.push({ t, x: intent.dir.x, z: intent.dir.z });
-        }
-      }
-    }
-    ev.moving = moving;
-    ev.moveTime = moving ? t - this.moveStartT : 0;
-    this.wasMoving = moving;
-    return ev;
-  }
+  i.active = fr.m > 0;
+  i.mag = fr.m;
+  if (fr.m > 0) i.dir.set(fr.x, 0, fr.z).normalize();
+  i.attack = fr.k ?? null;
+  i.parry = fr.p === 1;
+  i.armed = fr.r === 1;
+  i.pickup = fr.u === 1;
+  i.drop = fr.d === 1;
+  return i;
 }

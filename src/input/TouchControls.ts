@@ -1,0 +1,205 @@
+import { InputCommand, StickState, TwoThumb } from './TwoThumb';
+import type { AttackDir } from '../sim/fighter/Intent';
+
+/**
+ * Привязка распознавателя двух пальцев к DOM: независимые pointerId с захватом,
+ * сброс при pointercancel / потере захвата, очистка при уходе вкладки и повороте.
+ * Клавиатура и мышь на десктопе используют ту же очередь команд.
+ */
+export class TouchControls {
+  readonly rec = new TwoThumb();
+  private readonly el: HTMLElement;
+  private readonly handlers: [EventTarget, string, EventListener, AddEventListenerOptions | undefined][] = [];
+  private readonly keys = new Set<string>();
+  private readonly keyStick: StickState = { active: false, cx: 0, cy: 0, x: 0, y: 0, dx: 0, dy: 1, mag: 0 };
+  private eDownAt = -1;
+  private eDropSent = false;
+  /** Вызывается при Esc / P. */
+  onPauseKey: (() => void) | null = null;
+
+  constructor(el: HTMLElement) {
+    this.el = el;
+    const on = (t: EventTarget, type: string, fn: EventListener, opts?: AddEventListenerOptions) => {
+      t.addEventListener(type, fn, opts);
+      this.handlers.push([t, type, fn, opts]);
+    };
+    on(el, 'pointerdown', (e) => this.down(e as PointerEvent));
+    on(window, 'pointermove', (e) => this.move(e as PointerEvent), { passive: true });
+    on(window, 'pointerup', (e) => this.up(e as PointerEvent));
+    on(window, 'pointercancel', (e) => this.rec.cancel((e as PointerEvent).pointerId));
+    on(el, 'lostpointercapture', (e) => this.lost(e as PointerEvent));
+    on(window, 'blur', () => this.cancelAll());
+    on(document, 'visibilitychange', () => {
+      if (document.hidden) this.cancelAll();
+    });
+    on(window, 'orientationchange', () => this.cancelAll());
+    on(el, 'contextmenu', (e) => e.preventDefault());
+    on(window, 'keydown', (e) => this.keyDown(e as KeyboardEvent));
+    on(window, 'keyup', (e) => this.keyUp(e as KeyboardEvent));
+    this.resize();
+    on(window, 'resize', () => this.resize());
+  }
+
+  get enabled(): boolean {
+    return this.rec.enabled;
+  }
+  set enabled(v: boolean) {
+    if (!v) this.cancelAll();
+    this.rec.enabled = v;
+  }
+
+  set sensitivity(v: number) {
+    this.rec.sensitivity = v;
+  }
+  set swipeThreshold(v: number) {
+    this.rec.swipeThreshold = v;
+  }
+  set leftHanded(v: boolean) {
+    if (this.rec.leftHanded !== v) this.cancelAll();
+    this.rec.leftHanded = v;
+  }
+
+  resize(): void {
+    this.rec.setViewport(window.innerWidth, window.innerHeight);
+  }
+
+  /** Текущее состояние джойстика (касание имеет приоритет над клавиатурой). */
+  get state(): StickState {
+    if (this.rec.stick.active) return this.rec.stick;
+    this.updateKeyStick();
+    return this.keyStick;
+  }
+
+  get armed(): boolean {
+    return this.rec.armed;
+  }
+
+  push(cmd: InputCommand): void {
+    this.rec.push(cmd);
+  }
+
+  drain(out?: InputCommand[]): InputCommand[] {
+    // удержание E на клавиатуре — сброс предмета
+    if (this.eDownAt >= 0 && !this.eDropSent && performance.now() - this.eDownAt >= 400) {
+      this.eDropSent = true;
+      this.rec.push({ kind: 'drop', t: performance.now() });
+    }
+    return this.rec.drain(out);
+  }
+
+  /** Пауза, фон, поворот, конец боя: оба указателя и ожидающие команды очищаются. */
+  cancelAll(): void {
+    for (const id of [this.rec.moveId, this.rec.attackTouch?.id]) {
+      if (id === null || id === undefined) continue;
+      try {
+        if (this.el.hasPointerCapture(id)) this.el.releasePointerCapture(id);
+      } catch {
+        /* ignore */
+      }
+    }
+    this.rec.cancelAll();
+    this.keys.clear();
+    this.eDownAt = -1;
+  }
+
+  /** Совместимость со старым интерфейсом. */
+  cancel(): void {
+    this.cancelAll();
+  }
+
+  private down(e: PointerEvent): void {
+    if (!this.rec.enabled) return;
+    if (e.pointerType === 'mouse' && e.button === 2) {
+      // правая кнопка мыши — отбив
+      this.rec.push({ kind: 'parry', t: performance.now() });
+      e.preventDefault();
+      return;
+    }
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const z = this.rec.down({ id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() });
+    if (!z) return;
+    try {
+      this.el.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    e.preventDefault();
+  }
+
+  private move(e: PointerEvent): void {
+    this.rec.move({ id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() });
+  }
+
+  private up(e: PointerEvent): void {
+    this.rec.up({ id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() });
+  }
+
+  private lost(e: PointerEvent): void {
+    // захват теряется и при обычном отпускании (после pointerup) — тогда указатель уже свободен
+    this.rec.cancel(e.pointerId);
+  }
+
+  private static readonly ATTACK_KEYS: Record<string, AttackDir> = {
+    Space: 'center', KeyJ: 'center', KeyI: 'high', KeyK: 'low', KeyU: 'left', KeyO: 'right',
+  };
+
+  private keyDown(e: KeyboardEvent): void {
+    const tgt = e.target as HTMLElement | null;
+    if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'SELECT')) return;
+    if (e.code === 'Escape' || e.code === 'KeyP') {
+      if (!e.repeat) this.onPauseKey?.();
+      return;
+    }
+    if (!this.rec.enabled) return;
+    const dir = TouchControls.ATTACK_KEYS[e.code];
+    if (dir) {
+      if (!e.repeat) this.rec.push({ kind: 'attack', dir, t: performance.now() });
+      e.preventDefault();
+      return;
+    }
+    if (e.code === 'KeyL') {
+      if (!e.repeat) this.rec.push({ kind: 'parry', t: performance.now() });
+      return;
+    }
+    if (e.code === 'KeyE') {
+      if (!e.repeat) {
+        this.rec.push({ kind: 'pickup', t: performance.now() });
+        this.eDownAt = performance.now();
+        this.eDropSent = false;
+      }
+      return;
+    }
+    this.keys.add(e.code);
+    if (e.code.startsWith('Arrow')) e.preventDefault();
+  }
+
+  private keyUp(e: KeyboardEvent): void {
+    this.keys.delete(e.code);
+    if (e.code === 'KeyE') this.eDownAt = -1;
+  }
+
+  private updateKeyStick(): void {
+    const k = this.keys;
+    let x = 0, y = 0;
+    if (k.has('KeyA') || k.has('ArrowLeft')) x -= 1;
+    if (k.has('KeyD') || k.has('ArrowRight')) x += 1;
+    if (k.has('KeyW') || k.has('ArrowUp')) y -= 1;
+    if (k.has('KeyS') || k.has('ArrowDown')) y += 1;
+    const s = this.keyStick;
+    const len = Math.hypot(x, y);
+    if (!this.rec.enabled || len < 1e-6) {
+      s.active = false;
+      s.mag = 0;
+      return;
+    }
+    s.active = true;
+    s.dx = x / len;
+    s.dy = y / len;
+    s.mag = k.has('ShiftLeft') || k.has('ShiftRight') ? 0.4 : 1;
+  }
+
+  dispose(): void {
+    for (const [t, type, fn, opts] of this.handlers) t.removeEventListener(type, fn, opts);
+    this.handlers.length = 0;
+  }
+}

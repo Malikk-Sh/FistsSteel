@@ -38,8 +38,14 @@ export interface ItemProfile {
   damage: DamageType;
   weight: number;
   recovery: number;
-  /** Окно активного отбива после отпускания, секунды; null — нет бонуса парирования. */
+  /** Окно активного отбива после нажатия кнопки, секунды; null — нет бонуса парирования (только блок). */
   parry: [number, number] | null;
+  /** Длительность движения отбива (поза защиты удерживается до конца). */
+  parryTime: number;
+  /** Подготовка (замах) перед активной дугой. */
+  prepTime: number;
+  /** Продление активной фазы на запаздывание клинка за целью. */
+  activeTail: number;
   /** Эталонная относительная скорость рабочей поверхности для интенсивности 1. */
   refSpeed: number;
   torsoDose: number;
@@ -90,6 +96,9 @@ export const ITEM_PROFILES: Record<ItemKind, ItemProfile> = {
     weight: 1.0,
     recovery: 0.27,
     parry: [0.035, 0.165],
+    parryTime: 0.34,
+    prepTime: 0.13,
+    activeTail: 0.12,
     refSpeed: 12.0,
     torsoDose: 55,
     bluntLoad: 0,
@@ -125,6 +134,9 @@ export const ITEM_PROFILES: Record<ItemKind, ItemProfile> = {
     weight: 0.65,
     recovery: 0.18,
     parry: [0.025, 0.145],
+    parryTime: 0.28,
+    prepTime: 0.09,
+    activeTail: 0.08,
     refSpeed: 9.0,
     torsoDose: 45,
     bluntLoad: 0,
@@ -159,6 +171,9 @@ export const ITEM_PROFILES: Record<ItemKind, ItemProfile> = {
     weight: 1.7,
     recovery: 0.46,
     parry: null,
+    parryTime: 0.4,
+    prepTime: 0.18,
+    activeTail: 0.24,
     refSpeed: 6.0,
     torsoDose: 70,
     bluntLoad: 80,
@@ -190,6 +205,9 @@ export const ITEM_PROFILES: Record<ItemKind, ItemProfile> = {
     weight: 1.0,
     recovery: 0.3,
     parry: null,
+    parryTime: 0.4,
+    prepTime: 0.2,
+    activeTail: 0.1,
     refSpeed: 6,
     torsoDose: 0,
     bluntLoad: 0,

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GameRenderer } from '../render/GameRenderer';
 import { AudioSys } from '../audio/AudioSys';
-import { PointerInput } from '../input/PointerInput';
+import { TouchControls } from '../input/TouchControls';
 import { SaveStore } from '../save/Save';
 import { Battle, BattleConfig } from './Battle';
 import { MISSIONS, missionById } from '../sim/encounter/missions';
@@ -45,7 +45,10 @@ export class App {
   readonly ui: HTMLElement;
   readonly renderer: GameRenderer;
   readonly audio = new AudioSys();
-  readonly input: PointerInput;
+  readonly input: TouchControls;
+  private rotateEl: HTMLElement | null = null;
+  /** Бой поставлен на паузу поворотом в портрет (не игроком). */
+  private rotatePaused = false;
   readonly save = new SaveStore();
   battle: Battle | null = null;
   screen: Screen = 'menu';
@@ -72,10 +75,18 @@ export class App {
     this.ui = h('div', { id: 'ui' });
     root.append(this.canvas, this.surface, this.ui);
     this.renderer = new GameRenderer(this.canvas);
-    this.input = new PointerInput(this.surface);
+    this.input = new TouchControls(this.surface);
+    this.input.onPauseKey = () => {
+      if (this.battle && !this.battle.paused && !this.battle.enc.outcome) this.openPause();
+    };
     this.applySettings();
-    window.addEventListener('resize', () => this.renderer.resize());
-    window.addEventListener('orientationchange', () => setTimeout(() => this.renderer.resize(), 150));
+    const onResize = () => {
+      this.renderer.resize();
+      this.input.resize();
+      this.checkOrientation();
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', () => setTimeout(onResize, 150));
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         this.audio.suspend();
@@ -97,7 +108,35 @@ export class App {
     const m = this.params.get('mission');
     if (m) this.startMission(Number(m));
     else this.showMenu();
+    this.checkOrientation();
     requestAnimationFrame((t) => this.loop(t));
+  }
+
+  /** Узкий портрет на телефоне: просьба повернуть, бой на паузе, ввод отменён. */
+  private isNarrowPortrait(): boolean {
+    const w = window.innerWidth, hh = window.innerHeight;
+    const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+    return hh > w && (coarse || w < 600);
+  }
+
+  checkOrientation(): void {
+    const portrait = this.isNarrowPortrait();
+    if (portrait && !this.rotateEl) {
+      this.rotateEl = h('div', { class: 'rotate' }, h('div', { class: 'phone' }), h('div', { class: 'rt' }, 'Поверни телефон'), h('div', { class: 'small' }, 'Игра рассчитана на альбомный экран'));
+      document.body.append(this.rotateEl);
+      this.input.cancelAll();
+      if (this.battle && !this.battle.paused && !this.battle.enc.outcome) {
+        this.battle.setPaused(true);
+        this.rotatePaused = true;
+      }
+    } else if (!portrait && this.rotateEl) {
+      this.rotateEl.remove();
+      this.rotateEl = null;
+      // возвращение к тому же бою с новыми касаниями
+      this.input.cancelAll();
+      if (this.battle && this.rotatePaused && !this.overlayEl) this.battle.setPaused(false);
+      this.rotatePaused = false;
+    }
   }
 
   /** Полный экран; где API недоступен (iOS Safari для страниц), тихо ничего не делает. */
@@ -106,8 +145,9 @@ export class App {
     try {
       if (el.requestFullscreen) {
         void el.requestFullscreen({ navigationUI: 'hide' }).then(() => {
+          // фиксация альбомной ориентации; при отказе API игра идёт в обычном альбомном окне
           const o = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
-          o?.lock?.('portrait').catch(() => undefined);
+          o?.lock?.('landscape').catch(() => undefined);
         }).catch(() => undefined);
       } else el.webkitRequestFullscreen?.();
     } catch {
@@ -127,6 +167,8 @@ export class App {
     const s = this.save.data.settings;
     this.audio.enabled = s.sound;
     this.input.sensitivity = s.sensitivity;
+    this.input.swipeThreshold = s.swipe;
+    this.input.leftHanded = s.mirrorHud;
     this.renderer.rig.shakeScale = s.shake;
     this.renderer.setHitMarks(s.hitMarks);
     if (this.renderer.quality !== s.quality) this.renderer.setQuality(s.quality);
@@ -134,9 +176,22 @@ export class App {
     this.battle?.hud.setMirror(s.mirrorHud);
   }
 
+  /** Покадровая съёмка (?capture): внутренний цикл не двигает время, кадры идут через stepFrame. */
+  readonly manual = this.params.has('capture');
+
+  /** Один кадр игры с заданным шагом (для записи ролика с ровной частотой). */
+  stepFrame(dt: number): void {
+    this.tickFrame(dt);
+  }
+
   private loop(now: number): void {
     const dt = Math.min(0.5, (now - this.last) / 1000);
     this.last = now;
+    if (!this.manual) this.tickFrame(dt);
+    requestAnimationFrame((t) => this.loop(t));
+  }
+
+  private tickFrame(dt: number): void {
     if (this.battle) {
       this.battle.frame(dt);
       if (this.perfEl) {
@@ -157,7 +212,6 @@ export class App {
       this.renderer.rig.update(dt, hero ? hero.pelvisPos().clone() : new THREE.Vector3(), []);
       this.renderer.render(Math.min(1, this.menuAcc / DT), dt, this.menuSim.time);
     }
-    requestAnimationFrame((t) => this.loop(t));
   }
 
   // ---------- фон меню ----------
@@ -207,9 +261,11 @@ export class App {
     const d = this.save.data;
     const next = Math.min(d.unlocked, 12);
     const started = d.completed.length > 0;
-    const el = h('div', { class: 'screen' },
-      h('div', { class: 'title' }, 'FistsSteel'),
-      h('div', { class: 'subtitle' }, 'Веди одним пальцем. Отпусти — меч поднимется.'),
+    const el = h('div', { class: 'screen menu' },
+      h('div', { class: 'brand' },
+        h('div', { class: 'title' }, 'FistsSteel'),
+        h('div', { class: 'subtitle' }, 'Левый палец — ходьба. Справа: тап — удар, свайп — направление, «Отбив» — защита.'),
+      ),
       h('div', { class: 'menu-buttons' },
         button(started ? `Продолжить · бой ${String(next).padStart(2, '0')}` : 'Начать', 'btn accent', () => this.startMission(next)),
         button('Бои', 'btn secondary', () => this.showMissions()),
@@ -248,7 +304,8 @@ export class App {
   showWeapons(): void {
     this.ensureMenuScene();
     const d = this.save.data;
-    const panel = h('div', { class: 'panel' }, h('h2', {}, 'Оружие'));
+    const list = h('div', { class: 'wlist' });
+    const panel = h('div', { class: 'panel' }, h('h2', {}, 'Оружие'), list);
     for (const k of WEAPON_KINDS) {
       const p = ITEM_PROFILES[k];
       const st = WEAPON_STATS[k];
@@ -262,7 +319,7 @@ export class App {
         h('div', { class: 'stat' }, h('span', {}, 'Воздействие'), h('b', {}, st.type)),
         owned ? null : h('div', { class: 'lock' }, UNLOCK_TEXT[k] ?? ''),
       );
-      const btns = h('div', { class: 'row', style: 'flex-direction:column' },
+      const btns = h('div', { class: 'row' },
         owned ? button(d.weapon === k ? 'Выбрано' : 'Выбрать', 'btn' + (d.weapon === k ? ' accent' : ' secondary'), () => {
           d.weapon = k;
           this.save.save();
@@ -279,16 +336,16 @@ export class App {
           this.startTraining();
         }) : null,
       );
-      panel.append(h('div', { class: `wcard${owned ? '' : ' locked'}${d.weapon === k ? ' sel' : ''}` }, info, btns));
+      list.append(h('div', { class: `wcard${owned ? '' : ' locked'}${d.weapon === k ? ' sel' : ''}` }, info, btns));
     }
-    panel.append(h('div', { class: 'row' }, button('Назад', 'btn secondary', () => this.showMenu())));
+    panel.append(h('div', { class: 'row', style: 'margin-top:10px' }, button('Назад', 'btn secondary', () => this.showMenu())));
     this.setScreen('weapons', h('div', { class: 'screen dim' }, panel));
   }
 
   showSettings(from: 'menu' | 'pause'): void {
     const s = this.save.data.settings;
-    const panel = h('div', { class: 'panel' }, h('h2', {}, 'Настройки'), ...this.settingsControls(),
-      h('div', { class: 'row', style: 'margin-top:12px' }, button('Готово', 'btn', () => {
+    const panel = h('div', { class: 'panel' }, h('h2', {}, 'Настройки'), h('div', { class: 'cols' }, ...this.settingsControls()),
+      h('div', { class: 'row', style: 'margin-top:10px' }, button('Готово', 'btn', () => {
         this.save.save();
         if (from === 'menu') this.showMenu();
         else this.openPause();
@@ -344,9 +401,16 @@ export class App {
       chk('Вибрация', () => s.vibration, (v) => (s.vibration = v)),
       chk('Следы попаданий', () => s.hitMarks, (v) => (s.hitMarks = v)),
       rng('Тряска', 0, 1.5, 0.1, () => s.shake, (v) => (s.shake = v)),
-      chk('Зеркальный HUD (левша)', () => s.mirrorHud, (v) => (s.mirrorHud = v)),
-      rng('Чувствительность', 0.75, 1.4, 0.05, () => s.sensitivity, (v) => (s.sensitivity = v)),
+      chk('Режим для левшей (зоны и HUD зеркально)', () => s.mirrorHud, (v) => (s.mirrorHud = v)),
+      rng('Чувствительность джойстика', 0.75, 1.4, 0.05, () => s.sensitivity, (v) => (s.sensitivity = v)),
+      rng(`Порог свайпа`, 20, 28, 1, () => s.swipe, (v) => (s.swipe = v)),
       h('div', { class: 'toggle' }, 'Качество', q),
+      h('div', { class: 'keys' },
+        h('b', {}, 'Клавиатура и мышь'),
+        h('div', {}, 'WASD / стрелки — ходьба, Shift — медленно'),
+        h('div', {}, 'J или пробел — удар, I / K — высокий / низкий, U / O — слева / справа'),
+        h('div', {}, 'L или правая кнопка мыши — отбив, E — взять (удержать — бросить), Esc — пауза'),
+        h('div', {}, 'Мышь в правой половине: щелчок — удар, протяжка — направление')),
     ];
   }
 
@@ -372,23 +436,31 @@ export class App {
     };
     const panel = h('div', { class: 'panel' },
       h('h2', {}, 'Тренировка'),
-      h('h3', {}, 'Соперник'),
-      h('div', { class: 'row between' }, 'Боец', sel(behaviors, () => c.behavior, (v) => (c.behavior = v))),
-      h('div', { class: 'row between', style: 'margin-top:6px' }, 'Стойкость', sel([['0', '0 · обычный'], ['1', 'I · упорный'], ['2', 'II · ветеран']] as [string, string][], () => String(c.resilience), (v) => (c.resilience = Number(v) as Resilience))),
-      h('div', { class: 'row between', style: 'margin-top:6px' }, 'Левая рука', sel(items, () => c.left, (v) => (c.left = v))),
-      h('div', { class: 'row between', style: 'margin-top:6px' }, 'Правая рука', sel(items, () => c.right, (v) => (c.right = v))),
-      h('div', { class: 'row between', style: 'margin-top:6px' }, 'Ведущая рука', sel([['right', 'правая'], ['left', 'левая']] as ['left' | 'right', string][], () => c.dominant, (v) => (c.dominant = v))),
-      h('h3', {}, 'Броня по зонам'),
-      chk('Нагрудник', () => c.armorChest, (v) => (c.armorChest = v)),
-      chk('Наплечник левый', () => c.armorPauldronL, (v) => (c.armorPauldronL = v)),
-      chk('Наплечник правый', () => c.armorPauldronR, (v) => (c.armorPauldronR = v)),
-      chk('Пассивный (без ИИ)', () => c.passive, (v) => (c.passive = v)),
-      h('h3', {}, 'Герой'),
-      h('div', { class: 'row between' }, 'Ведущая рука героя', sel([['right', 'правая'], ['left', 'левая']] as ['left' | 'right', string][], () => c.heroDominant, (v) => (c.heroDominant = v))),
-      h('div', { class: 'row between', style: 'margin-top:6px' }, 'Арена', sel([['yard', 'Двор'], ['foundry', 'Литейный зал'], ['terrace', 'Терраса']] as [ArenaId, string][], () => c.arena, (v) => (c.arena = v))),
-      h('div', { class: 'row', style: 'margin-top:14px' },
+      h('div', { class: 'cols' },
+        h('div', {},
+          h('h3', {}, 'Соперник'),
+          h('div', { class: 'row between' }, 'Боец', sel(behaviors, () => c.behavior, (v) => (c.behavior = v))),
+          h('div', { class: 'row between', style: 'margin-top:6px' }, 'Стойкость', sel([['0', '0 · обычный'], ['1', 'I · упорный'], ['2', 'II · ветеран']] as [string, string][], () => String(c.resilience), (v) => (c.resilience = Number(v) as Resilience))),
+          h('div', { class: 'row between', style: 'margin-top:6px' }, 'Левая рука', sel(items, () => c.left, (v) => (c.left = v))),
+          h('div', { class: 'row between', style: 'margin-top:6px' }, 'Правая рука', sel(items, () => c.right, (v) => (c.right = v))),
+          h('div', { class: 'row between', style: 'margin-top:6px' }, 'Ведущая рука', sel([['right', 'правая'], ['left', 'левая']] as ['left' | 'right', string][], () => c.dominant, (v) => (c.dominant = v))),
+          chk('Пассивный (без ИИ)', () => c.passive, (v) => (c.passive = v)),
+        ),
+        h('div', {},
+          h('h3', {}, 'Броня по зонам'),
+          chk('Нагрудник', () => c.armorChest, (v) => (c.armorChest = v)),
+          chk('Наплечник левый', () => c.armorPauldronL, (v) => (c.armorPauldronL = v)),
+          chk('Наплечник правый', () => c.armorPauldronR, (v) => (c.armorPauldronR = v)),
+          h('h3', {}, 'Герой и арена'),
+          h('div', { class: 'row between' }, 'Ведущая рука героя', sel([['right', 'правая'], ['left', 'левая']] as ['left' | 'right', string][], () => c.heroDominant, (v) => (c.heroDominant = v))),
+          h('div', { class: 'row between', style: 'margin-top:6px' }, 'Арена', sel([['yard', 'Двор'], ['foundry', 'Литейный зал'], ['terrace', 'Терраса']] as [ArenaId, string][], () => c.arena, (v) => (c.arena = v))),
+        ),
+      ),
+      h('div', { class: 'row', style: 'margin-top:12px' },
         button('Начать', 'btn accent', () => this.startTraining()),
-        button('Назад', 'btn secondary', () => this.showMenu())),
+        button('Назад', 'btn secondary', () => this.showMenu()),
+        h('span', { class: 'small' }, 'В бою «↺ Обмен» повторяет одну схватку'),
+      ),
     );
     this.setScreen('training', h('div', { class: 'screen dim' }, panel));
   }
@@ -435,6 +507,11 @@ export class App {
     this.battle = new Battle(cfg, this.renderer, this.audio, this.input, this.ui, {
       onOutcome: (b) => this.showResult(b),
       onPause: () => this.openPause(),
+      onResetExchange: (b) => {
+        this.closeOverlay();
+        b.restart();
+        this.input.enabled = true;
+      },
     }, this.save.data.settings);
     this.input.enabled = true;
   }
@@ -485,7 +562,7 @@ export class App {
           button('Выйти', 'btn secondary', () => this.showMenu()),
         ),
         h('h3', {}, 'Настройки'),
-        ...this.settingsControls(),
+        h('div', { class: 'cols' }, ...this.settingsControls()),
       ),
     );
     this.showOverlay(el);
@@ -524,11 +601,12 @@ export class App {
     buttons.push(button('Оружие', 'btn secondary', () => this.showWeapons()));
     buttons.push(button('Меню', 'btn secondary', () => this.showMenu()));
     const unlocked = o === 'victory' && mid ? missionById(mid).unlock : undefined;
-    const el = h('div', { class: 'screen' },
+    const el = h('div', { class: 'screen result' },
       h('div', { class: 'result-title' }, title),
       h('div', { class: 'result-line' }, b.enc.decisive),
       unlocked ? h('div', { class: 'result-line' }, `Открыто оружие: ${ITEM_PROFILES[unlocked].name}`) : null,
       o === 'victory' && mid === 12 ? h('div', { class: 'result-line' }, 'Кампания пройдена!') : null,
+      h('div', { style: 'flex:1' }),
       h('div', { class: 'menu-buttons' }, ...buttons),
     );
     this.showOverlay(el);
@@ -580,7 +658,7 @@ export class App {
         b.replay = null;
         recBtn.textContent = `Записано ${b.recording.length}`;
         try {
-          localStorage.setItem('ik.rec', JSON.stringify(b.recording.map((i) => ({ ...i, dir: [i.dir.x, i.dir.z] }))));
+          localStorage.setItem('ik.rec2', JSON.stringify(b.recording));
         } catch {
           /* запись в память недоступна */
         }
@@ -608,9 +686,9 @@ export class App {
       recBtn,
       button('Повтор', '', () => {
         try {
-          const raw = JSON.parse(localStorage.getItem('ik.rec') ?? '[]') as { dir: [number, number] }[];
+          const raw = JSON.parse(localStorage.getItem('ik.rec2') ?? '[]') as import('../sim/fighter/Intent').IntentFrame[];
           b.restart();
-          b.replay = raw.map((r) => ({ ...(r as object), dir: new THREE.Vector3(r.dir[0], 0, r.dir[1]) }) as unknown as import('../sim/fighter/Intent').Intent);
+          b.replay = raw;
         } catch {
           /* нет записи */
         }

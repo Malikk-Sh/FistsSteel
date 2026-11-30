@@ -189,3 +189,90 @@ export function makeBlobTexture(): THREE.Texture {
   const t = new THREE.CanvasTexture(c);
   return t;
 }
+
+/**
+ * Короткий контур удара в точке контакта: радиальные штрихи, вытянутые по направлению удара.
+ * Тёмный — попадание, светлый — встреча клинков и точный отбив. Живёт ~0.16 с и остаётся
+ * локальным, чтобы следующее движение оружия было видно.
+ */
+export class ImpactFX {
+  private readonly pool: { s: THREE.Sprite; life: number; max: number; s0: number; s1: number }[] = [];
+  private readonly dark: THREE.Texture;
+  private readonly light: THREE.Texture;
+  readonly group = new THREE.Group();
+
+  constructor(cap = 14) {
+    this.dark = ImpactFX.makeTex('rgba(25,18,16,1)', 'rgba(25,18,16,0)');
+    this.light = ImpactFX.makeTex('rgba(255,244,200,1)', 'rgba(255,220,140,0)');
+    for (let i = 0; i < cap; i++) {
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.dark, transparent: true, depthWrite: false, depthTest: false }));
+      s.visible = false;
+      s.renderOrder = 6;
+      this.group.add(s);
+      this.pool.push({ s, life: 0, max: 0.16, s0: 0.2, s1: 0.7 });
+    }
+  }
+
+  private static makeTex(c0: string, c1: string): THREE.Texture {
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const ctx = c.getContext('2d')!;
+    ctx.translate(64, 64);
+    // штрихи неравной длины; самые длинные — по горизонтали текстуры (поворачивается по удару)
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2 + (i % 2) * 0.12;
+      const along = Math.abs(Math.cos(a));
+      const len = 26 + along * 34 + (i % 3) * 4;
+      const g = ctx.createLinearGradient(0, 0, Math.cos(a) * len, Math.sin(a) * len);
+      g.addColorStop(0, c0);
+      g.addColorStop(1, c1);
+      ctx.strokeStyle = g;
+      ctx.lineWidth = 3 + along * 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * 8, Math.sin(a) * 8);
+      ctx.lineTo(Math.cos(a) * len, Math.sin(a) * len);
+      ctx.stroke();
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }
+
+  /** screenAngle — угол направления удара на экране (рад). */
+  spawn(at: THREE.Vector3, screenAngle: number, kind: 'dark' | 'light', size: number): void {
+    let slot = this.pool.find((p) => !p.s.visible);
+    if (!slot) slot = this.pool.reduce((a, b) => (a.life > b.life ? a : b));
+    const mat = slot.s.material as THREE.SpriteMaterial;
+    mat.map = kind === 'dark' ? this.dark : this.light;
+    mat.blending = kind === 'dark' ? THREE.NormalBlending : THREE.AdditiveBlending;
+    mat.rotation = screenAngle;
+    mat.opacity = kind === 'dark' ? 0.85 : 1;
+    mat.needsUpdate = true;
+    slot.s.position.copy(at);
+    slot.life = 0;
+    slot.max = kind === 'dark' ? 0.16 : 0.2;
+    slot.s0 = size * 0.35;
+    slot.s1 = size;
+    slot.s.scale.setScalar(slot.s0);
+    slot.s.visible = true;
+  }
+
+  update(dt: number): void {
+    for (const p of this.pool) {
+      if (!p.s.visible) continue;
+      p.life += dt;
+      if (p.life >= p.max) {
+        p.s.visible = false;
+        continue;
+      }
+      const k = p.life / p.max;
+      p.s.scale.setScalar(p.s0 + (p.s1 - p.s0) * Math.sqrt(k));
+      (p.s.material as THREE.SpriteMaterial).opacity = (1 - k) * (1 - k);
+    }
+  }
+
+  clear(): void {
+    for (const p of this.pool) p.s.visible = false;
+  }
+}

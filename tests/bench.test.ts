@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Vector3 } from 'three';
-import { encounterVsDummy, heroSpec, newSim, ready, release, run, runEnc, setMove, spawnSword, spec } from './helpers';
+import { addDummy, attack, encounterVsDummy, heroSpec, newSim, parry, ready, run, runEnc, setMove, spawnSword, spec } from './helpers';
 import type { Resilience } from '../src/sim/fighter/profiles';
 import type { SegId } from '../src/sim/body/skeleton';
 import { Encounter } from '../src/sim/encounter/Encounter';
@@ -176,14 +176,13 @@ describe('Стенд боевых правил (раздел 14)', () => {
       const sim = newSim(1);
       sim.combat.graceUntil = 0.9;
       const hero = sim.addFighter(heroSpec('long_sword'), heroPos, heroYaw, 0, true);
+      run(sim, 0.6);
       const sb = sim.addFighter(spec('shieldbearer', 1, { left: 'round_shield' }), new Vector3(0, 0, 0), 0, 1);
       sb.invulnerable = true;
-      run(sim, 1);
-      const toSb = new Vector3().subVectors(sb.pelvisPos(), hero.pelvisPos()).setY(0).normalize();
+      run(sim, 0.6);
       const res = { shield: 0, core: 0, body: 0 };
-      run(sim, 1, (evs, t) => {
-        if (t < 1.4) setMove(hero, toSb.x, toSb.z, 0.25);
-        else release(hero);
+      attack(hero, 'center');
+      run(sim, 1, (evs) => {
         for (const e of evs) {
           if (e.type === 'clash' && e.material === 'shield') res.shield++;
           if (e.type === 'hit' && e.fighter === sb.id) {
@@ -195,10 +194,10 @@ describe('Стенд боевых правил (раздел 14)', () => {
       sim.dispose();
       return res;
     }
-    const covered = trial(new Vector3(2.3, 0, 0.3), -Math.PI / 2); // со стороны щита
+    const covered = trial(new Vector3(1.9, 0, 0.2), -Math.PI / 2); // со стороны щита
     expect(covered.shield).toBeGreaterThan(0);
     expect(covered.core).toBe(0);
-    const open = trial(new Vector3(-2.3, 0, 0.3), Math.PI / 2); // открытый бок
+    const open = trial(new Vector3(-1.9, 0, 0.2), Math.PI / 2); // открытый бок
     expect(open.body).toBeGreaterThan(0);
   });
 
@@ -206,18 +205,18 @@ describe('Стенд боевых правил (раздел 14)', () => {
     // доза по корпусу с нагрудником и без
     function chestDose(armored: boolean, weapon: 'long_sword' | 'hammer') {
       const sim = newSim(1);
-      sim.combat.graceUntil = 0.9;
       const hero = sim.addFighter(heroSpec(weapon), new Vector3(0, 0, 0), 0, 0, true);
-      hero.intent.height = 2;
-      const tgt = sim.addFighter(spec('dummy', 2, {}, { armor: armored ? [{ segment: 'chest', item: 'chest_plate' }] : [] }), new Vector3(0, 0, 2.2), Math.PI, 1);
-      run(sim, 1);
+      run(sim, 0.6);
+      const tgt = addDummy(sim, new Vector3(0, 0, 1.9), Math.PI, { armor: armored ? [{ segment: 'chest', item: 'chest_plate' }] : [] });
+      run(sim, 0.5);
       const s0 = tgt.stability;
       let armorHits = 0;
-      run(sim, 1.2, (evs, t) => {
-        if (t < 1.45) setMove(hero, 0, 1, 0.25);
-        else release(hero);
-        for (const e of evs) if (e.type === 'hit' && e.fighter === tgt.id && e.armored) armorHits++;
-      });
+      for (const dir of ['center', 'high'] as const) {
+        attack(hero, dir);
+        run(sim, 1.1, (evs) => {
+          for (const e of evs) if (e.type === 'hit' && e.fighter === tgt.id && e.armored) armorHits++;
+        });
+      }
       const d = s0 - tgt.stability;
       sim.dispose();
       return { d, armorHits };
@@ -227,16 +226,15 @@ describe('Стенд боевых правил (раздел 14)', () => {
     if (plated.armorHits > 0) expect(plated.d).toBeLessThan(Math.max(bare.d, 1) * 0.6 + 1e-6);
     // 20 чисто дробящих контактов: отделений нет (свежая мишень на каждую серию)
     let blunt = 0, severs = 0;
-    for (let k = 0; k < 40 && blunt < 20; k++) {
+    const dirs = ['center', 'high', 'low', 'left', 'right'] as const;
+    for (let k = 0; k < 60 && blunt < 20; k++) {
       const sim = newSim(1 + k);
-      sim.combat.graceUntil = 0.9;
       const hero = sim.addFighter(heroSpec('hammer'), new Vector3(0, 0, 0), 0, 0, true);
-      hero.intent.height = (k % 3) as 0 | 1 | 2;
-      sim.addFighter(spec('dummy', 2), new Vector3((k % 5) * 0.08 - 0.16, 0, 1.9 + (k % 4) * 0.1), Math.PI, 1);
-      run(sim, 1);
-      run(sim, 1.4, (evs, t) => {
-        if (t < 1.5) setMove(hero, 0, 1, 0.2);
-        else release(hero);
+      run(sim, 0.7);
+      addDummy(sim, new Vector3((k % 5) * 0.08 - 0.16, 0, 1.45 + (k % 4) * 0.12), Math.PI);
+      run(sim, 0.4);
+      attack(hero, dirs[k % dirs.length]);
+      run(sim, 1.2, (evs) => {
         for (const e of evs) {
           if (e.type === 'hit' && e.by === hero.id && e.dmg === 'blunt') blunt++;
           if (e.type === 'sever') severs++;
@@ -251,18 +249,20 @@ describe('Стенд боевых правил (раздел 14)', () => {
   it('B11 и U07: дуга засчитывает сегмент один раз, новая дуга — снова; быстрые взмахи не пропускают пересечений', () => {
     const sim = newSim();
     const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(0, 0, 0), 0, 0, true);
-    const dummy = sim.addFighter(spec('dummy', 2), new Vector3(0, 0, 2.1), Math.PI, 1);
-    run(sim, 1);
+    run(sim, 0.6);
+    const dummy = addDummy(sim, new Vector3(0, 0, 1.9));
+    run(sim, 0.4);
     const keys = new Set<string>();
     let dup = 0;
     let strikes = 0;
+    const arcs = new Set<number>();
     for (let s = 0; s < 10; s++) {
-      // удар из стойки к манекену, затем отпускание
-      run(sim, 0.45, (evs) => {
-        setMove(hero, 0, 1, 0.12);
+      attack(hero, s % 2 ? 'high' : 'center');
+      run(sim, 1.0, (evs) => {
         for (const e of evs) {
           if (e.type === 'hit' && e.by === hero.id) {
             const arc = hero.hands.R?.arcId ?? 0;
+            arcs.add(arc);
             const k = `${arc}:${e.fighter}:${e.seg}`;
             if (keys.has(k)) dup++;
             keys.add(k);
@@ -270,11 +270,12 @@ describe('Стенд боевых правил (раздел 14)', () => {
         }
       });
       strikes++;
-      run(sim, 0.6, () => release(hero));
       if (dummy.status !== 'active') break;
     }
     expect(dup).toBe(0);
     expect(keys.size).toBeGreaterThan(0);
+    // разные подтверждённые дуги начисляют попадания заново
+    expect(arcs.size).toBeGreaterThan(1);
     expect(strikes).toBeGreaterThan(0);
     sim.dispose();
   });
@@ -381,81 +382,77 @@ describe('Стенд боевых правил (раздел 14)', () => {
 });
 
 describe('Приёмка управления и веса (раздел 15)', () => {
-  it('U01: один и тот же жест «вперёд → вбок → отпустить» даёт ту же точку клинка (< 0.1 H)', () => {
+  it('U01: одна и та же команда даёт ту же точку клинка (< 0.1 H), после дуги клинок возвращается в стойку', () => {
     const tips: Vector3[] = [];
     for (let rep = 0; rep < 10; rep++) {
       const sim = newSim(1);
       const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(), 0, 0, true);
       run(sim, 1);
-      run(sim, 0.4, () => setMove(hero, 0, 1, 1));
-      run(sim, 0.25, () => setMove(hero, 1, 0.2, 1));
-      run(sim, 0.5, () => release(hero));
+      attack(hero, 'center');
+      run(sim, 0.4);
       tips.push(hero.hands.R!.tip.clone());
-      // после отпускания меч поднимается
-      expect(hero.arms.wState === 'guard' || hero.arms.wState === 'raise').toBe(true);
+      run(sim, 0.8);
+      // после восстановления — снова стойка
+      expect(hero.arms.wState).toBe('guard');
       sim.dispose();
     }
     for (const t of tips) expect(t.distanceTo(tips[0])).toBeLessThan(0.18);
   });
 
-  it('U02: бонус отбива только при встрече клинков в окне 35–165 мс', () => {
-    function duel(releaseAt: number, offsetX = 0) {
+  it('U02: точный отбив — только при встрече клинков в окне 35–165 мс после кнопки', () => {
+    function duel(parryAt: number, attDist = 2.0) {
       const sim = newSim(1);
-      const def = sim.addFighter(heroSpec('long_sword'), new Vector3(offsetX, 0, 0), 0, 0, true);
-      const att = sim.addFighter(spec('swordsman', 0, { right: 'long_sword' }), new Vector3(0, 0, 2.3), Math.PI, 1);
-      const block: WPose = { lat: -0.3, up: 1.85, fwd: 0.35, yaw: 1.25, pitch: 0.1, horiz: 1 };
+      const def = sim.addFighter(heroSpec('long_sword'), new Vector3(0, 0, 0), 0, 0, true);
+      // защитная поза одна и та же в стойке и в отбиве: время встречи не зависит от нажатия
+      const block: WPose = { lat: 0.3, up: 1.85, fwd: 0.35, yaw: -1.25, pitch: 0.1, horiz: 1 };
       const da = def.arms as unknown as Record<string, unknown>;
-      for (const k of ['guardPose', 'readyPose', 'strikeEndPose', 'sidePose']) da[k] = () => ({ ...block });
+      for (const k of ['guardPose', 'parryPose']) da[k] = () => ({ ...block });
       (def.arms as unknown as { cur: WPose }).cur = { ...block };
-      run(sim, 80 * DT);
-      let meet = -1, parry = false, clashes = 0;
+      run(sim, 0.7);
+      const att = sim.addFighter(spec('swordsman', 0, { right: 'long_sword' }), new Vector3(0, 0, attDist), Math.PI, 1);
+      run(sim, 0.6);
+      let meet = -1, parried = false, clashes = 0;
       const t0 = sim.time;
-      for (let i = 0; i < 100; i++) {
+      for (let i = 0; i < 90; i++) {
         const t = sim.time - t0;
-        const ta = t - 0.4;
-        if (ta >= 0 && ta < 0.45) setMove(att, 0, -1, 0.15);
-        else release(att);
-        if (t >= releaseAt - 0.15 && t < releaseAt) setMove(def, 0, 1, 0.05);
-        else release(def);
+        if (Math.abs(t - 0.2) < DT / 2) attack(att, 'center');
+        if (Math.abs(t - parryAt) < DT / 2) parry(def);
         sim.tick();
         for (const e of sim.events) {
           if (e.type === 'clash') {
             clashes++;
             if (meet < 0) meet = sim.time - t0;
-            if (e.parry) parry = true;
+            if (e.parry) parried = true;
           }
         }
       }
       sim.dispose();
-      return { meet, parry, clashes };
+      return { meet, parry: parried, clashes };
     }
     const cal = duel(9);
     expect(cal.meet).toBeGreaterThan(0);
     const T = cal.meet;
-    expect(duel(T - 0.1).parry).toBe(true); // встреча через 100 мс после отпускания — в окне
-    const early = duel(T + 0.065); // встреча за 100 мс до открытия окна
+    expect(duel(T - 0.1).parry).toBe(true); // встреча через 100 мс после нажатия — в окне
+    const early = duel(T + 0.065); // встреча раньше нажатия
     expect(early.parry).toBe(false);
-    const late = duel(T - 0.265); // встреча через 100 мс после закрытия окна
+    const late = duel(T - 0.265); // окно закрылось за 100 мс до встречи
     expect(late.parry).toBe(false);
     expect(late.clashes).toBeGreaterThan(0);
-    const miss = duel(T - 0.1, 1.6);
+    const miss = duel(T - 0.1, 3.6); // клинки не встретились: соперник вне досягаемости
     expect(miss.parry).toBe(false);
   });
 
-  it('U04: три высоты дают три различные высоты боковой дуги', () => {
+  it('U04: свайп вверх и вниз дают различимые траектории (высокая, центральная, низкая дуга)', () => {
     const heights: number[] = [];
-    for (const hgt of [0, 1, 2] as const) {
+    for (const dir of ['low', 'center', 'high'] as const) {
       const sim = newSim(1);
       const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(), 0, 0, true);
-      hero.intent.height = hgt;
       run(sim, 1);
-      // шаг вперёд из стойки, восстановление, затем резкий поворот ввода — боковая дуга
-      run(sim, 0.66, () => setMove(hero, 0, 1, 0.1));
+      attack(hero, dir);
       let ySum = 0, n = 0;
-      run(sim, 0.5, () => {
-        setMove(hero, 1, 0, 0.1);
+      run(sim, 0.8, () => {
         const a = hero.arms;
-        if (a.wState === 'side' && a.wT > a.wDur * 0.5) {
+        if ((a.wState === 'strike' || a.wState === 'side') && a.wT > 0.12) {
           const mid = hero.hands.R!.cache.localToWorld(new Vector3(0, 1.2, 0));
           ySum += mid.y;
           n++;
@@ -465,30 +462,28 @@ describe('Приёмка управления и веса (раздел 15)', ()
       heights.push(ySum / n);
       sim.dispose();
     }
-    expect(heights[1] - heights[0]).toBeGreaterThan(0.25);
-    expect(heights[2] - heights[1]).toBeGreaterThan(0.2);
+    expect(heights[1] - heights[0]).toBeGreaterThan(0.2);
+    expect(heights[2] - heights[1]).toBeGreaterThan(0.15);
   });
 
   it('U05: удар между двумя противниками может пройти мимо обоих, боковой шаг уводит с линии', () => {
     const sim = newSim(1);
     const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(0, 0, 0), 0, 0, true);
-    const a = sim.addFighter(spec('dummy', 2), new Vector3(-2.2, 0, 2.6), Math.PI, 1);
-    const b = sim.addFighter(spec('dummy', 2), new Vector3(2.2, 0, 2.6), Math.PI, 1);
-    run(sim, 1);
+    run(sim, 0.6);
+    addDummy(sim, new Vector3(-2.2, 0, 2.6));
+    addDummy(sim, new Vector3(2.2, 0, 2.6));
+    run(sim, 0.5);
     let hits = 0;
-    run(sim, 0.5, (evs) => {
-      setMove(hero, 0, 1, 0.12);
+    attack(hero, 'center');
+    run(sim, 0.9, (evs) => {
       hits += evs.filter((e) => e.type === 'hit').length;
     });
-    run(sim, 0.4, () => release(hero));
     expect(hits).toBe(0);
     const p0 = hero.pelvisPos().clone();
     run(sim, 0.5, () => setMove(hero, 1, 0, 1));
     const p1 = hero.pelvisPos();
     expect(p1.x - p0.x).toBeGreaterThan(0.4);
     expect(Math.abs(p1.z - p0.z)).toBeLessThan(0.6);
-    void a;
-    void b;
     sim.dispose();
   });
 
@@ -522,27 +517,28 @@ describe('Приёмка управления и веса (раздел 15)', ()
     const push: Record<string, number> = {};
     for (const weapon of ['long_sword', 'hammer'] as const) {
       let best = 0;
-      for (const dist of [2.0, 2.2, 2.4]) {
-        const sim = newSim(1);
-        sim.combat.graceUntil = 0.9;
-        const hero = sim.addFighter(heroSpec(weapon), new Vector3(0, 0, 0), 0, 0, true);
-        const dummy = sim.addFighter(spec('dummy', 2), new Vector3(0, 0, dist), Math.PI, 1);
-        dummy.invulnerable = true;
-        run(sim, 1);
-        let firstHit = -1;
-        let start = new Vector3();
-        let maxD = 0;
-        run(sim, 1.7, (evs, t) => {
-          if (t < 1.5) setMove(hero, 0, 1, 0.3);
-          else release(hero);
-          if (firstHit < 0 && evs.some((e) => e.type === 'hit' && e.fighter === dummy.id)) {
-            firstHit = t;
-            start = dummy.pelvisPos().clone();
-          }
-          if (firstHit > 0 && t - firstHit <= 0.35) maxD = Math.max(maxD, Math.hypot(dummy.pelvisPos().x - start.x, dummy.pelvisPos().z - start.z));
-        });
-        best = Math.max(best, maxD);
-        sim.dispose();
+      for (const dist of weapon === 'hammer' ? [1.45, 1.6, 1.75] : [1.8, 1.95, 2.1]) {
+        for (const dir of ['center', 'high'] as const) {
+          const sim = newSim(1);
+          const hero = sim.addFighter(heroSpec(weapon), new Vector3(0, 0, 0), 0, 0, true);
+          run(sim, 0.7);
+          const dummy = addDummy(sim, new Vector3(0, 0, dist));
+          dummy.invulnerable = true;
+          run(sim, 0.4);
+          let firstHit = -1;
+          let start = new Vector3();
+          let maxD = 0;
+          attack(hero, dir);
+          run(sim, 1.4, (evs, t) => {
+            if (firstHit < 0 && evs.some((e) => e.type === 'hit' && e.fighter === dummy.id)) {
+              firstHit = t;
+              start = dummy.pelvisPos().clone();
+            }
+            if (firstHit > 0 && t - firstHit <= 0.35) maxD = Math.max(maxD, Math.hypot(dummy.pelvisPos().x - start.x, dummy.pelvisPos().z - start.z));
+          });
+          best = Math.max(best, maxD);
+          sim.dispose();
+        }
       }
       push[weapon] = best;
     }

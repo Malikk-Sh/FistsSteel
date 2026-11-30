@@ -1,14 +1,18 @@
 import { Quaternion, Vector3 } from 'three';
 import { STRIKE_HEIGHTS } from '../constants';
-import { clamp, easeInOut, lerp, quatFromBasis, quatFromYaw, smoothstep, yawOf } from '../math';
+import { clamp, easeInOut, lerp, quatFromBasis, quatFromYaw, smoothstep, wrapAngle, yawOf } from '../math';
 import { ARM_CHAIN, LEG_CHAIN, LimbSide, otherSide, sideSign } from '../body/skeleton';
 import { makeTwoBoneResult, solveTwoBone } from '../body/ik';
-import { GRIP_FRAME_INV, Item } from '../items/Item';
-import type { GestureEvents } from './Intent';
+import { GRIP_FRAME, GRIP_FRAME_INV, Item } from '../items/Item';
+import type { AttackDir } from './Intent';
 import type { Fighter } from './Fighter';
 
-export type WState = 'guard' | 'raise' | 'strike' | 'ready' | 'side' | 'recover' | 'parried';
-export type FState = 'guard' | 'prep' | 'active' | 'recover';
+/**
+ * Состояния оружия: стойка → подготовка → активная дуга (strike — вертикальная, side — боковая) →
+ * восстановление. Отбив — отдельная команда со своим окном. Урон по телу наносит только активная дуга.
+ */
+export type WState = 'guard' | 'prep' | 'strike' | 'side' | 'recover' | 'parry' | 'parried';
+export type FState = 'guard' | 'prep' | 'active' | 'recover' | 'block';
 
 /** Поза оружия в системе корпуса: смещения от центра груди, высота над опорой, направление клинка. */
 export interface WPose {
@@ -35,6 +39,11 @@ function lerpPose(d: WPose, a: WPose, b: WPose, t: number): WPose {
   return d;
 }
 
+/** Буфер атаки: команда за ~100–140 мс до конца восстановления выполняется в разрешённой фазе. */
+export const ATTACK_BUFFER = 0.14;
+/** Подготовка у кулака и ноги. */
+const FIST_PREP = 0.15, FIST_ACT = 0.12, FIST_REC = 0.3;
+
 const _v1 = new Vector3();
 const _v2 = new Vector3();
 const _v3 = new Vector3();
@@ -47,6 +56,7 @@ const _qw = new Quaternion();
 const _qFist = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -Math.PI / 2);
 const _UP = new Vector3(0, 1, 0);
 const _ik = makeTwoBoneResult();
+const _pose = mk();
 
 export interface HandGoal {
   pos: Vector3;
@@ -63,23 +73,36 @@ export class Arms {
   readonly from = mk();
   readonly to = mk();
   readonly cur = mk();
+  /** Направление текущей (или последней) атаки. */
+  attackDir: AttackDir = 'center';
+  /** Сторона бокового удара: +1 — удар с левой стороны бойца, -1 — с правой. */
   sideSign = 1;
-  releaseAt = -10;
+  /** Окно отбива (игровые часы). */
   parryOpen = -10;
   parryClose = -10;
-  lastWindowAt = -10;
+  lastParryAt = -10;
+  parrySucceeded = false;
+  /** Отбитый соперник: до этого времени нет атаки и отбива. */
   recoverUntil = 0;
-  /** Время начала текущего удара (для ИИ: видимая подготовка). */
+  /** Буферизованная атака. */
+  buffered: AttackDir | null = null;
+  bufferedAt = -10;
+  /** Курс атаки: фиксируется на подготовку и активную дугу. */
+  attackYaw = 0;
+  /** Время начала текущей подготовки (для ИИ: видимая подготовка). */
   strikeStartedAt = -10;
   swingsStarted = 0;
+  /** Начато активных дуг. */
+  arcsStarted = 0;
+  /** Принято и отброшено команд (для стенда). */
+  readonly cmdStats = { accepted: 0, buffered: 0, dropped: 0, parries: 0 };
   // кулаки
   fState: FState = 'guard';
   fT = 0;
   fHand: LimbSide = 'R';
   fNextAt = 0;
-  fArcSeq = 0;
   fActiveHand: LimbSide | null = null;
-  primed = true;
+  fHeight = 1.25;
   // удар ногой
   kState: FState = 'guard';
   kT = 0;
@@ -97,6 +120,7 @@ export class Arms {
   slowFactor = 1;
   leanExtra = 0;
   chestLean = 0;
+  crouchWant = 0;
   /** Сглаженная система корпуса для целей рук: начало (XZ) и курс. */
   readonly frameOrigin = new Vector3();
   frameYawV = 0;
@@ -111,6 +135,36 @@ export class Arms {
     copyPose(this.cur, this.guardPose(1));
     copyPose(this.from, this.cur);
     copyPose(this.to, this.cur);
+    this.attackYaw = f.motor?.heading ?? 0;
+  }
+
+  /**
+   * Появление в бою: оружие сразу ставится в стойку (без раскачки тяжёлой головки),
+   * хват плавно выравнивается к штатному.
+   */
+  alignHeldItems(): void {
+    const f = this.f;
+    this.frameInit = false;
+    this.updateFrame(0);
+    const h = f.caps.weaponHand;
+    if (!h) return;
+    const it = f.hands[h];
+    if (!it) return;
+    const g = this.goals[h];
+    this.poseToGoal(this.guardPose(this.outSign()), h, g);
+    const hand = f.rag.seg[ARM_CHAIN[h][2]].cache;
+    const rot = g.rot.clone().multiply(GRIP_FRAME);
+    it.body.setRotation(rot, true);
+    it.body.setTranslation(hand.pos, true);
+    it.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    it.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    it.cache.read();
+    it.cache.markStep();
+    // хват из текущего положения с плавным выравниванием к штатному (0.3 с)
+    it.attach(hand.body, hand.rot, hand.pos, it.holder!, false);
+    it.updateTip();
+    it.prevTip.copy(it.tip);
+    copyPose(this.cur, this.guardPose(this.outSign()));
   }
 
   /** Знак «наружу» для оружейной руки. */
@@ -119,38 +173,110 @@ export class Arms {
     return sideSign(h);
   }
 
-  heightValue(): number {
-    return STRIKE_HEIGHTS[this.f.intent.height];
-  }
-
+  // ---------- позы ----------
   guardPose(out: number): WPose {
     const p = this.f.weaponProfile();
-    // молот лежит на плече: головка за плечом, рукоять у груди
-    if (p && p.kind === 'hammer') return mk(out * 0.12, 1.32, 0.22, out * 0.25, 2.15, 0);
-    return mk(out * 0.15, 1.8, 0.1, out * -0.05, 1.72, 0);
-  }
-  readyPose(out: number): WPose {
-    const p = this.f.weaponProfile();
-    if (p && p.kind === 'hammer') return mk(out * 0.3, 1.0, 0.24, out * 0.45, 0.45, 0.3);
-    return mk(out * 0.33, 1.08, 0.3, out * 0.5, 0.28, 0.35);
-  }
-  strikeEndPose(out: number): WPose {
-    const h = this.heightValue();
-    return mk(out * 0.1, h + 0.02, 0.5, out * -0.06, -0.12, 0);
-  }
-  sidePose(sign: number): WPose {
-    const h = this.heightValue();
-    return mk(sign * 0.38, h + 0.05, 0.28, sign * 1.3, -0.03, 1);
+    // молот лежит на плече: головка за плечом (вертикальное положение тяжёлой головки неустойчиво)
+    if (p && p.kind === 'hammer') return mk(out * 0.16, 1.32, 0.24, out * -0.08, 2.0, 0);
+    // высокая стойка: кисть перед плечом оружейной стороны, клинок почти вертикально — все удары идут сверху
+    return mk(out * 0.2, 1.4, 0.22, out * -0.1, 1.45, 0);
   }
 
+  /**
+   * Подготовка: короткий видимый замах кистью и плечом. Клинок поворачивается немного —
+   * основная дуга идёт в активной фазе без разворота назад (тяжёлому клинку разворот дорог).
+   */
+  prepPose(dir: AttackDir, out: number): WPose {
+    const hammer = this.f.weaponProfile()?.kind === 'hammer';
+    switch (dir) {
+      case 'high':
+        return hammer ? mk(out * 0.08, 1.7, 0.04, out * -0.05, 2.15, 0) : mk(out * 0.08, 1.85, 0.04, out * -0.05, 2.05, 0);
+      case 'low':
+        // клинок опускается на сторону оружейной руки: дальше — низкая подсечка поперёк
+        return mk(out * 0.32, 1.15, 0.12, out * 0.95, hammer ? 0.1 : -0.05, 0.7);
+      case 'left':
+      case 'right': {
+        // клинок наклонён к стороне удара и чуть назад
+        const s = dir === 'left' ? 1 : -1;
+        const own = s === out;
+        return mk(s * (own ? 0.34 : 0.2), 1.45, own ? 0.04 : 0.12, s * 0.85, hammer ? 0.6 : 0.45, 0.8);
+      }
+      default:
+        return hammer ? mk(out * 0.2, 1.5, 0.06, out * -0.12, 2.1, 0) : mk(out * 0.22, 1.6, 0.05, out * -0.15, 1.85, 0);
+    }
+  }
+
+  /** Конец активной дуги: высокий — на уровне головы, центральный — груди, низкий — голеней. */
+  endPose(dir: AttackDir, out: number): WPose {
+    const H = STRIKE_HEIGHTS;
+    // тяжёлая головка молота проскакивает цель вниз: конец дуги задаётся выше
+    const lift = this.f.weaponProfile()?.kind === 'hammer' ? 0.4 : 0;
+    switch (dir) {
+      case 'high':
+        return mk(out * 0.04, H[2] + 0.02, 0.48, -out * 0.02, 0.02 + lift, 0);
+      case 'low':
+        return mk(-out * 0.2, H[0] + 0.25, 0.42, -out * 0.7, -0.22 + lift * 0.5, 0.8);
+      case 'left':
+      case 'right': {
+        const s = dir === 'left' ? 1 : -1;
+        return mk(-s * 0.28, H[1] + 0.12, 0.34, -s * 0.95, -0.15 + lift * 0.6, 0.85);
+      }
+      default:
+        return mk(out * 0.02, H[1] + 0.02, 0.5, -out * 0.02, -0.05 + lift, 0);
+    }
+  }
+
+  /**
+   * Поза отбива: клинок выходит поперёк линии ожидаемого удара соперника.
+   * Сторона прихода удара выводится из его направления и ведущей руки (бойцы лицом друг к другу):
+   * центральный и высокий удар правши уходят по диагонали к правому боку защитника,
+   * низкая подсечка и боковой удар справа приходят к левому.
+   */
+  parryPose(out: number): WPose {
+    const foe = this.f.focus;
+    const busy = foe && foe.status === 'active' && (foe.arms.isPreparing() || foe.arms.isAttacking());
+    const fa = busy ? foe!.arms.attackDir : null;
+    const fh = foe?.caps.weaponHand ?? 'R';
+    const hs = fh === 'R' ? 1 : -1;
+    // s: +1 — удар придёт к левому боку защитника, -1 — к правому
+    let s = -hs;
+    if (fa === 'low') s = hs;
+    else if (fa === 'right') s = 1;
+    else if (fa === 'left') s = -1;
+    if (fa === 'low') return mk(s * 0.12, 1.05, 0.32, s * 0.45, -1.0, 0);
+    if (fa === 'left' || fa === 'right') return mk(s * 0.24, 1.32, 0.3, s * 0.35, 1.25, 0);
+    // клинок поперёк перед головой: от центра к стороне удара
+    void out;
+    return mk(-s * 0.18, 1.66, 0.32, s * 1.25, 0.3, 0.3);
+  }
+
+  private crawlStrikePose(out: number): WPose {
+    return mk(out * 0.25, 0.42, 0.55, out * 0.2, -0.05, 0.85);
+  }
+  private crawlReadyPose(out: number): WPose {
+    return mk(out * 0.32, 0.5, 0.3, out * 0.6, 0.15, 0.8);
+  }
+
+  // ---------- состояние для других систем ----------
+  /** Идёт активная дуга (урон по телу разрешён). */
   isAttacking(): boolean {
     return this.wState === 'strike' || this.wState === 'side' || this.fState === 'active' || this.kState === 'active';
   }
+  /** Видимая подготовка: замах, кулак или нога в подготовке, палец в зоне атаки. */
   isPreparing(): boolean {
-    return this.fState === 'prep' || this.kState === 'prep' || (this.wState === 'strike' && this.wT < this.wDur * 0.3);
+    return this.wState === 'prep' || this.fState === 'prep' || this.kState === 'prep' || (this.f.intent.armed && this.wState === 'guard');
+  }
+  /** Активная дуга предмета: только оружие в рабочей руке во время strike/side. */
+  weaponActive(it: Item): boolean {
+    const h = this.f.caps.weaponHand;
+    return !!h && this.f.hands[h] === it && (this.wState === 'strike' || this.wState === 'side');
   }
   allowSoftAim(): boolean {
-    return this.wState !== 'strike' && this.wState !== 'side';
+    return this.wState !== 'prep' && this.wState !== 'strike' && this.wState !== 'side';
+  }
+  /** Курс зафиксирован атакой: смена направления движения влияет только на шаг. */
+  yawLocked(): boolean {
+    return this.wState === 'prep' || this.wState === 'strike' || this.wState === 'side' || this.fState === 'prep' || this.fState === 'active';
   }
   parryActive(t: number): boolean {
     return t >= this.parryOpen && t <= this.parryClose;
@@ -158,12 +284,18 @@ export class Arms {
 
   /** Сброс при смене тела/экипировки (прерывание невозможного действия). */
   interrupt(): void {
-    if (this.wState === 'strike' || this.wState === 'side') this.setW('recover', 0.2);
+    if (this.wState === 'strike' || this.wState === 'side' || this.wState === 'prep') this.setW('recover', 0.2);
+    if (this.wState === 'parry') this.setW('recover', 0.15);
     this.fState = 'guard';
     this.fActiveHand = null;
     this.kState = 'guard';
     this.kActiveLeg = null;
     this.reachItem = null;
+    this.clearBuffer();
+  }
+
+  clearBuffer(): void {
+    this.buffered = null;
   }
 
   private setW(s: WState, dur: number): void {
@@ -179,12 +311,23 @@ export class Arms {
     this.reachT = 0;
   }
 
+  /** Атакующего отбили: кисть отводится, короткая потеря готовности. */
   onParried(t: number): void {
-    this.setW('parried', 0.28);
-    this.recoverUntil = t + 0.28;
+    const p = this.f.weaponProfile();
+    const d = p?.kind === 'short_sword' ? 0.34 : 0.42;
+    this.setW('parried', d);
+    this.recoverUntil = t + d;
+    this.clearBuffer();
   }
 
-  update(dt: number, t: number, ev: GestureEvents): void {
+  /** Успешный отбив: можно сразу начать ответную дугу. */
+  onParrySuccess(t: number): void {
+    this.parrySucceeded = true;
+    this.parryClose = Math.min(this.parryClose, t);
+    this.recoverUntil = t;
+  }
+
+  update(dt: number, t: number): void {
     const f = this.f;
     this.updateFrame(dt);
     this.goals.L.set = false;
@@ -192,140 +335,239 @@ export class Arms {
     this.slowFactor = 1;
     this.leanExtra = 0;
     this.chestLean = 0;
+    this.crouchWant = 0;
     this.fActiveHand = null;
     this.kActiveLeg = null;
     const mode = f.motor.mode;
+    const it = f.intent;
+    // команда атаки: принять, отложить в буфер или отбросить
+    if (it.attack) this.command(it.attack, t);
+    if (this.buffered && t - this.bufferedAt > ATTACK_BUFFER + 0.2) this.buffered = null;
     // толчок ногой из низкой позиции с опорой корпусом (нет рук, одна нога)
     if (f.status === 'active' && mode === 'fallen' && f.caps.kick === 'low') {
-      this.updateKick(dt, t, ev);
+      this.updateKick(dt, t);
       return;
     }
     if (f.status !== 'active' || mode === 'fallen' || mode === 'getup' || mode === 'down') {
       this.limpArms(mode === 'getup' ? 0.45 : f.status === 'active' ? 0.35 : 0.12);
-      if (mode === 'getup' || mode === 'fallen') {
-        // оружие остаётся в руке, атака сбрасывается
-        if (this.wState === 'strike' || this.wState === 'side') this.setW('guard', 0.3);
-      }
+      // при падении атака сбрасывается, буфер очищается
+      this.clearBuffer();
+      if (this.wState !== 'guard' && this.wState !== 'recover') this.setW('guard', 0.3);
+      this.fState = 'guard';
       return;
     }
     const caps = f.caps;
     // Подбор предмета.
-    if (this.reachItem) {
-      this.updateReach(dt, t);
-    }
+    if (this.reachItem) this.updateReach(dt, t);
     if (caps.weaponHand) {
-      this.updateWeapon(dt, t, ev);
+      this.updateWeapon(dt, t);
     } else {
       // безоружный: кулаки или ноги
       if (this.wState !== 'guard') this.setW('guard', 0.2);
-      if (caps.fistHands.length > 0) this.updateFists(dt, t, ev);
-      else if (caps.kick !== 'none') this.updateKick(dt, t, ev);
+      if (caps.fistHands.length > 0) this.updateFists(dt, t);
+      else if (caps.kick !== 'none') this.updateKick(dt, t);
+      else this.clearBuffer();
     }
     this.updateOffHands(dt, t);
     this.applyGoals();
   }
 
-  private updateWeapon(dt: number, t: number, ev: GestureEvents): void {
+  /** Время до момента, когда новая атака будет разрешена. */
+  private timeToAttackReady(t: number): number {
+    const f = this.f;
+    if (!f.caps.weaponHand) {
+      if (f.caps.fistHands.length > 0) {
+        if (this.fState === 'guard') return Math.max(0, this.fNextAt - t);
+        if (this.fState === 'prep') return FIST_PREP - this.fT + FIST_ACT + FIST_REC;
+        if (this.fState === 'active') return FIST_ACT - this.fT + FIST_REC;
+        if (this.fState === 'block') return Math.max(0, 0.35 - this.fT);
+        return Math.max(0, FIST_REC - this.fT);
+      }
+      if (this.kState === 'guard') return Math.max(0, this.kNextAt - t);
+      return 0.5;
+    }
+    const prof = f.weaponProfile()!;
+    const left = Math.max(0, this.wDur - this.wT);
+    switch (this.wState) {
+      case 'guard':
+        return Math.max(0, this.recoverUntil - t);
+      case 'prep':
+        return left + prof.strikeTime + prof.activeTail + prof.recovery;
+      case 'strike':
+      case 'side':
+        return left + prof.recovery;
+      case 'recover':
+        return Math.max(left, this.recoverUntil - t);
+      case 'parry':
+        return this.parrySucceeded ? 0 : Math.max(0, this.parryClose + 0.05 - t);
+      case 'parried':
+        return left + 0.15;
+    }
+    return 1;
+  }
+
+  private command(dir: AttackDir, t: number): void {
+    const wait = this.timeToAttackReady(t);
+    if (wait <= 1e-6) {
+      this.buffered = dir;
+      this.bufferedAt = t;
+      this.cmdStats.accepted++;
+    } else if (wait <= ATTACK_BUFFER) {
+      this.buffered = dir;
+      this.bufferedAt = t;
+      this.cmdStats.buffered++;
+    } else {
+      this.cmdStats.dropped++;
+    }
+  }
+
+  /** Курс атаки: текущий курс с мягким наведением на цель в секторе (не больше 25°). */
+  private aimYaw(): number {
+    const f = this.f;
+    let yaw = f.motor.heading;
+    const tgt = f.softAimTarget ?? f.focus;
+    if (tgt) {
+      const p = f.pelvisPos();
+      const tp = tgt.pelvisPos();
+      const d = Math.hypot(tp.x - p.x, tp.z - p.z);
+      const dy = wrapAngle(yawOf(tp.x - p.x, tp.z - p.z) - yaw);
+      if (d < 2.6 * 1.8 && Math.abs(dy) < (50 * Math.PI) / 180) yaw += clamp(dy, -0.44, 0.44);
+    }
+    return yaw;
+  }
+
+  private canStartWeaponAttack(t: number): boolean {
+    if (t < this.recoverUntil && this.wState !== 'parry') return false;
+    if (this.wState === 'guard') return true;
+    if (this.wState === 'parry') return this.parrySucceeded || t > this.parryClose + 0.05;
+    return false;
+  }
+
+  private updateWeapon(dt: number, t: number): void {
     const f = this.f;
     const prof = f.weaponProfile()!;
     const out = this.outSign();
     const crawling = f.motor.mode === 'crawl';
-    // События жестов.
-    if (ev.release) {
-      this.releaseAt = t;
-      if (prof.parry && ev.releasedMoveTime >= 0.09 && t - this.lastWindowAt >= 0.35) {
+    const it = f.intent;
+    // отбив: из стойки или второй половины восстановления, не чаще раза в 0.4 с
+    if (it.parry && t - this.lastParryAt >= 0.4 && t >= this.recoverUntil &&
+      (this.wState === 'guard' || (this.wState === 'recover' && this.wT >= this.wDur * 0.4))) {
+      this.lastParryAt = t;
+      this.parrySucceeded = false;
+      this.cmdStats.parries++;
+      this.buffered = null;
+      this.setW('parry', prof.parryTime);
+      copyPose(this.to, crawling ? this.crawlReadyPose(out) : this.parryPose(out));
+      if (prof.parry) {
         this.parryOpen = t + prof.parry[0];
         this.parryClose = t + prof.parry[1];
-        this.lastWindowAt = t;
       }
-      if (this.wState !== 'parried') this.setW('raise', prof.raiseTime);
     }
-    const calm = f.intent.calm;
-    if (calm && ev.moveStart && (this.wState === 'guard' || this.wState === 'raise')) {
-      // спокойный подход без удара: клинок опускается в готовность
-      this.setW('recover', 0.35);
-    } else if (ev.moveStart && (this.wState === 'guard' || this.wState === 'raise') && t >= this.recoverUntil) {
-      this.setW('strike', prof.strikeTime * (crawling ? 0.7 : 1));
-      copyPose(this.to, crawling ? this.crawlStrikePose(out) : this.strikeEndPose(out));
+    // атака из буфера в разрешённой фазе
+    if (this.buffered && this.canStartWeaponAttack(t)) {
+      const dir = this.buffered;
+      this.buffered = null;
+      this.attackDir = crawling ? 'center' : dir;
+      this.attackYaw = this.aimYaw();
+      const wide = dir === 'left' || dir === 'right' || dir === 'low';
+      this.setW('prep', prof.prepTime * (crawling ? 0.7 : wide ? 1.35 : 1));
+      copyPose(this.to, crawling ? this.crawlReadyPose(out) : this.prepPose(this.attackDir, out));
       this.strikeStartedAt = t;
       this.swingsStarted++;
-      f.sim.newArc(f);
-    } else if (ev.turn !== 0 && f.motor.mode === 'stand' && t >= this.recoverUntil &&
-      (this.wState === 'ready' || (this.wState === 'strike' && this.wT > this.wDur * 0.6) || this.wState === 'recover')) {
-      this.sideSign = ev.turn;
-      this.setW('side', prof.sideTime);
-      copyPose(this.to, this.sidePose(this.sideSign));
-      this.strikeStartedAt = t;
-      this.swingsStarted++;
-      f.sim.newArc(f);
     }
     this.wT += dt;
     const k = clamp(this.wT / this.wDur, 0, 1);
+    const low = this.attackDir === 'low';
+    const side = this.attackDir === 'left' || this.attackDir === 'right';
+    let strength = crawling ? 0.55 : 1;
     switch (this.wState) {
-      case 'guard':
-        copyPose(this.to, crawling ? this.crawlReadyPose(out) : this.guardPose(out));
+      case 'guard': {
+        const g = crawling ? this.crawlReadyPose(out) : this.guardPose(out);
+        if (it.armed && !crawling) {
+          // палец в зоне атаки: кисть начинает подготовку к центральному удару, плечо уходит назад
+          lerpPose(this.to, g, this.prepPose('center', out), 0.5);
+          f.motor.twist = lerp(f.motor.twist, out * 0.22, 1 - Math.exp(-8 * dt));
+          this.leanExtra = -0.05;
+        } else copyPose(this.to, g);
         lerpPose(this.cur, this.cur, this.to, 1 - Math.exp(-10 * dt));
         break;
-      case 'raise':
-        copyPose(this.to, crawling ? this.crawlReadyPose(out) : this.guardPose(out));
-        lerpPose(this.cur, this.from, this.to, easeInOut(clamp(k / 0.6, 0, 1)));
-        if (k >= 1) this.wState = 'guard';
+      }
+      case 'prep': {
+        // видимая подготовка: кисть и плечо уходят в замах, вес смещается назад
+        lerpPose(this.cur, this.from, this.to, easeInOut(k));
+        const tw = side ? (this.attackDir === 'left' ? 0.45 : -0.45) : out * 0.3;
+        f.motor.twist = lerp(f.motor.twist, tw, 1 - Math.exp(-12 * dt));
+        this.leanExtra = -0.06 * k;
+        if (low) {
+          this.crouchWant = 0.2 * k;
+          this.chestLean = 0.25 * k;
+        }
+        if (k >= 1) {
+          // активная фаза покрывает и запаздывание клинка за целью (инерция оружия)
+          const dur = (side ? prof.sideTime : prof.strikeTime) + prof.activeTail;
+          this.sideSign = this.attackDir === 'left' ? 1 : -1;
+          this.setW(side ? 'side' : 'strike', dur * (crawling ? 0.7 : 1));
+          copyPose(this.to, crawling ? this.crawlStrikePose(out) : this.endPose(this.attackDir, out));
+          this.arcsStarted++;
+          f.sim.newArc(f);
+        }
         break;
+      }
       case 'strike': {
         // цель опережает клинок: быстрый вывод к концу дуги, затем удержание, пока клинок догоняет
         const e = easeInOut(clamp(k / 0.42, 0, 1));
         lerpPose(this.cur, this.from, this.to, e);
-        // дуга кисти вперёд
         this.cur.fwd += Math.sin(Math.PI * e) * 0.18;
         this.cur.up += Math.sin(Math.PI * e) * 0.05;
         this.leanExtra = 0.12 * Math.sin(Math.PI * Math.min(1, k));
-        if (k >= 1) {
-          this.setW('recover', prof.recovery);
-          this.recoverUntil = t + prof.recovery;
+        f.motor.twist = lerp(f.motor.twist, -out * 0.15, 1 - Math.exp(-10 * dt));
+        if (low) {
+          this.crouchWant = 0.2;
+          this.chestLean = 0.3;
         }
+        if (k >= 1) this.setW('recover', prof.recovery);
         break;
       }
       case 'side': {
-        const e = easeInOut(clamp(k / 0.45, 0, 1));
+        const e = easeInOut(clamp(k / 0.5, 0, 1));
         lerpPose(this.cur, this.from, this.to, e);
         this.cur.fwd += Math.sin(Math.PI * e) * 0.1;
-        f.motor.twist = lerp(f.motor.twist, this.sideSign * 0.5, 1 - Math.exp(-14 * dt));
-        if (k >= 1) {
-          this.setW('recover', prof.recovery);
-          this.recoverUntil = t + prof.recovery;
-        }
+        f.motor.twist = lerp(f.motor.twist, -this.sideSign * 0.5, 1 - Math.exp(-14 * dt));
+        this.leanExtra = 0.06 * Math.sin(Math.PI * Math.min(1, k));
+        if (k >= 1) this.setW('recover', prof.recovery);
         break;
       }
       case 'recover':
-        copyPose(this.to, ev.moving ? this.readyPose(out) : this.guardPose(out));
+        copyPose(this.to, crawling ? this.crawlReadyPose(out) : this.guardPose(out));
         lerpPose(this.cur, this.from, this.to, easeInOut(k));
-        if (k >= 1) this.wState = ev.moving ? 'ready' : 'guard';
+        if (low) this.crouchWant = 0.2 * (1 - k);
+        if (k >= 1) this.wState = 'guard';
         break;
-      case 'ready':
-        copyPose(this.to, crawling ? this.crawlReadyPose(out) : this.readyPose(out));
-        lerpPose(this.cur, this.cur, this.to, 1 - Math.exp(-8 * dt));
+      case 'parry': {
+        lerpPose(this.cur, this.from, this.to, easeInOut(clamp(k / 0.35, 0, 1)));
+        if (this.parrySucceeded) {
+          // отбив удался: стойка восстанавливается быстро, ответная дуга доступна сразу
+          this.setW('recover', 0.12);
+        } else if (k >= 1) this.setW('recover', 0.18);
         break;
+      }
       case 'parried':
-        // ведущая рука задерживается
+        // ведущая рука отведена, хват ослаблен
+        strength = 0.28;
         if (k >= 1) this.setW('recover', 0.2);
         break;
     }
-    if (this.wState !== 'side') f.motor.twist = lerp(f.motor.twist, 0, 1 - Math.exp(-6 * dt));
+    if (this.wState !== 'side' && this.wState !== 'prep' && this.wState !== 'strike' && !(this.wState === 'guard' && it.armed)) {
+      f.motor.twist = lerp(f.motor.twist, 0, 1 - Math.exp(-6 * dt));
+    }
     if (prof.kind === 'hammer' && (this.wState === 'strike' || this.wState === 'side')) this.slowFactor = 0.75;
-
     const hand = f.caps.weaponHand!;
-    const strength = (this.wState === 'parried' ? 0.3 : 1) * (crawling ? 0.55 : 1);
+    const item = f.hands[hand];
+    if (item) item.activeArc = this.wState === 'strike' || this.wState === 'side';
     const g = this.goals[hand];
     this.poseToGoal(this.cur, hand, g);
     g.strength = strength;
     g.set = true;
-  }
-
-  private crawlStrikePose(out: number): WPose {
-    return mk(out * 0.25, 0.42, 0.55, out * 0.2, -0.05, 0.85);
-  }
-  private crawlReadyPose(out: number): WPose {
-    return mk(out * 0.32, 0.5, 0.3, out * 0.6, 0.15, 0.8);
   }
 
   /** Перевод позы оружия в цель кисти (мировые позиция и ориентация). */
@@ -356,13 +598,15 @@ export class Arms {
     return this.frameYawV;
   }
 
-  /** Обновить систему корпуса: курс мотора с поправкой на фактический поворот груди. */
+  /** Обновить систему корпуса: курс мотора с поправкой на фактический поворот груди; в атаке — курс атаки. */
   private updateFrame(dt: number): void {
     const f = this.f;
     const chest = f.rag.seg.chest.cache;
     _v3.set(0, 0, 1).applyQuaternion(chest.rot);
     let yaw = f.motor.heading;
-    if (f.motor.mode !== 'crawl' && _v3.x * _v3.x + _v3.z * _v3.z > 0.2) {
+    const locked = this.yawLocked();
+    if (locked) yaw = this.attackYaw;
+    else if (f.motor.mode !== 'crawl' && _v3.x * _v3.x + _v3.z * _v3.z > 0.2) {
       const cy = yawOf(_v3.x, _v3.z);
       let d = cy - yaw;
       while (d > Math.PI) d -= Math.PI * 2;
@@ -384,57 +628,76 @@ export class Arms {
     }
   }
 
-  private updateFists(dt: number, t: number, ev: GestureEvents): void {
+  private updateFists(dt: number, t: number): void {
     const f = this.f;
     const hands = f.caps.fistHands;
-    if (ev.release) this.primed = true;
+    const it = f.intent;
     this.fT += dt;
     const one = hands.length === 1;
+    if (it.parry && (this.fState === 'guard' || this.fState === 'recover') && t - this.lastParryAt >= 0.4) {
+      // блок предплечьями: без бонуса отбива, только физическое прикрытие
+      this.lastParryAt = t;
+      this.cmdStats.parries++;
+      this.fState = 'block';
+      this.fT = 0;
+    }
     switch (this.fState) {
       case 'guard':
-        if (ev.moving && this.primed && t >= this.fNextAt && !f.intent.calm) {
-          // новая направленная атака доступной рукой
-          let h = hands.includes(this.fHand) ? this.fHand : hands[0];
-          if (hands.length === 2) h = otherSide(this.fHand);
+        if (this.buffered && t >= this.fNextAt) {
+          const dir = this.buffered;
+          this.buffered = null;
+          // боковой удар — рукой своей стороны, остальные — попеременно
+          let h: LimbSide = hands.length === 2 ? otherSide(this.fHand) : hands[0];
+          if (dir === 'left' && hands.includes('L')) h = 'L';
+          if (dir === 'right' && hands.includes('R')) h = 'R';
           if (!hands.includes(h)) h = hands[0];
           this.fHand = h;
+          this.attackDir = dir;
+          this.fHeight = dir === 'high' ? 1.48 : dir === 'low' ? 0.95 : dir === 'center' ? 1.25 : 1.32;
+          this.attackYaw = this.aimYaw();
           this.fState = 'prep';
           this.fT = 0;
-          this.primed = false;
           this.strikeStartedAt = t;
           this.swingsStarted++;
         }
         break;
       case 'prep':
-        if (this.fT >= 0.22) {
+        if (this.fT >= FIST_PREP) {
           this.fState = 'active';
           this.fT = 0;
+          this.arcsStarted++;
           f.sim.newFistArc(f, this.fHand);
         }
         break;
       case 'active':
         this.fActiveHand = this.fHand;
-        if (this.fT >= 0.12) {
+        if (this.fT >= FIST_ACT) {
           this.fState = 'recover';
           this.fT = 0;
         }
         break;
       case 'recover':
-        if (this.fT >= 0.3) {
+        if (this.fT >= FIST_REC) {
           this.fState = 'guard';
           this.fT = 0;
           this.fNextAt = t + (one ? 0.12 : 0);
-          if (ev.moving) this.primed = true; // серия при удержании нового направления разрешена после восстановления
+        }
+        break;
+      case 'block':
+        if (this.fT >= 0.35) {
+          this.fState = 'guard';
+          this.fT = 0;
         }
         break;
     }
-    if (!hands.includes(this.fHand)) this.fState = 'guard';
+    if (!hands.includes(this.fHand) && this.fState !== 'block') this.fState = 'guard';
     const crawl = f.motor.mode === 'crawl';
     for (const h of hands) {
       if (crawl && f.motor.crawlActive && f.motor.crawlArm === h && this.fState === 'guard') continue;
       if (this.reachItem && this.reachHand === h) continue;
       const g = this.goals[h];
-      this.fistGoal(h, h === this.fHand ? this.fState : 'guard', this.fT, g);
+      const st: FState = this.fState === 'block' ? 'block' : h === this.fHand ? this.fState : 'guard';
+      this.fistGoal(h, st, this.fT, g, it.armed && h === this.fHand);
       g.set = true;
       g.strength = 1;
     }
@@ -446,24 +709,25 @@ export class Arms {
     }
   }
 
-  private fistGoal(h: LimbSide, st: FState, ft: number, g: HandGoal): void {
+  private fistGoal(h: LimbSide, st: FState, ft: number, g: HandGoal, armed: boolean): void {
     const f = this.f;
     const s = sideSign(h);
     const crawl = f.motor.mode === 'crawl';
-    const heights = [0.95, 1.25, 1.48];
-    const ph = heights[f.intent.height];
+    const ph = this.fHeight;
     let p: WPose;
     if (st === 'prep') {
-      const k = smoothstep(0, 0.22, ft);
+      const k = smoothstep(0, FIST_PREP, ft);
       p = mk(s * lerp(0.17, 0.22, k), lerp(1.32, 1.3, k), lerp(0.28, 0.1, k));
     } else if (st === 'active') {
-      const k = smoothstep(0, 0.1, ft);
+      const k = smoothstep(0, FIST_ACT * 0.85, ft);
       p = mk(s * lerp(0.22, 0.04, k), lerp(1.3, ph, k), lerp(0.1, 0.66, k));
     } else if (st === 'recover') {
-      const k = smoothstep(0, 0.3, ft);
+      const k = smoothstep(0, FIST_REC, ft);
       p = mk(s * lerp(0.04, 0.17, k), lerp(ph, 1.32, k), lerp(0.66, 0.28, k));
+    } else if (st === 'block') {
+      p = mk(s * 0.1, 1.5, 0.3);
     } else {
-      p = mk(s * 0.17, 1.32, 0.28);
+      p = armed ? mk(s * 0.2, 1.31, 0.16) : mk(s * 0.17, 1.32, 0.28);
     }
     if (crawl) {
       p.up = st === 'active' ? 0.3 : 0.22;
@@ -479,22 +743,21 @@ export class Arms {
   }
 
   /** Удар ногой ветерана без рук. */
-  private updateKick(dt: number, t: number, ev: GestureEvents): void {
+  private updateKick(dt: number, t: number): void {
     const f = this.f;
-    if (ev.release) this.primed = true;
     this.kT += dt;
     const low = f.caps.kick === 'low';
     // ветеран: 0.32 / 0.15 / 0.42 с; толчок из низкой позиции чуть длиннее по активной фазе
     const prep = 0.32, act = low ? 0.24 : 0.15, rec = 0.42;
     switch (this.kState) {
       case 'guard':
-        if (ev.moving && this.primed && t >= this.kNextAt && !f.intent.calm) {
+        if (this.buffered && t >= this.kNextAt) {
           const legs: LimbSide[] = (['L', 'R'] as LimbSide[]).filter((s) => f.legOk(s));
+          this.buffered = null;
           if (legs.length === 0) break;
-          this.kLeg = legs.length === 2 ? (f.dominant) : legs[0];
+          this.kLeg = legs.length === 2 ? f.dominant : legs[0];
           this.kState = 'prep';
           this.kT = 0;
-          this.primed = false;
           this.strikeStartedAt = t;
           this.swingsStarted++;
         }
@@ -503,6 +766,7 @@ export class Arms {
         if (this.kT >= prep) {
           this.kState = 'active';
           this.kT = 0;
+          this.arcsStarted++;
           f.sim.newKickArc(f, this.kLeg);
         }
         break;
@@ -513,7 +777,7 @@ export class Arms {
           this.kT = 0;
         }
         break;
-      case 'recover':
+      default:
         if (this.kT >= rec) {
           this.kState = 'guard';
           this.kT = 0;
@@ -617,7 +881,9 @@ export class Arms {
         }
         p = mk(s * 0.3, 0.12, 0.35);
       } else if (item && item.profile.category === 'shield') {
-        p = mk(s * 0.1, 1.18, 0.36);
+        // по кнопке отбива щит поднимается выше и выносится вперёд
+        const raised = t - this.lastParryAt < 0.4;
+        p = raised ? mk(s * 0.04, 1.4, 0.42) : mk(s * 0.1, 1.18, 0.36);
       } else if (f.caps.move === 'hop' && f.motor.mode === 'stand') {
         // свободная рука помогает балансу
         p = mk(s * 0.55, 1.3, 0.0);
@@ -628,12 +894,16 @@ export class Arms {
         p = mk(s * 0.17, 1.28, 0.24);
       }
       _v1.set(p.lat, 0, p.fwd).applyQuaternion(R);
-      const scale = f.motor.mode === 'crawl' ? 1 : 1;
-      g.pos.set(this.frameOrigin.x + _v1.x, p.up * scale - (f.motor.mode === 'stand' ? f.motor.crouch * 0.6 : 0), this.frameOrigin.z + _v1.z);
+      g.pos.set(this.frameOrigin.x + _v1.x, p.up - (f.motor.mode === 'stand' ? f.motor.crouch * 0.6 : 0), this.frameOrigin.z + _v1.z);
       g.rot.copy(R).multiply(_qFist);
       g.strength = 1;
       g.set = true;
+      if (item && item.profile.category === 'shield' && f.intent.parry && t - this.lastParryAt >= 0.4) {
+        this.lastParryAt = t;
+        this.cmdStats.parries++;
+      }
     }
+    void dt;
   }
 
   /** Решить IK рук к целям. */
@@ -694,6 +964,11 @@ export class Arms {
       }
       rag.seg[ARM_CHAIN[h][1]].relTarget.setFromAxisAngle(new Vector3(1, 0, 0), -0.6);
     }
+    for (const s of ['L', 'R'] as LimbSide[]) {
+      const it = this.f.hands[s];
+      if (it) it.activeArc = false;
+    }
     void LEG_CHAIN;
+    void _pose;
   }
 }

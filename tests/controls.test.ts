@@ -1,0 +1,208 @@
+import { describe, expect, it } from 'vitest';
+import { TwoThumb, InputCommand } from '../src/input/TwoThumb';
+
+/** Ввод двумя большими пальцами (раздел 1 этапа): распознавание без DOM. */
+function rec(): TwoThumb {
+  const r = new TwoThumb();
+  r.setViewport(844, 390);
+  return r;
+}
+const attacks = (cmds: InputCommand[]) => cmds.filter((c) => c.kind === 'attack').map((c) => (c as { dir: string }).dir);
+
+describe('Два пальца: зоны, тап, свайп, отмена', () => {
+  it('сначала ходьба, затем удар: движение не сбрасывается при отпускании атаки, касание зоны атаки не уводит джойстик', () => {
+    const r = rec();
+    r.down({ id: 1, x: 120, y: 300, t: 0 });
+    r.move({ id: 1, x: 170, y: 300, t: 16 });
+    expect(r.stick.active).toBe(true);
+    expect(r.stick.mag).toBeGreaterThan(0.5);
+    const cx = r.stick.cx;
+    r.down({ id: 2, x: 700, y: 220, t: 40 });
+    expect(r.armed).toBe(true);
+    r.up({ id: 2, x: 702, y: 221, t: 150 });
+    expect(attacks(r.drain())).toEqual(['center']);
+    expect(r.stick.active).toBe(true);
+    expect(r.stick.mag).toBeGreaterThan(0.5);
+    expect(r.stick.cx).toBe(cx);
+  });
+
+  it('сначала палец атаки, затем ходьба: оба работают одновременно, свайп вверх — один высокий удар', () => {
+    const r = rec();
+    r.down({ id: 7, x: 650, y: 250, t: 0 });
+    r.down({ id: 3, x: 140, y: 300, t: 20 });
+    r.move({ id: 3, x: 140, y: 250, t: 40 });
+    r.move({ id: 7, x: 652, y: 238, t: 50 });
+    expect(r.drain().length).toBe(0); // 12 px — ниже порога
+    r.move({ id: 7, x: 653, y: 222, t: 70 });
+    r.move({ id: 7, x: 655, y: 190, t: 90 });
+    r.up({ id: 7, x: 655, y: 190, t: 140 });
+    expect(attacks(r.drain())).toEqual(['high']);
+    expect(r.stick.active).toBe(true);
+    expect(r.stick.dy).toBeLessThan(-0.9);
+  });
+
+  it('палец ходьбы, пересёкший границу зон, остаётся ходьбой и не атакует', () => {
+    const r = rec();
+    r.down({ id: 1, x: 200, y: 300, t: 0 });
+    for (let x = 220; x <= 640; x += 40) r.move({ id: 1, x, y: 290, t: x });
+    expect(r.moveId).toBe(1);
+    expect(r.attackTouch).toBeNull();
+    r.up({ id: 1, x: 640, y: 290, t: 700 });
+    expect(r.drain().length).toBe(0);
+    expect(r.stick.active).toBe(false);
+  });
+
+  it('четыре свайпа дают высокий, низкий, левый и правый удар; отпускание после подтверждения не дублирует', () => {
+    const r = rec();
+    const cases: [number, number, string][] = [[0, -40, 'high'], [0, 40, 'low'], [-40, 0, 'left'], [40, 0, 'right']];
+    let t = 0;
+    for (const [dx, dy, want] of cases) {
+      r.down({ id: 9, x: 600, y: 200, t });
+      r.move({ id: 9, x: 600 + dx * 0.4, y: 200 + dy * 0.4, t: t + 16 });
+      r.move({ id: 9, x: 600 + dx, y: 200 + dy, t: t + 32 });
+      r.move({ id: 9, x: 600 + dx * 1.5, y: 200 + dy * 1.5, t: t + 48 });
+      r.up({ id: 9, x: 600 + dx * 1.5, y: 200 + dy * 1.5, t: t + 80 });
+      expect(attacks(r.drain())).toEqual([want]);
+      t += 500;
+    }
+  });
+
+  it('первый уверенный вектор фиксируется на дугу: поворот пальца после порога не меняет удар', () => {
+    const r = rec();
+    r.down({ id: 4, x: 600, y: 200, t: 0 });
+    r.move({ id: 4, x: 600, y: 170, t: 30 });
+    r.move({ id: 4, x: 650, y: 170, t: 60 });
+    r.move({ id: 4, x: 700, y: 230, t: 90 });
+    r.up({ id: 4, x: 700, y: 230, t: 120 });
+    expect(attacks(r.drain())).toEqual(['high']);
+  });
+
+  it('отмена до порога не запускает удар, отмена после подтверждения — второго удара', () => {
+    const r = rec();
+    r.down({ id: 5, x: 600, y: 200, t: 0 });
+    r.move({ id: 5, x: 610, y: 205, t: 20 });
+    r.cancel(5);
+    expect(r.drain().length).toBe(0);
+    r.down({ id: 6, x: 600, y: 200, t: 100 });
+    r.move({ id: 6, x: 600, y: 240, t: 130 });
+    r.cancel(6);
+    r.up({ id: 6, x: 600, y: 240, t: 160 });
+    expect(attacks(r.drain())).toEqual(['low']);
+  });
+
+  it('быстрый тап целиком между двумя тиками сохраняется в очереди до тика', () => {
+    const r = rec();
+    r.down({ id: 11, x: 700, y: 200, t: 1000 });
+    r.up({ id: 11, x: 701, y: 200, t: 1009 });
+    // тик симуляции наступает позже — команда не потеряна
+    expect(attacks(r.drain())).toEqual(['center']);
+    expect(r.drain().length).toBe(0);
+  });
+
+  it('долгое удержание без свайпа — отмена, без удара', () => {
+    const r = rec();
+    r.down({ id: 12, x: 700, y: 200, t: 0 });
+    r.up({ id: 12, x: 703, y: 202, t: 900 });
+    expect(r.drain().length).toBe(0);
+  });
+
+  it('десять случайных действий не создают ни одного взмаха или окна отбива', () => {
+    const r = rec();
+    let t = 0;
+    const out: InputCommand[] = [];
+    const drain = () => out.push(...r.drain());
+    // 1–3: мелкие поправки джойстика и возвраты в центр
+    r.down({ id: 1, x: 150, y: 300, t: (t += 10) });
+    for (let k = 0; k < 3; k++) {
+      r.move({ id: 1, x: 158, y: 296, t: (t += 16) });
+      r.move({ id: 1, x: 150, y: 300, t: (t += 16) });
+      drain();
+    }
+    // 4: отпускание левого пальца
+    r.up({ id: 1, x: 150, y: 300, t: (t += 10) });
+    drain();
+    // 5: ходьба и резкий разворот джойстика
+    r.down({ id: 2, x: 150, y: 300, t: (t += 10) });
+    r.move({ id: 2, x: 200, y: 300, t: (t += 16) });
+    r.move({ id: 2, x: 100, y: 300, t: (t += 16) });
+    drain();
+    // 6: системная отмена ходьбы
+    r.cancel(2);
+    drain();
+    // 7: касание зоны атаки и отмена
+    r.down({ id: 3, x: 650, y: 200, t: (t += 10) });
+    r.cancel(3);
+    drain();
+    // 8: пауза посреди касания зоны атаки
+    r.down({ id: 4, x: 650, y: 200, t: (t += 10) });
+    r.cancelAll();
+    r.up({ id: 4, x: 650, y: 200, t: (t += 50) });
+    drain();
+    // 9: поворот экрана посреди свайпа
+    r.down({ id: 5, x: 650, y: 200, t: (t += 10) });
+    r.move({ id: 5, x: 650, y: 190, t: (t += 16) });
+    r.cancelAll();
+    r.move({ id: 5, x: 650, y: 150, t: (t += 16) });
+    r.up({ id: 5, x: 650, y: 150, t: (t += 16) });
+    drain();
+    // 10: долгое удержание зоны атаки
+    r.down({ id: 6, x: 650, y: 200, t: (t += 10) });
+    r.up({ id: 6, x: 652, y: 201, t: (t += 1200) });
+    drain();
+    expect(out.filter((c) => c.kind === 'attack' || c.kind === 'parry').length).toBe(0);
+  });
+
+  it('пауза и поворот очищают оба указателя и ожидающие команды без синтетической атаки', () => {
+    const r = rec();
+    r.down({ id: 1, x: 150, y: 300, t: 0 });
+    r.move({ id: 1, x: 190, y: 300, t: 16 });
+    r.down({ id: 2, x: 650, y: 200, t: 20 });
+    r.push({ kind: 'parry', t: 25 });
+    r.cancelAll();
+    expect(r.stick.active).toBe(false);
+    expect(r.attackTouch).toBeNull();
+    r.up({ id: 2, x: 650, y: 200, t: 60 });
+    r.up({ id: 1, x: 190, y: 300, t: 60 });
+    expect(r.drain().length).toBe(0);
+  });
+
+  it('режим для левшей меняет зоны местами, направления свайпов остаются экранными', () => {
+    const r = rec();
+    r.leftHanded = true;
+    expect(r.zoneAt(100)).toBe('attack');
+    expect(r.zoneAt(700)).toBe('move');
+    r.down({ id: 1, x: 700, y: 300, t: 0 });
+    r.move({ id: 1, x: 740, y: 300, t: 16 });
+    expect(r.stick.dx).toBeGreaterThan(0.9);
+    r.down({ id: 2, x: 150, y: 200, t: 20 });
+    r.move({ id: 2, x: 110, y: 200, t: 40 });
+    r.up({ id: 2, x: 110, y: 200, t: 60 });
+    expect(attacks(r.drain())).toEqual(['left']);
+  });
+
+  it('порог свайпа настраивается (20–28 px)', () => {
+    const r = rec();
+    r.swipeThreshold = 28;
+    r.down({ id: 1, x: 600, y: 200, t: 0 });
+    r.move({ id: 1, x: 600, y: 176, t: 20 }); // 24 px < 28
+    expect(r.drain().length).toBe(0);
+    r.move({ id: 1, x: 600, y: 170, t: 40 }); // 30 px
+    expect(attacks(r.drain())).toEqual(['high']);
+    r.up({ id: 1, x: 600, y: 170, t: 60 });
+    r.swipeThreshold = 20;
+    r.down({ id: 2, x: 600, y: 200, t: 100 });
+    r.move({ id: 2, x: 622, y: 200, t: 120 });
+    expect(attacks(r.drain())).toEqual(['right']);
+  });
+
+  it('кнопка отбива: одна ожидающая команда за раз, отбив не связан с ходьбой', () => {
+    const r = rec();
+    r.down({ id: 1, x: 150, y: 300, t: 0 });
+    r.move({ id: 1, x: 200, y: 300, t: 16 });
+    r.push({ kind: 'parry', t: 20 });
+    r.push({ kind: 'parry', t: 22 });
+    const c = r.drain();
+    expect(c.filter((x) => x.kind === 'parry').length).toBe(1);
+    expect(r.stick.mag).toBeGreaterThan(0.5);
+  });
+});

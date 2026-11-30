@@ -8,7 +8,7 @@ import { Item } from '../items/Item';
 import { ArmorKind, ARMOR_PROFILES, ItemKind, ItemProfile } from '../items/profiles';
 import { Arms } from './Arms';
 import { CapResult, FighterStatus, evaluateCapabilities, isWeapon } from './capabilities';
-import { GestureEvents, GestureTracker, Intent, makeIntent } from './Intent';
+import { Intent, makeIntent } from './Intent';
 import { Motor } from './Motor';
 import { servoItem } from './ItemServo';
 import { BEHAVIORS, BehaviorInfo, FighterSpec, armorList, dominantSide } from './profiles';
@@ -17,6 +17,7 @@ import type { PhysicsWorld } from '../physics';
 export interface SimContext {
   readonly arena: { radius: number };
   readonly time: number;
+  readonly fighters: Fighter[];
   emitStep(f: Fighter, pos: Vector3): void;
   emitHop(f: Fighter): void;
   newArc(f: Fighter): void;
@@ -31,8 +32,6 @@ export interface ArmorState {
   broken: boolean;
 }
 
-const IDLE_EV: GestureEvents = { moveStart: false, release: false, releasedMoveTime: 0, turn: 0, moving: false, moveTime: 0 };
-
 export class Fighter {
   readonly id: number;
   readonly team: number;
@@ -45,7 +44,6 @@ export class Fighter {
   readonly isHero: boolean;
   readonly sim: SimContext;
   readonly intent: Intent = makeIntent();
-  readonly gestures = new GestureTracker();
   readonly motor: Motor;
   readonly arms: Arms;
   readonly hands: Record<LimbSide, Item | null> = { L: null, R: null };
@@ -65,7 +63,6 @@ export class Fighter {
   lastEvent = '';
   /** Последнее событие травмы (сторона, время) для HUD. */
   lastInjury: { seg: SegId; at: number; kind: 'cut' | 'blunt' | 'sever' } | null = null;
-  ev: GestureEvents = IDLE_EV;
   private bodiesTmp: BodyCache[] = [];
   private upperTmp: BodyCache[] = [];
 
@@ -298,9 +295,8 @@ export class Fighter {
 
   /** Обновление перед физическим шагом. */
   prePhysics(dt: number, t: number): void {
-    this.ev = this.status === 'active' ? this.gestures.update(t, this.intent) : IDLE_EV;
     this.motor.update(dt, t);
-    this.arms.update(dt, t, this.ev);
+    this.arms.update(dt, t);
     this.holdArms(dt);
     servoItem(this, 'L', dt);
     servoItem(this, 'R', dt);
