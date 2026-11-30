@@ -24,9 +24,12 @@ export class CameraRig {
   menuMode = false;
   private menuAngle = 0;
   /** Поля кадра (доли половины экрана): сверху — полоса HUD, снизу — меньше. */
-  margins = { top: 0.26, bottom: 0.1, side: 0.1 };
+  margins = { top: 0.3, bottom: 0.1, side: 0.1 };
   /** Последний расчётный масштаб (для проверок). */
   lastWant = 0;
+  /** Удержание максимума требуемого расстояния: взмах не «качает» масштаб. */
+  private holdWant = 0;
+  private holdT = 0;
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(this.vfov, aspect, 0.1, 200);
@@ -104,6 +107,15 @@ export class CameraRig {
     const dMin = 1.8 / 0.55 / (2 * tanV);
     const dMax = 1.8 / 0.16 / (2 * tanV);
     want = clamp(want, dMin, dMax);
+    if (instant || want >= this.holdWant) {
+      this.holdWant = want;
+      this.holdT = 0;
+    } else {
+      this.holdT += dt;
+      // после 0.8 с удержания максимум плавно спадает к текущему требованию
+      if (this.holdT > 0.8) this.holdWant += (want - this.holdWant) * (1 - Math.exp(-1.5 * dt));
+    }
+    want = this.holdWant;
     this.lastWant = want;
     if (instant) this.dist = want;
     else if (want > this.dist) this.dist += (want - this.dist) * (1 - Math.exp(-3.5 * dt));

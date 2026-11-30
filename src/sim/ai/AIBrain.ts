@@ -162,10 +162,10 @@ export class AIBrain {
     }
   }
 
-  private startWindup(t: number, tgt: Fighter): void {
+  private startWindup(t: number, tgt: Fighter, telegraphK = 1): void {
     this.plannedDir = this.chooseDir(tgt);
     this.pendingAttack = this.plannedDir;
-    this.windupEnd = t + this.telegraphTime();
+    this.windupEnd = t + this.telegraphTime() * telegraphK;
     this.armed = true;
     this.release();
     this.setState('windup');
@@ -322,22 +322,28 @@ export class AIBrain {
       }
       case 'hold': {
         this.release();
+        // учебный мечник (бой 1) первым начинает обмен: читаемый замах вскоре после выхода на дистанцию
+        const firstEasy = this.attacksDone === 0 && (f.spec.prep ?? 1) >= 2;
         if (dist > holdFar + 0.6) {
           this.setState('approach');
-        } else if (dist < holdNear && this.stateT > 0.25) {
-          // слишком близко — разорвать дистанцию
-          this.press(dirTo.clone().multiplyScalar(-1), 0.75);
-          this.setState('retreat');
+        } else if (dist < holdNear && this.stateT > 0.2) {
+          // вплотную: соперник готовит удар — разорвать дистанцию, иначе бить с короткой подготовкой
+          const busy = tgt.arms.isPreparing() || tgt.arms.isAttacking();
+          if (this.allowAttack && !busy && (this.rng.chance(0.65) || style === 'fists' || !prof)) {
+            this.startWindup(t, tgt, 0.5);
+          } else {
+            this.press(dirTo.clone().multiplyScalar(-1), 0.75);
+            this.setState('retreat');
+          }
         } else if (!this.allowAttack && dist < range + 0.4 && this.stateT > 0.3) {
           // в группе ждущий не лезет под удар: держит дистанцию
           this.press(dirTo.clone().multiplyScalar(-1), 0.5);
           this.setState('retreat');
-        } else if (this.stateT > this.holdTime() && this.allowAttack && dist <= range + 0.1) {
+        } else if (dist > range + 0.1) {
+          // спокойно подшагнуть на дистанцию удара
+          if (this.stateT > (firstEasy ? 0.15 : 0.35)) this.press(dirTo, 0.45);
+        } else if (this.stateT > (firstEasy ? 0.3 : this.holdTime()) && this.allowAttack) {
           this.startWindup(t, tgt);
-        } else if (this.stateT > this.holdTime() * 1.6 && dist > range + 0.1) {
-          // подшагнуть на дистанцию удара
-          this.press(dirTo, 0.45);
-          this.setState('approach');
         }
         break;
       }

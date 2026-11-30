@@ -86,7 +86,7 @@ export class Hud {
     this.pickupBtn.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
       e.preventDefault();
-      if (this.pickupMode === 'take') cb.onPickup(e.timeStamp);
+      if (this.pickupMode === 'take') cb.onPickup(performance.now());
       else if (this.pickupMode === 'drop') this.holdStart = performance.now();
     });
     const endHold = () => {
@@ -103,7 +103,7 @@ export class Hud {
       e.stopPropagation();
       e.preventDefault();
       this.parryFlashUntil = performance.now() + 160;
-      cb.onParry(e.timeStamp);
+      cb.onParry(performance.now());
     });
     this.parryBtn.addEventListener('contextmenu', (e) => e.preventDefault());
     this.hintEl = h('div', { class: 'hint hidden' });

@@ -15,6 +15,21 @@ describe('Сохранение и разблокировки (раздел 11, 1
     expect(d.settings.quality).toBe('high');
   });
 
+  it('сохранение прежней версии читается: новые настройки получают значения по умолчанию', () => {
+    const old = {
+      version: 1, unlocked: 5, completed: [1, 2, 3, 4], weapon: 'short_sword', weapons: ['long_sword', 'short_sword'], lastMission: 5, tutorialSeen: true,
+      settings: { sound: false, vibration: true, hitMarks: false, shake: 0.5, mirrorHud: true, sensitivity: 1.2, quality: 'low', fullscreen: true },
+    };
+    const d = validateSave(old);
+    expect(d.unlocked).toBe(5);
+    expect(d.completed).toEqual([1, 2, 3, 4]);
+    expect(d.weapon).toBe('short_sword');
+    expect(d.settings.mirrorHud).toBe(true);
+    expect(d.settings.fullscreen).toBe(true);
+    expect(d.settings.swipe).toBe(24);
+    expect(validateSave({ ...old, settings: { ...old.settings, swipe: 40 } }).settings.swipe).toBe(28);
+  });
+
   it('оружие открывается по таблице: короткий меч после боя 04, молот после боя 07', () => {
     expect(MISSIONS.find((m) => m.id === 4)?.unlock).toBe('short_sword');
     expect(MISSIONS.find((m) => m.id === 7)?.unlock).toBe('hammer');

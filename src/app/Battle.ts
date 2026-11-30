@@ -73,7 +73,7 @@ export class Battle {
     private settings: Settings,
   ) {
     this.cfg = cfg;
-    for (let i = 0; i < 16; i++) this.framePts.push(new THREE.Vector3());
+    for (let i = 0; i < 20; i++) this.framePts.push(new THREE.Vector3());
     this.hud = new Hud(hudParent, {
       onPause: () => this.hooks.onPause(this),
       onParry: (t) => this.input.push({ kind: 'parry', t }),
@@ -264,7 +264,7 @@ export class Battle {
     const out: THREE.Vector3[] = [];
     const add = (f: Fighter) => {
       const r = f.rag.seg;
-      if (out.length + 4 > this.framePts.length) return;
+      if (out.length + 5 > this.framePts.length) return;
       const pel = r.pelvis.cache.pos;
       if (r.head.attached) out.push(this.framePts[out.length].copy(r.head.cache.pos).setY(r.head.cache.pos.y + 0.18));
       else out.push(this.framePts[out.length].copy(pel).setY(pel.y + 0.6));
@@ -275,6 +275,12 @@ export class Battle {
       const w = 0.25 + reach * 0.5;
       out.push(this.framePts[out.length].set(c.x - w, Math.max(c.y, 0.4) + reach * 0.3, c.z));
       out.push(this.framePts[out.length].set(c.x + w, Math.max(c.y, 0.4) + reach * 0.3, c.z));
+      // рабочий участок клинка (~65% длины): камера держит его максимум за ~0.8 с — без «качелей» масштаба
+      const it = f.caps.weaponHand ? f.hands[f.caps.weaponHand] : null;
+      if (it && out.length < this.framePts.length) {
+        const p = this.framePts[out.length].copy(it.profile.activeB).multiplyScalar(0.65);
+        out.push(it.cache.localToWorld(p, p));
+      }
     };
     add(hero);
     const foes = this.enc.enemies.filter((e) => e.status === 'active').sort((a, b) => a.distTo(hero) - b.distTo(hero));

@@ -111,12 +111,12 @@ export class TouchControls {
     if (!this.rec.enabled) return;
     if (e.pointerType === 'mouse' && e.button === 2) {
       // правая кнопка мыши — отбив
-      this.rec.push({ kind: 'parry', t: e.timeStamp });
+      this.rec.push({ kind: 'parry', t: performance.now() });
       e.preventDefault();
       return;
     }
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    const z = this.rec.down({ id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp });
+    const z = this.rec.down({ id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() });
     if (!z) return;
     try {
       this.el.setPointerCapture(e.pointerId);
@@ -127,11 +127,11 @@ export class TouchControls {
   }
 
   private move(e: PointerEvent): void {
-    this.rec.move({ id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp });
+    this.rec.move({ id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() });
   }
 
   private up(e: PointerEvent): void {
-    this.rec.up({ id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp });
+    this.rec.up({ id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() });
   }
 
   private lost(e: PointerEvent): void {
@@ -153,17 +153,17 @@ export class TouchControls {
     if (!this.rec.enabled) return;
     const dir = TouchControls.ATTACK_KEYS[e.code];
     if (dir) {
-      if (!e.repeat) this.rec.push({ kind: 'attack', dir, t: e.timeStamp });
+      if (!e.repeat) this.rec.push({ kind: 'attack', dir, t: performance.now() });
       e.preventDefault();
       return;
     }
     if (e.code === 'KeyL') {
-      if (!e.repeat) this.rec.push({ kind: 'parry', t: e.timeStamp });
+      if (!e.repeat) this.rec.push({ kind: 'parry', t: performance.now() });
       return;
     }
     if (e.code === 'KeyE') {
       if (!e.repeat) {
-        this.rec.push({ kind: 'pickup', t: e.timeStamp });
+        this.rec.push({ kind: 'pickup', t: performance.now() });
         this.eDownAt = performance.now();
         this.eDropSent = false;
       }

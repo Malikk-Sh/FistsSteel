@@ -160,6 +160,7 @@ export class Arms {
     it.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
     it.cache.read();
     it.cache.markStep();
+    // хват из текущего положения с плавным выравниванием к штатному (0.3 с)
     it.attach(hand.body, hand.rot, hand.pos, it.holder!, false);
     it.updateTip();
     it.prevTip.copy(it.tip);

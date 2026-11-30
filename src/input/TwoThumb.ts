@@ -61,7 +61,7 @@ export class TwoThumb {
   /** Порог свайпа, CSS px (20–28). */
   swipeThreshold = 24;
   /** Дольше этого удержание без свайпа не считается тапом (отмена). */
-  tapMaxMs = 450;
+  tapMaxMs = 500;
   radius = 56;
   deadzone = 8;
   sensitivity = 1;

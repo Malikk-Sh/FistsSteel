@@ -157,7 +157,7 @@ button {
 }
 .screen.dim { background: rgba(233, 223, 202, 0.55); backdrop-filter: blur(2px); }
 .screen.menu { flex-direction: row; align-items: stretch; justify-content: space-between; gap: 24px; }
-.menu .brand { display: flex; flex-direction: column; justify-content: center; max-width: 46vw; padding-left: 2vw; }
+.menu .brand { display: flex; flex-direction: column; justify-content: center; align-self: center; max-width: 46vw; padding: 14px 18px; border-radius: 18px; background: rgba(250, 245, 234, 0.72); backdrop-filter: blur(3px); }
 .title { margin: 0; font-size: clamp(34px, 7vw, 64px); font-weight: 900; letter-spacing: 0.01em; color: var(--ink); text-shadow: 0 3px 0 rgba(255,255,255,0.6); line-height: 1; }
 .subtitle { margin: 10px 0 0; font-size: 14px; opacity: 0.8; font-weight: 700; max-width: 40ch; line-height: 1.35; }
 .menu-buttons { display: flex; flex-direction: column; gap: 8px; width: min(320px, 44vw); justify-content: center; }

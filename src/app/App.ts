@@ -176,9 +176,22 @@ export class App {
     this.battle?.hud.setMirror(s.mirrorHud);
   }
 
+  /** Покадровая съёмка (?capture): внутренний цикл не двигает время, кадры идут через stepFrame. */
+  readonly manual = this.params.has('capture');
+
+  /** Один кадр игры с заданным шагом (для записи ролика с ровной частотой). */
+  stepFrame(dt: number): void {
+    this.tickFrame(dt);
+  }
+
   private loop(now: number): void {
     const dt = Math.min(0.5, (now - this.last) / 1000);
     this.last = now;
+    if (!this.manual) this.tickFrame(dt);
+    requestAnimationFrame((t) => this.loop(t));
+  }
+
+  private tickFrame(dt: number): void {
     if (this.battle) {
       this.battle.frame(dt);
       if (this.perfEl) {
@@ -199,7 +212,6 @@ export class App {
       this.renderer.rig.update(dt, hero ? hero.pelvisPos().clone() : new THREE.Vector3(), []);
       this.renderer.render(Math.min(1, this.menuAcc / DT), dt, this.menuSim.time);
     }
-    requestAnimationFrame((t) => this.loop(t));
   }
 
   // ---------- фон меню ----------
