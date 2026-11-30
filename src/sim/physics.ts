@@ -105,6 +105,10 @@ export class BodyCache {
   /** Положение на начало текущего физического шага (для проверки пройденного объёма). */
   readonly stepPos = new Vector3();
   readonly stepRot = new Quaternion();
+  /** Скорости и центр масс перед шагом (после приводов): скорость подхода к контакту без отклика решателя. */
+  readonly stepLin = new Vector3();
+  readonly stepAng = new Vector3();
+  readonly stepCom = new Vector3();
 
   constructor(body: RAPIER.RigidBody) {
     this.body = body;
@@ -144,6 +148,18 @@ export class BodyCache {
     this.stepRot.copy(this.rot);
     this.prevPos.copy(this.pos);
     this.prevRot.copy(this.rot);
+    const l = this.body.linvel();
+    this.stepLin.set(l.x, l.y, l.z);
+    const a = this.body.angvel();
+    this.stepAng.set(a.x, a.y, a.z);
+    this.stepCom.copy(this.com);
+  }
+
+  /** Скорость точки тела перед шагом; u — доля шага, в которой взята точка. */
+  velocityAtStep(p: Vector3, u: number, out = new Vector3()): Vector3 {
+    _r.copy(this.stepCom).lerp(this.com, u);
+    _r.subVectors(p, _r);
+    return out.crossVectors(this.stepAng, _r).add(this.stepLin);
   }
 
   markRender(): void {

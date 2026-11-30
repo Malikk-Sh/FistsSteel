@@ -271,7 +271,7 @@ export class Hud {
         for (const id of SEG_IDS) {
           const r = this.injuryRects.get(id)!;
           const s = hero.rag.seg[id];
-          const fill = !s.attached ? 'rgba(192,57,43,0.15)' : s.actuator === 'off' ? '#5b6670' : s.actuator === 'weak' ? '#f2b33d' : s.integrity < 100 ? '#f1c9a8' : '#f4ecdc';
+          const fill = !s.attached ? 'rgba(192,57,43,0.15)' : s.actuator === 'off' ? '#5b6670' : s.actuator === 'weak' ? '#f2b33d' : s.deepCuts > 0 ? '#f1c9a8' : '#f4ecdc';
           r.setAttribute('fill', fill);
           if (now >= this.injuryUntil - 0.05) {
             r.setAttribute('stroke', '#1f2a33');

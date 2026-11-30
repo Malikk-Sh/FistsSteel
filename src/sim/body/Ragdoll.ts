@@ -24,7 +24,9 @@ export class Segment {
   weakTimer = 0;
   /** Временное дробящее отключение до этого времени. */
   offUntil = Infinity;
-  integrity = 100;
+  /** Поверхностные следы и глубокие прорубы на звене (без счёта здоровья — для подсказок и HUD). */
+  scratches = 0;
+  deepCuts = 0;
   load = 0;
   loadPause = 0;
   readonly anchorParent = new Vector3();

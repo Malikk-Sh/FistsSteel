@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Fighter } from '../sim/fighter/Fighter';
 import { SEG_IDS, SegId } from '../sim/body/skeleton';
 import { PALETTES } from '../sim/fighter/profiles';
+import { CUT_RULES } from '../sim/combat/Combat';
 import { buildArmorGeometry, buildCapGeometry, buildSegmentGeometry, lookFor } from './characterModels';
 
 interface SegView {
@@ -18,6 +19,29 @@ interface SegView {
 
 const _p = new THREE.Vector3();
 const _q = new THREE.Quaternion();
+const _a = new THREE.Vector3();
+const _b = new THREE.Vector3();
+const _o = new THREE.Vector3();
+const _d = new THREE.Vector3();
+const _col = new THREE.Color();
+
+/** Сохранённый след на модели: живёт в системе звена, держится до конца боя (в пределах бюджета). */
+interface MarkView {
+  seg: SegId;
+  deep: boolean;
+  armored: boolean;
+  meshes: THREE.Mesh[];
+  /** Цвета: [яркий режим, нейтральный режим] для каждого слоя. */
+  colors: [number, number][];
+}
+
+/** Данные следа из события попадания (локальная система звена). */
+export interface MarkData {
+  lp: THREE.Vector3;
+  ln: THREE.Vector3;
+  lt: THREE.Vector3;
+  len: number;
+}
 
 export class FighterView {
   readonly fighter: Fighter;
@@ -25,6 +49,12 @@ export class FighterView {
   readonly segs = new Map<SegId, SegView>();
   readonly shadowBlob: THREE.Mesh;
   private hitMarks = true;
+  /** Бюджет следов на бойца (параметр правил контакта); старые поверхностные следы уходят первыми. */
+  markBudget = CUT_RULES.marksPerFighter;
+  readonly marks: MarkView[] = [];
+  private readonly ray = new THREE.Raycaster();
+  private readonly probes = new Map<THREE.BufferGeometry, THREE.Mesh>();
+  private readonly probeMat = new THREE.MeshBasicMaterial({ side: THREE.FrontSide });
 
   constructor(f: Fighter, blobTex: THREE.Texture) {
     this.fighter = f;
@@ -94,6 +124,173 @@ export class FighterView {
 
   setHitMarks(on: boolean): void {
     this.hitMarks = on;
+    for (const m of this.marks) this.paintMark(m);
+  }
+
+  private paintMark(m: MarkView): void {
+    m.meshes.forEach((mesh, i) => {
+      const [bright, neutral] = m.colors[i];
+      (mesh.material as THREE.MeshStandardMaterial).color.setHex(this.hitMarks || m.armored ? bright : neutral);
+    });
+  }
+
+  /** Сетка для лучевой проекции в системе звена (без мировой матрицы группы). */
+  private probe(geo: THREE.BufferGeometry): THREE.Mesh {
+    let p = this.probes.get(geo);
+    if (!p) {
+      p = new THREE.Mesh(geo, this.probeMat);
+      p.updateMatrixWorld(true);
+      this.probes.set(geo, p);
+    }
+    return p;
+  }
+
+  /**
+   * Проекция точки на видимую поверхность звена: луч снаружи к оси капсулы попаданий.
+   * Возвращает точку, нормаль и цвет поверхности (для нейтрального режима следов).
+   */
+  private project(id: SegId, q: THREE.Vector3, fallbackN: THREE.Vector3, onArmor: boolean, out: THREE.Vector3, outN: THREE.Vector3, outCol?: THREE.Color): boolean {
+    const sv = this.segs.get(id)!;
+    const d = this.fighter.sk.defs[id];
+    // ближайшая точка оси капсулы
+    _a.copy(d.hitA);
+    _b.copy(d.hitB).sub(d.hitA);
+    const l2 = _b.lengthSq();
+    const t = l2 > 1e-9 ? Math.min(1, Math.max(0, _d.subVectors(q, d.hitA).dot(_b) / l2)) : 0;
+    _a.addScaledVector(_b, t);
+    _d.subVectors(q, _a);
+    if (_d.lengthSq() < 1e-8) _d.copy(fallbackN);
+    _d.normalize();
+    _o.copy(_a).addScaledVector(_d, 0.4);
+    this.ray.set(_o, _d.negate());
+    this.ray.near = 0;
+    this.ray.far = 0.8;
+    const target = onArmor && sv.armor && sv.armor.visible ? sv.armor : sv.mesh;
+    const hits = this.ray.intersectObject(this.probe(target.geometry as THREE.BufferGeometry), false);
+    const h = hits[0];
+    if (!h || !h.face) return false;
+    out.copy(h.point);
+    outN.copy(h.face.normal);
+    if (outCol) {
+      const ca = (target.geometry as THREE.BufferGeometry).getAttribute('color');
+      if (ca) outCol.setRGB(ca.getX(h.face.a), ca.getY(h.face.a), ca.getZ(h.face.a));
+      else outCol.setRGB(0.6, 0.55, 0.5);
+    }
+    return true;
+  }
+
+  /**
+   * След контакта на модели: узкая полоса (поверхностный след) или широкий тёмный проруб.
+   * Полоса идёт по поверхности звена вдоль линии разреза и остаётся в системе звена.
+   */
+  addMark(id: SegId, m: MarkData, kind: 'mark' | 'deep', armored: boolean): void {
+    const sv = this.segs.get(id);
+    if (!sv) return;
+    const onArmor = armored && !!sv.armor && sv.armor.visible;
+    const center = new THREE.Vector3();
+    const n0 = new THREE.Vector3();
+    const surf = new THREE.Color();
+    // точка на оси сдвигается наружу по нормали — луч из неё находит поверхность
+    const q0 = m.lp.clone().addScaledVector(m.ln, 0.02);
+    if (!this.project(id, q0, m.ln, onArmor, center, n0, surf)) return;
+    const deep = kind === 'deep';
+    const K = deep ? 7 : 5;
+    const half = m.len / 2;
+    const step = half / K;
+    // проход по поверхности в обе стороны с параллельным переносом направления разреза
+    const pts: THREE.Vector3[] = [center.clone()];
+    const nrm: THREE.Vector3[] = [n0.clone()];
+    for (const sign of [1, -1]) {
+      const tan = m.lt.clone().multiplyScalar(sign);
+      let prev = center.clone();
+      let pn = n0.clone();
+      for (let k = 0; k < K; k++) {
+        tan.addScaledVector(pn, -tan.dot(pn));
+        if (tan.lengthSq() < 1e-8) break;
+        tan.normalize();
+        const q = prev.clone().addScaledVector(tan, step);
+        const p = new THREE.Vector3();
+        const n = new THREE.Vector3();
+        if (!this.project(id, q, pn, onArmor, p, n)) break;
+        // разрыв поверхности (край детали) — след обрывается
+        if (p.distanceTo(prev) > step * 2.5) break;
+        if (sign > 0) {
+          pts.push(p);
+          nrm.push(n);
+        } else {
+          pts.unshift(p);
+          nrm.unshift(n);
+        }
+        prev = p;
+        pn = n;
+      }
+    }
+    if (pts.length < 2) return;
+    const layers: { w: number; lift: number; bright: number; neutral: number }[] = [];
+    if (onArmor) {
+      layers.push({ w: deep ? 0.022 : 0.006, lift: 0.0015, bright: deep ? 0xc9d0d8 : 0xf2f5f8, neutral: deep ? 0xc9d0d8 : 0xf2f5f8 });
+      if (deep) layers.push({ w: 0.009, lift: 0.0025, bright: 0x50575f, neutral: 0x50575f });
+    } else if (deep) {
+      _col.copy(surf).multiplyScalar(0.55);
+      const rimN = _col.getHex();
+      _col.copy(surf).multiplyScalar(0.22);
+      const coreN = _col.getHex();
+      layers.push({ w: 0.026, lift: 0.0015, bright: 0x8c2a1f, neutral: rimN });
+      layers.push({ w: 0.011, lift: 0.0026, bright: 0x2a0806, neutral: coreN });
+    } else {
+      _col.copy(surf).multiplyScalar(0.42);
+      layers.push({ w: 0.0055, lift: 0.0015, bright: 0x7a1d15, neutral: _col.getHex() });
+    }
+    const mv: MarkView = { seg: id, deep, armored: onArmor, meshes: [], colors: [] };
+    const N = pts.length;
+    for (const L of layers) {
+      const pos = new Float32Array(N * 2 * 3);
+      const idx: number[] = [];
+      for (let i = 0; i < N; i++) {
+        const a = pts[Math.max(0, i - 1)];
+        const b = pts[Math.min(N - 1, i + 1)];
+        const tan = _a.subVectors(b, a).normalize();
+        const side = _b.crossVectors(nrm[i], tan).normalize();
+        // сужение к концам: острый край пореза
+        const u = N > 1 ? i / (N - 1) : 0.5;
+        const taper = Math.pow(Math.sin(Math.PI * u), deep ? 0.5 : 0.8);
+        const hw = (L.w * 0.5) * Math.max(0.12, taper);
+        const c = _o.copy(pts[i]).addScaledVector(nrm[i], L.lift);
+        pos.set([c.x + side.x * hw, c.y + side.y * hw, c.z + side.z * hw], i * 6);
+        pos.set([c.x - side.x * hw, c.y - side.y * hw, c.z - side.z * hw], i * 6 + 3);
+        if (i < N - 1) {
+          const v = i * 2;
+          idx.push(v, v + 1, v + 2, v + 1, v + 3, v + 2);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setIndex(idx);
+      geo.computeVertexNormals();
+      const mat = new THREE.MeshStandardMaterial({
+        color: L.bright, roughness: onArmor ? 0.35 : 0.92, metalness: onArmor ? 0.6 : 0,
+        side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.renderOrder = 2;
+      (onArmor ? sv.armor! : sv.group).add(mesh);
+      if (onArmor) mesh.position.set(0, 0, 0);
+      mv.meshes.push(mesh);
+      mv.colors.push([L.bright, L.neutral]);
+    }
+    this.paintMark(mv);
+    this.marks.push(mv);
+    // бюджет: сначала уходят старые поверхностные следы
+    while (this.marks.length > this.markBudget) {
+      let i = this.marks.findIndex((x) => !x.deep);
+      if (i < 0) i = 0;
+      const old = this.marks.splice(i, 1)[0];
+      for (const mesh of old.meshes) {
+        mesh.removeFromParent();
+        mesh.geometry.dispose();
+        (mesh.material as THREE.Material).dispose();
+      }
+    }
   }
 
   flash(id: SegId, k = 1): void {
@@ -160,6 +357,7 @@ export class FighterView {
   }
 
   dispose(): void {
+    this.probeMat.dispose();
     this.root.traverse((o) => {
       const m = o as THREE.Mesh;
       if (m.geometry) m.geometry.dispose();

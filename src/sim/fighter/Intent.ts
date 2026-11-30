@@ -25,6 +25,14 @@ export interface Intent {
   parry: boolean;
   /** Палец лежит в зоне атаки, удар ещё не подтверждён: кисть может начать подготовку. */
   armed: boolean;
+  /**
+   * Правый стик управления оружием (экран): x — вправо, y — вверх, длина 0..1.
+   * Наклон задаёт скорость и направление движения оружия от текущей позы; в центре — поза держится.
+   */
+  aimX: number;
+  aimY: number;
+  /** Палец лежит на правом стике (ручное управление включено). */
+  aimActive: boolean;
   /** Импульсный запрос подбора (тап «Взять»). */
   pickup: boolean;
   /** Удержание «Бросить» завершено (400 мс). */
@@ -32,7 +40,7 @@ export interface Intent {
 }
 
 export function makeIntent(): Intent {
-  return { active: false, dir: new Vector3(0, 0, 1), mag: 0, attack: null, parry: false, armed: false, pickup: false, drop: false };
+  return { active: false, dir: new Vector3(0, 0, 1), mag: 0, attack: null, parry: false, armed: false, aimX: 0, aimY: 0, aimActive: false, pickup: false, drop: false };
 }
 
 export function copyIntent(dst: Intent, src: Intent): Intent {
@@ -42,6 +50,9 @@ export function copyIntent(dst: Intent, src: Intent): Intent {
   dst.attack = src.attack;
   dst.parry = src.parry;
   dst.armed = src.armed;
+  dst.aimX = src.aimX;
+  dst.aimY = src.aimY;
+  dst.aimActive = src.aimActive;
   dst.pickup = src.pickup;
   dst.drop = src.drop;
   return dst;
@@ -65,6 +76,9 @@ export interface IntentFrame {
   k?: AttackDir;
   p?: 1;
   r?: 1;
+  /** Правый стик (если палец на стике). */
+  ax?: number;
+  ay?: number;
   u?: 1;
   d?: 1;
 }
@@ -78,6 +92,10 @@ export function intentToFrame(i: Intent): IntentFrame {
   if (i.attack) fr.k = i.attack;
   if (i.parry) fr.p = 1;
   if (i.armed) fr.r = 1;
+  if (i.aimActive) {
+    fr.ax = Math.round(i.aimX * 1000) / 1000;
+    fr.ay = Math.round(i.aimY * 1000) / 1000;
+  }
   if (i.pickup) fr.u = 1;
   if (i.drop) fr.d = 1;
   return fr;
@@ -88,6 +106,9 @@ export function frameToIntent(fr: IntentFrame | undefined, i: Intent): Intent {
     i.active = false;
     i.mag = 0;
     i.armed = false;
+    i.aimActive = false;
+    i.aimX = 0;
+    i.aimY = 0;
     clearOneShots(i);
     return i;
   }
@@ -97,6 +118,9 @@ export function frameToIntent(fr: IntentFrame | undefined, i: Intent): Intent {
   i.attack = fr.k ?? null;
   i.parry = fr.p === 1;
   i.armed = fr.r === 1;
+  i.aimActive = fr.ax !== undefined;
+  i.aimX = fr.ax ?? 0;
+  i.aimY = fr.ay ?? 0;
   i.pickup = fr.u === 1;
   i.drop = fr.d === 1;
   return i;

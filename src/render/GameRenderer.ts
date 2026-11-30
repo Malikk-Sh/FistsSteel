@@ -213,14 +213,37 @@ export class GameRenderer {
         }
         case 'hit': {
           const fv = this.fighters.get(e.fighter);
+          // три результата кромки различаются силуэтом следа, вспышкой и тряской
+          if (e.cut === 'mark') {
+            fv?.flash(e.seg, 0.25);
+            if (e.mark) fv?.addMark(e.seg, e.mark, 'mark', e.armored);
+            const col = e.armored ? 0xeef2f6 : this.hitMarks ? 0xb8483a : 0xd8ccb8;
+            this.particles.burst(e.pos, 3, col, 1.4, { size: 0.03, life: 0.22, gravity: 9, up: 0.3, dir: e.pass });
+            this.rig.shake(0.015);
+            break;
+          }
+          if (e.cut === 'deep') {
+            fv?.flash(e.seg, Math.min(1, 0.6 + e.intensity * 0.4));
+            if (e.mark) fv?.addMark(e.seg, e.mark, 'deep', e.armored);
+            const col = e.armored ? 0xd8dde3 : this.hitMarks ? 0xa8392e : 0xd8ccb8;
+            this.particles.burst(e.pos, e.armored ? 12 : 11, col, 2.8, { size: 0.05, life: 0.4, gravity: 9, up: 0.5, dir: e.pass });
+            this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.pass), e.armored || !this.hitMarks ? 'light' : 'dark', 0.5 + 0.25 * Math.min(1.2, e.intensity));
+            this.rig.shake(0.06 * Math.min(1.4, e.intensity) * (e.heavy ? 1.3 : 1));
+            break;
+          }
+          if (e.cut === 'sever') {
+            // отделение показывает своё событие; здесь — только вспышка звена
+            fv?.flash(e.seg, 1);
+            break;
+          }
           fv?.flash(e.seg, Math.min(1, 0.4 + e.intensity));
           if (this.hitMarks) {
-            const col = e.armored ? 0xd8dde3 : e.dmg === 'cut' ? 0xb8483a : 0xc9b8a0;
+            const col = e.armored ? 0xd8dde3 : 0xc9b8a0;
             this.particles.burst(e.pos, e.armored ? 10 : 8, col, 2.4, { size: 0.045, life: 0.35, gravity: 9, up: 0.5, dir: e.dir });
             this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.dir), e.armored ? 'light' : 'dark', 0.35 + 0.3 * Math.min(1.2, e.intensity));
           }
-          if (e.dmg === 'blunt') this.particles.burst(e.pos, 6, 0xcfc3ae, 1.5, { size: 0.08, life: 0.5, gravity: 1, drag: 3 });
-          this.rig.shake((e.dmg === 'blunt' ? 0.09 : 0.05) * Math.min(1.4, e.intensity) * (e.heavy ? 1.4 : 1));
+          this.particles.burst(e.pos, 6, 0xcfc3ae, 1.5, { size: 0.08, life: 0.5, gravity: 1, drag: 3 });
+          this.rig.shake(0.09 * Math.min(1.4, e.intensity) * (e.heavy ? 1.4 : 1));
           break;
         }
         case 'sever': {

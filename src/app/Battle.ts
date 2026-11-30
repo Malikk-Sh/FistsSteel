@@ -146,13 +146,23 @@ export class Battle {
       it.active = false;
       it.mag = 0;
       it.armed = false;
+      it.aimActive = false;
+      it.aimX = 0;
+      it.aimY = 0;
       return;
     }
     const s = this.input.state;
     it.active = s.active;
     it.mag = s.active ? s.mag : 0;
     if (s.active && s.mag > 0) it.dir.set(s.dx, 0, s.dy).normalize();
-    it.armed = this.input.armed;
+    // правая зона: у вооружённого — аналоговый стик оружия, у безоружного — тап и свайп кулаком/ногой
+    const armed = !!this.enc.hero.caps.weaponHand;
+    this.input.rec.rightMode = armed ? 'stick' : 'gesture';
+    const a = this.input.aimState;
+    it.aimActive = armed && a.active;
+    it.aimX = it.aimActive ? a.dx * a.mag : 0;
+    it.aimY = it.aimActive ? -a.dy * a.mag : 0;
+    it.armed = !armed && this.input.armed;
     // одноразовые команды: по одной каждого вида за тик, быстрый тап между тиками не теряется
     for (const c of this.input.drain(this.cmdBuf)) {
       if (c.kind === 'attack') it.attack = c.dir;
@@ -212,15 +222,22 @@ export class Battle {
           break;
         }
         case 'hit':
-          if (e.source === 'weapon' && e.dmg === 'cut') {
-            if (e.armored) this.audio.armorHit(e.intensity);
-            else this.audio.cut(e.intensity);
+          // звук по результату контакта кромки: след — короткий шорох, проруб — тяжёлый рубящий;
+          // отделение звучит своим событием
+          if (e.cut === 'sever') {
+            if (e.fighter === heroId) this.hud.injure(e.seg, this.sim.time);
+            break;
+          }
+          if (e.cut) {
+            if (e.armored) this.audio.armorHit(e.intensity * (e.cut === 'mark' ? 0.55 : 1), e.cut === 'deep');
+            else if (e.cut === 'mark') this.audio.slice(e.intensity);
+            else this.audio.chop(e.intensity);
           } else if (e.source === 'weapon') this.audio.hammer(e.intensity, e.armored);
           else this.audio.punch(e.intensity);
           if (e.fighter === heroId) {
             this.hud.injure(e.seg, this.sim.time);
-            this.vibrate(e.heavy ? 45 : 25);
-          } else if (e.by === heroId && e.heavy) this.vibrate(15);
+            this.vibrate(e.cut === 'mark' ? 10 : e.heavy ? 45 : 25);
+          } else if (e.by === heroId && (e.heavy || e.cut === 'deep')) this.vibrate(15);
           break;
         case 'sever':
           this.audio.sever();

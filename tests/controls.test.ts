@@ -1,15 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import { TwoThumb, InputCommand } from '../src/input/TwoThumb';
+import { frameToIntent, intentToFrame, makeIntent } from '../src/sim/fighter/Intent';
 
-/** Ввод двумя большими пальцами (раздел 1 этапа): распознавание без DOM. */
+/** Ввод двумя большими пальцами: распознавание без DOM. Жесты правой зоны — режим безоружного бойца. */
 function rec(): TwoThumb {
+  const r = new TwoThumb();
+  r.setViewport(844, 390);
+  r.rightMode = 'gesture';
+  return r;
+}
+
+/** Правая зона — аналоговый стик оружия (режим по умолчанию у вооружённого бойца). */
+function recStick(): TwoThumb {
   const r = new TwoThumb();
   r.setViewport(844, 390);
   return r;
 }
 const attacks = (cmds: InputCommand[]) => cmds.filter((c) => c.kind === 'attack').map((c) => (c as { dir: string }).dir);
 
-describe('Два пальца: зоны, тап, свайп, отмена', () => {
+describe('Два пальца: зоны, тап, свайп, отмена (жесты безоружного)', () => {
   it('сначала ходьба, затем удар: движение не сбрасывается при отпускании атаки, касание зоны атаки не уводит джойстик', () => {
     const r = rec();
     r.down({ id: 1, x: 120, y: 300, t: 0 });
@@ -204,5 +213,115 @@ describe('Два пальца: зоны, тап, свайп, отмена', () =
     const c = r.drain();
     expect(c.filter((x) => x.kind === 'parry').length).toBe(1);
     expect(r.stick.mag).toBeGreaterThan(0.5);
+  });
+});
+
+describe('Правый стик оружия: непрерывный вектор вместо жестов', () => {
+  it('новое касание само по себе не бьёт: стик ставит центр, вектор растёт с наклоном, отпускание обнуляет', () => {
+    const r = recStick();
+    expect(r.rightMode).toBe('stick');
+    r.down({ id: 5, x: 650, y: 220, t: 0 });
+    expect(r.aim.active).toBe(true);
+    expect(r.aim.mag).toBe(0);
+    r.move({ id: 5, x: 680, y: 220, t: 16 });
+    expect(r.aim.dx).toBeGreaterThan(0.99);
+    expect(r.aim.mag).toBeGreaterThan(0.3);
+    expect(r.aim.mag).toBeLessThan(0.7);
+    r.move({ id: 5, x: 650, y: 150, t: 32 });
+    expect(r.aim.dy).toBeLessThan(-0.99);
+    expect(r.aim.mag).toBe(1);
+    // смена направления сколько угодно раз одним касанием
+    for (let k = 0; k < 6; k++) r.move({ id: 5, x: 650 + (k % 2 ? -40 : 40), y: 220 + (k % 3 - 1) * 30, t: 50 + k * 16 });
+    r.up({ id: 5, x: 650, y: 220, t: 200 });
+    expect(r.aim.active).toBe(false);
+    expect(r.aim.mag).toBe(0);
+    expect(r.drain().filter((c) => c.kind === 'attack' || c.kind === 'parry').length).toBe(0);
+  });
+
+  it('мёртвая зона и подтягивание центра за далёким пальцем', () => {
+    const r = recStick();
+    r.down({ id: 5, x: 650, y: 220, t: 0 });
+    r.move({ id: 5, x: 654, y: 222, t: 16 });
+    expect(r.aim.mag).toBe(0);
+    const cx = r.aim.cx;
+    r.move({ id: 5, x: 650 + 160, y: 220, t: 32 });
+    expect(r.aim.mag).toBe(1);
+    expect(r.aim.cx).toBeGreaterThan(cx);
+  });
+
+  it('два указателя в любом порядке: стик и ходьба работают одновременно и независимо', () => {
+    // сначала стик, затем ходьба
+    const a = recStick();
+    a.down({ id: 1, x: 650, y: 220, t: 0 });
+    a.down({ id: 2, x: 150, y: 300, t: 10 });
+    a.move({ id: 2, x: 150, y: 250, t: 20 });
+    a.move({ id: 1, x: 610, y: 220, t: 30 });
+    expect(a.stick.active && a.stick.mag > 0.5).toBe(true);
+    expect(a.aim.dx).toBeLessThan(-0.99);
+    a.up({ id: 2, x: 150, y: 250, t: 40 });
+    expect(a.stick.active).toBe(false);
+    expect(a.aim.active).toBe(true);
+    // сначала ходьба, затем стик; отпускание стика не трогает ходьбу
+    const b = recStick();
+    b.down({ id: 3, x: 150, y: 300, t: 0 });
+    b.move({ id: 3, x: 200, y: 300, t: 10 });
+    b.down({ id: 4, x: 650, y: 220, t: 20 });
+    b.move({ id: 4, x: 650, y: 260, t: 30 });
+    expect(b.aim.dy).toBeGreaterThan(0.99);
+    b.up({ id: 4, x: 650, y: 260, t: 40 });
+    expect(b.aim.active).toBe(false);
+    expect(b.stick.active && b.stick.mag > 0.5).toBe(true);
+    expect(b.drain().length).toBe(0);
+  });
+
+  it('пауза, системная отмена и поворот очищают команду стика', () => {
+    const r = recStick();
+    r.down({ id: 6, x: 650, y: 220, t: 0 });
+    r.move({ id: 6, x: 700, y: 220, t: 16 });
+    r.cancel(6);
+    expect(r.aim.active).toBe(false);
+    expect(r.aim.mag).toBe(0);
+    r.down({ id: 7, x: 650, y: 220, t: 30 });
+    r.move({ id: 7, x: 650, y: 170, t: 46 });
+    r.cancelAll();
+    expect(r.aim.active).toBe(false);
+    expect(r.aim.mag).toBe(0);
+    // поздние события отменённого указателя игнорируются
+    r.move({ id: 7, x: 650, y: 120, t: 60 });
+    expect(r.aim.mag).toBe(0);
+  });
+
+  it('зеркальная раскладка: стик слева, экранные направления сохраняются', () => {
+    const r = recStick();
+    r.leftHanded = true;
+    r.down({ id: 1, x: 150, y: 220, t: 0 });
+    r.move({ id: 1, x: 200, y: 220, t: 16 });
+    expect(r.aim.active).toBe(true);
+    expect(r.aim.dx).toBeGreaterThan(0.99);
+    r.down({ id: 2, x: 700, y: 300, t: 20 });
+    r.move({ id: 2, x: 700, y: 250, t: 36 });
+    expect(r.stick.active).toBe(true);
+    expect(r.stick.dy).toBeLessThan(-0.99);
+  });
+
+  it('вектор стика попадает в кадр записи ввода и воспроизводится тем же намерением', () => {
+    const i = makeIntent();
+    i.aimActive = true;
+    i.aimX = 0.7071;
+    i.aimY = -0.3;
+    const fr = intentToFrame(i);
+    expect(fr.ax).toBeCloseTo(0.707, 3);
+    expect(fr.ay).toBeCloseTo(-0.3, 3);
+    const back = frameToIntent(JSON.parse(JSON.stringify(fr)), makeIntent());
+    expect(back.aimActive).toBe(true);
+    expect(back.aimX).toBeCloseTo(0.707, 3);
+    expect(back.aimY).toBeCloseTo(-0.3, 3);
+    // отпущенный стик — пустая команда
+    i.aimActive = false;
+    const fr2 = intentToFrame(i);
+    expect(fr2.ax).toBeUndefined();
+    const back2 = frameToIntent(fr2, makeIntent());
+    expect(back2.aimActive).toBe(false);
+    expect(back2.aimX).toBe(0);
   });
 });
