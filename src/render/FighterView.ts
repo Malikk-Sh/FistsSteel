@@ -130,7 +130,9 @@ export class FighterView {
   private paintMark(m: MarkView): void {
     m.meshes.forEach((mesh, i) => {
       const [bright, neutral] = m.colors[i];
-      (mesh.material as THREE.MeshStandardMaterial).color.setHex(this.hitMarks || m.armored ? bright : neutral);
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      mat.color.setHex(this.hitMarks || m.armored ? bright : neutral);
+      mat.emissive.copy(mat.color).multiplyScalar(0.22);
     });
   }
 
@@ -227,19 +229,25 @@ export class FighterView {
     }
     if (pts.length < 2) return;
     const layers: { w: number; lift: number; bright: number; neutral: number }[] = [];
+    // светлая кайма видна на тёмной ткани, тёмная сердцевина — на светлой; проруб шире и глубже следа
+    const shade = (k: number) => _col.copy(surf).multiplyScalar(k).getHex();
+    const lift = (k: number) => {
+      _col.copy(surf);
+      _col.r = Math.min(1, _col.r * k + 0.18);
+      _col.g = Math.min(1, _col.g * k + 0.16);
+      _col.b = Math.min(1, _col.b * k + 0.14);
+      return _col.getHex();
+    };
     if (onArmor) {
-      layers.push({ w: deep ? 0.022 : 0.006, lift: 0.0015, bright: deep ? 0xc9d0d8 : 0xf2f5f8, neutral: deep ? 0xc9d0d8 : 0xf2f5f8 });
-      if (deep) layers.push({ w: 0.009, lift: 0.0025, bright: 0x50575f, neutral: 0x50575f });
+      layers.push({ w: deep ? 0.04 : 0.012, lift: 0.0015, bright: deep ? 0xd9dfe6 : 0xf6f8fa, neutral: deep ? 0xd9dfe6 : 0xf6f8fa });
+      if (deep) layers.push({ w: 0.016, lift: 0.0028, bright: 0x474e56, neutral: 0x474e56 });
     } else if (deep) {
-      _col.copy(surf).multiplyScalar(0.55);
-      const rimN = _col.getHex();
-      _col.copy(surf).multiplyScalar(0.22);
-      const coreN = _col.getHex();
-      layers.push({ w: 0.026, lift: 0.0015, bright: 0x8c2a1f, neutral: rimN });
-      layers.push({ w: 0.011, lift: 0.0026, bright: 0x2a0806, neutral: coreN });
+      layers.push({ w: 0.05, lift: 0.0015, bright: 0xf0cdb6, neutral: lift(1.7) });
+      layers.push({ w: 0.032, lift: 0.0024, bright: 0x9e2318, neutral: shade(0.45) });
+      layers.push({ w: 0.014, lift: 0.0032, bright: 0x260604, neutral: shade(0.15) });
     } else {
-      _col.copy(surf).multiplyScalar(0.42);
-      layers.push({ w: 0.0055, lift: 0.0015, bright: 0x7a1d15, neutral: _col.getHex() });
+      layers.push({ w: 0.013, lift: 0.0015, bright: 0xf6d6c2, neutral: lift(1.6) });
+      layers.push({ w: 0.005, lift: 0.0024, bright: 0xb3261e, neutral: shade(0.3) });
     }
     const mv: MarkView = { seg: id, deep, armored: onArmor, meshes: [], colors: [] };
     const N = pts.length;
@@ -268,9 +276,10 @@ export class FighterView {
       geo.setIndex(idx);
       geo.computeVertexNormals();
       const mat = new THREE.MeshStandardMaterial({
-        color: L.bright, roughness: onArmor ? 0.35 : 0.92, metalness: onArmor ? 0.6 : 0,
+        color: L.bright, roughness: onArmor ? 0.35 : 0.85, metalness: onArmor ? 0.6 : 0,
         side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
       });
+      // лёгкое свечение — след читается и в тени
       const mesh = new THREE.Mesh(geo, mat);
       mesh.renderOrder = 2;
       (onArmor ? sv.armor! : sv.group).add(mesh);

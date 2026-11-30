@@ -58,6 +58,11 @@ export class Hud {
   private stick: HTMLElement;
   private stickBase: HTMLElement;
   private stickKnob: HTMLElement;
+  /** Правый стик оружия (у вооружённого бойца вместо зоны жестов). */
+  private aim: HTMLElement;
+  private aimBase: HTMLElement;
+  private aimKnob: HTMLElement;
+  private aimDir: HTMLElement;
   private atk: HTMLElement;
   private atkRing: HTMLElement;
   private atkArrows: Record<AttackDir, HTMLElement>;
@@ -145,19 +150,26 @@ export class Hud {
     };
     this.atkRing = h('div', { class: 'ring' }, ...Object.values(this.atkArrows));
     this.atk = h('div', { id: 'atkzone', class: 'idle' }, this.atkRing, h('div', { class: 'cap' }, 'тап — удар · свайп — направление'));
-    parent.append(this.root, this.stick, this.atk);
+    // правый стик: наклон — скорость и направление клинка, центр — поза держится
+    this.aimDir = h('div', { class: 'dir' });
+    this.aimBase = h('div', { class: 'base' }, this.aimDir);
+    this.aimKnob = h('div', { class: 'knob' });
+    this.aim = h('div', { id: 'aimstick', class: 'idle hidden' }, this.aimBase, this.aimKnob, h('div', { class: 'cap' }, 'наклон — вести клинок · сильнее — быстрее дуга'));
+    parent.append(this.root, this.stick, this.atk, this.aim);
   }
 
   setVisible(v: boolean): void {
     this.root.classList.toggle('hidden', !v);
     this.stick.classList.toggle('hidden', !v);
     this.atk.classList.toggle('hidden', !v);
+    this.aim.classList.toggle('off', !v);
   }
 
   setMirror(m: boolean): void {
     this.mirror = m;
     this.root.classList.toggle('mirror', m);
     this.atk.classList.toggle('mirror', m);
+    this.aim.classList.toggle('mirror', m);
   }
 
   setLevel(text: string): void {
@@ -239,6 +251,33 @@ export class Hud {
       this.stickKnob.style.left = `${x}px`;
       this.stickKnob.style.top = `${y}px`;
     }
+    // правая зона: стик оружия у вооружённого бойца, жесты — у безоружного
+    const stickMode = rec.rightMode === 'stick';
+    this.aim.classList.toggle('hidden', !stickMode);
+    this.atk.classList.toggle('gone', stickMode);
+    if (stickMode) {
+      const s = rec.aim;
+      const R = 44;
+      if (s.active) {
+        this.aim.classList.remove('idle');
+        this.aimBase.style.left = `${s.cx}px`;
+        this.aimBase.style.top = `${s.cy}px`;
+        this.aimKnob.style.left = `${s.cx + s.dx * s.mag * R}px`;
+        this.aimKnob.style.top = `${s.cy + s.dy * s.mag * R}px`;
+        // стрелка направления растёт с наклоном: видно, разгоняется ли дуга
+        this.aimDir.style.opacity = s.mag > 0.05 ? `${0.35 + 0.65 * s.mag}` : '0';
+        this.aimDir.style.transform = `rotate(${Math.atan2(s.dy, s.dx)}rad) scaleX(${0.4 + 0.6 * s.mag})`;
+      } else {
+        this.aim.classList.add('idle');
+        const x = this.mirror ? 150 : W - 196;
+        const y = Hh - 150;
+        this.aimBase.style.left = `${x}px`;
+        this.aimBase.style.top = `${y}px`;
+        this.aimKnob.style.left = `${x}px`;
+        this.aimKnob.style.top = `${y}px`;
+        this.aimDir.style.opacity = '0';
+      }
+    }
     // зона удара: кольцо у пальца, вспышка подтверждённого направления
     const a = rec.attackTouch;
     const flash = rec.lastAttack && performance.now() - rec.lastAttack.t < 260 ? rec.lastAttack.dir : null;
@@ -299,6 +338,7 @@ export class Hud {
   dispose(): void {
     this.root.remove();
     this.stick.remove();
+    this.aim.remove();
     this.atk.remove();
   }
 }

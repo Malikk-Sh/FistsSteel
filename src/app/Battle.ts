@@ -12,6 +12,7 @@ import { TouchControls } from '../input/TouchControls';
 import type { InputCommand } from '../input/TwoThumb';
 import { Hud } from '../ui/Hud';
 import type { Settings } from '../save/Save';
+import type { SegId } from '../sim/body/skeleton';
 
 export interface BattleConfig {
   arena: ArenaId;
@@ -117,6 +118,7 @@ export class Battle {
     this.paused = false;
     this.hitstop = 0;
     this.replayIndex = 0;
+    this.contactHold = null;
     this.build();
   }
 
@@ -205,6 +207,9 @@ export class Battle {
     this.renderer.handleEvents(events);
     const heroId = this.enc.hero.id;
     for (const e of events) {
+      // кадр удерживает область сильного контакта: проруб, тяжёлое попадание, отделение
+      if (e.type === 'hit' && (e.cut === 'deep' || e.heavy)) this.contactHold = { fighter: e.fighter, pos: e.pos.clone(), until: this.sim.time + 1.3, piece: null };
+      if (e.type === 'sever') this.contactHold = { fighter: e.fighter, pos: e.pos.clone(), until: this.sim.time + 2.2, piece: e.seg };
       switch (e.type) {
         case 'clash': {
           const mine = e.attacker === heroId || e.defender === heroId;
@@ -284,6 +289,9 @@ export class Battle {
    * Оружие учитывается устойчивой «оболочкой» досягаемости вокруг груди, а не мгновенным
    * положением конца — так кадр не прыгает на каждом взмахе, а концы клинков остаются видны.
    */
+  /** Удержание области сильного контакта в кадре. */
+  private contactHold: { fighter: number; pos: THREE.Vector3; until: number; piece: SegId | null } | null = null;
+
   private collectFramePoints(): THREE.Vector3[] {
     const hero = this.enc.hero;
     const out: THREE.Vector3[] = [];
@@ -314,6 +322,23 @@ export class Battle {
     if (foes.length === 0) {
       const last = this.enc.enemies.slice().sort((a, b) => a.distTo(hero) - b.distTo(hero))[0];
       if (last) add(last);
+    }
+    // после сильного попадания: точка контакта, стопы поражённого и отделённая часть остаются в кадре
+    const hold = this.contactHold;
+    if (hold && this.sim.time < hold.until) {
+      const f = this.sim.fighterById(hold.fighter);
+      if (out.length < this.framePts.length) out.push(this.framePts[out.length].copy(hold.pos));
+      if (f) {
+        for (const id of ['footL', 'footR'] as const) {
+          const s = f.rag.seg[id];
+          if (s.attached && out.length < this.framePts.length) out.push(this.framePts[out.length].copy(s.cache.pos).setY(0));
+        }
+      }
+      if (hold.piece && out.length < this.framePts.length) {
+        const s = f?.rag.seg[hold.piece];
+        // отделённая часть — пока лежит недалеко от схватки
+        if (s && s.cache.pos.distanceTo(f!.pelvisPos()) < 3.5) out.push(this.framePts[out.length].copy(s.cache.pos));
+      }
     }
     return out;
   }
@@ -416,14 +441,14 @@ export class Battle {
           this.tutorialT = 0;
         }
       } else if (this.tutorialStage === 1) {
-        this.hud.showHint('Тап справа — удар');
+        this.hud.showHint(hero.caps.weaponHand ? 'Правый стик ведёт клинок: сильный наклон — удар' : 'Тап справа — удар');
         if (hero.arms.arcsStarted > 0) {
           this.tutorialStage = 2;
           this.tutorialT = 0;
         }
       } else if (this.tutorialStage === 2) {
-        this.hud.showHint('Свайп вверх / вниз — высокий / низкий удар');
-        if (this.tutorialT > 5 || ((hero.arms.attackDir === 'high' || hero.arms.attackDir === 'low') && hero.arms.arcsStarted > 1)) {
+        this.hud.showHint(hero.caps.weaponHand ? 'Смени направление, не отпуская стик, — новая дуга' : 'Свайп вверх / вниз — высокий / низкий удар');
+        if (this.tutorialT > 6 || hero.arms.arcsStarted > 1) {
           this.tutorialStage = 3;
           this.tutorialT = 0;
         }
@@ -436,7 +461,7 @@ export class Battle {
       this.hud.showHint(show ? 'Жми «Отбив» перед встречей клинков' : '');
       this.hud.highlightParry(!!show);
     } else if (tut === 'm5') {
-      this.hud.showHint(this.tutorialT < 5 ? 'Свайп в сторону — боковой удар мимо щита' : '');
+      this.hud.showHint(this.tutorialT < 5 ? 'Веди клинок сбоку — мимо щита' : '');
     }
   }
 

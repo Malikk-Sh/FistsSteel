@@ -31,6 +31,9 @@ export class GameRenderer {
   private hemi: THREE.HemisphereLight;
   private sun: THREE.DirectionalLight;
   private fill: THREE.PointLight;
+  /** Рабочий свет площадки: тёплое пятно над схваткой, чтобы стопы и опора читались на тёмном полу. */
+  private pool: THREE.SpotLight;
+  private poolBase = 0;
   private fighters = new Map<number, FighterView>();
   private items = new Map<number, ItemView>();
   private blobTex = makeBlobTexture();
@@ -57,7 +60,9 @@ export class GameRenderer {
     this.sun.shadow.bias = -0.0006;
     this.sun.shadow.normalBias = 0.02;
     this.fill = new THREE.PointLight(0xff9a50, 0, 30, 1.6);
-    this.scene.add(this.hemi, this.sun, this.sun.target, this.fill);
+    this.pool = new THREE.SpotLight(0xffe6c4, 0, 18, 0.72, 0.8, 1.3);
+    this.pool.castShadow = false;
+    this.scene.add(this.hemi, this.sun, this.sun.target, this.fill, this.pool, this.pool.target);
     this.scene.add(this.particles.points);
     this.scene.add(this.impacts.group);
     this.resize();
@@ -104,6 +109,8 @@ export class GameRenderer {
     this.sun.position.set(th.sunDir[0] * 14, th.sunDir[1] * 14, th.sunDir[2] * 14);
     this.fill.intensity = id === 'foundry' ? 18 : 0;
     this.fill.position.set(-7, 2.5, -3);
+    this.poolBase = th.pool;
+    this.pool.intensity = th.pool;
   }
 
   /** Привязать к новому миру: пересоздать представления. */
@@ -303,6 +310,12 @@ export class GameRenderer {
           iv.trail.push(_a, _b, simTime + alpha / 60, active);
         }
       }
+    }
+    if (this.poolBase > 0) {
+      // пятно света следует за центром кадра, чуть со стороны камеры — освещённая сторона стоп видна
+      const f = this.rig.focusPoint;
+      this.pool.position.set(f.x, 7.2, f.z + 2.2);
+      this.pool.target.position.set(f.x, 0, f.z - 0.2);
     }
     this.particles.update(dt);
     this.impacts.update(dt);

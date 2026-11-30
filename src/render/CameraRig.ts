@@ -16,6 +16,10 @@ export class CameraRig {
   readonly pitch = (32 * Math.PI) / 180;
   readonly vfov = 34;
   private readonly target = new THREE.Vector3(0, 0, 0);
+  /** Центр кадра на полу (сглаженный): для локального света площадки. */
+  get focusPoint(): THREE.Vector3 {
+    return this.target;
+  }
   private dist = 8;
   private shakeT = 0;
   private shakeAmp = 0;

@@ -146,6 +146,36 @@ button {
 #atkzone.mirror .cap { right: auto; left: calc(var(--pad-l) + 104px); }
 #atkzone.idle .ring { opacity: 0.35; background: none; }
 #atkzone:not(.idle) .cap { opacity: 0; }
+#atkzone.gone { display: none; }
+
+/* правый стик оружия: база, рукоять и стрелка скорости */
+#aimstick { position: fixed; z-index: 4; pointer-events: none; inset: 0; }
+#aimstick.hidden, #aimstick.off { display: none; }
+#aimstick .base {
+  position: absolute; width: 116px; height: 116px; margin: -58px 0 0 -58px; border-radius: 50%;
+  border: 3px solid rgba(255,255,255,0.8); background: rgba(181, 86, 58, 0.14);
+}
+#aimstick .base::before, #aimstick .base::after {
+  content: ''; position: absolute; left: 50%; top: 50%; background: rgba(255,255,255,0.35);
+}
+#aimstick .base::before { width: 70%; height: 2px; margin: -1px 0 0 -35%; }
+#aimstick .base::after { width: 2px; height: 70%; margin: -35% 0 0 -1px; }
+#aimstick .dir {
+  position: absolute; left: 50%; top: 50%; width: 54px; height: 6px; margin-top: -3px; border-radius: 3px;
+  background: linear-gradient(90deg, rgba(255,211,107,0) 0%, #ffd36b 100%); transform-origin: 0 50%; opacity: 0;
+}
+#aimstick .knob {
+  position: absolute; width: 48px; height: 48px; margin: -24px 0 0 -24px; border-radius: 50%;
+  background: rgba(255,240,226,0.9); border: 3px solid rgba(181, 86, 58, 0.85); box-shadow: 0 2px 8px rgba(0,0,0,0.22);
+}
+#aimstick.idle .base { opacity: 0.45; }
+#aimstick.idle .knob { opacity: 0.55; }
+#aimstick .cap {
+  position: absolute; right: calc(var(--pad-r) + 96px); bottom: calc(30px + var(--safe-b));
+  font-size: 11px; font-weight: 800; color: rgba(255,255,255,0.85); text-shadow: 0 1px 3px rgba(0,0,0,0.5); letter-spacing: 0.03em;
+}
+#aimstick.mirror .cap { right: auto; left: calc(var(--pad-l) + 96px); }
+#aimstick:not(.idle) .cap { opacity: 0; }
 
 /* ---------- Экраны (альбомная компоновка) ---------- */
 .screen {

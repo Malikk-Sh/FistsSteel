@@ -719,9 +719,10 @@ export class Combat {
     }
     tw.normalize();
     const R = CUT_RULES;
+    // длина следа растёт со скоростью кромки; проруб заметно длиннее следа
     const len = d.cut === 'deep'
-      ? 0.085 + 0.05 * clamp((d.I - R.deepMin) / 0.6, 0, 1)
-      : 0.035 + 0.05 * clamp((d.I - R.markMin) / (R.deepMin - R.markMin), 0, 1);
+      ? 0.13 + 0.06 * clamp((d.I - R.deepMin) / 0.6, 0, 1)
+      : 0.07 + 0.05 * clamp((d.I - R.markMin) / (R.deepMin - R.markMin), 0, 1);
     return { lp, ln: nOut.applyQuaternion(inv).normalize(), lt: tw.applyQuaternion(inv).normalize(), len };
   }
 
