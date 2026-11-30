@@ -2,6 +2,7 @@ import { Quaternion, Vector3 } from 'three';
 import { DT } from './constants';
 import { ArenaGeom, PhysicsWorld } from './physics';
 import { Fighter, SimContext } from './fighter/Fighter';
+import { clearOneShots, type AttackDir } from './fighter/Intent';
 import { FighterSpec } from './fighter/profiles';
 import { Item } from './items/Item';
 import { ITEM_PROFILES, ItemKind } from './items/profiles';
@@ -10,18 +11,33 @@ import { Combat } from './combat/Combat';
 import { Rng } from './math';
 import { reachableItem } from './ai/AIBrain';
 
+/**
+ * События симуляции. Каждый яркий эффект (звук, искры, остановка, вибрация) следует за
+ * подтверждённым событием с участниками, точкой, направлением, типом контакта и интенсивностью.
+ */
 export type SimEvent =
-  | { type: 'clash'; pos: Vector3; intensity: number; parry: boolean; attacker: number; defender: number; material: 'metal' | 'shield' | 'wood' }
-  | { type: 'hit'; pos: Vector3; fighter: number; seg: SegId; intensity: number; dmg: 'cut' | 'blunt'; armored: boolean; by: number; source: 'weapon' | 'fist' | 'kick' }
-  | { type: 'sever'; pos: Vector3; fighter: number; seg: SegId; segs: SegId[] }
-  | { type: 'disarm'; fighter: number; item: number; pos: Vector3 }
+  | {
+    type: 'clash'; pos: Vector3; dir: Vector3; intensity: number; parry: boolean; attacker: number; defender: number;
+    material: 'metal' | 'shield' | 'wood'; kind: 'parry' | 'clash' | 'block'; heavy: boolean;
+  }
+  | {
+    type: 'hit'; pos: Vector3; dir: Vector3; fighter: number; seg: SegId; intensity: number; dmg: 'cut' | 'blunt'; armored: boolean;
+    by: number; source: 'weapon' | 'fist' | 'kick'; heavy: boolean; material: 'cloth' | 'armor';
+  }
+  | { type: 'sever'; pos: Vector3; dir: Vector3; fighter: number; seg: SegId; segs: SegId[]; by: number; intensity: number }
+  | { type: 'disarm'; fighter: number; item: number; pos: Vector3; dir: Vector3; by: number }
   | { type: 'disable'; fighter: number; seg: SegId }
   | { type: 'armorBreak'; fighter: number; seg: SegId; pos: Vector3 }
   | { type: 'status'; fighter: number; status: string; reason: string }
   | { type: 'step'; fighter: number; pos: Vector3 }
   | { type: 'hop'; fighter: number }
-  | { type: 'swing'; fighter: number; heavy: boolean }
+  /** Свист: подтверждённая дуга прошла максимум скорости. */
+  | { type: 'swing'; fighter: number; item: number; heavy: boolean; pos: Vector3; speed: number }
+  /** Начало активной дуги (для HUD и стенда). */
+  | { type: 'arc'; fighter: number; item: number; dir: AttackDir }
   | { type: 'pickup'; fighter: number; item: number }
+  /** Выпавший предмет впервые значимо ударился о пол. */
+  | { type: 'itemFloor'; item: number; kind: ItemKind; pos: Vector3; intensity: number }
   | { type: 'fall'; fighter: number; pos: Vector3 };
 
 export interface SimOptions {
@@ -75,6 +91,7 @@ export class Simulation implements SimContext {
     }
     f.rag.readAll();
     f.refreshCaps(this.time);
+    f.arms.alignHeldItems();
     return f;
   }
 
@@ -107,7 +124,9 @@ export class Simulation implements SimContext {
   }
   newArc(f: Fighter): void {
     this.combat.newWeaponArc(f);
-    this.events.push({ type: 'swing', fighter: f.id, heavy: f.weaponProfile()?.kind === 'hammer' });
+    const h = f.caps.weaponHand;
+    const it = h ? f.hands[h] : null;
+    if (it) this.events.push({ type: 'arc', fighter: f.id, item: it.id, dir: f.arms.attackDir });
   }
   newFistArc(f: Fighter, hand: LimbSide): void {
     this.combat.newLimbArc(f, 'fist', hand);
@@ -203,11 +222,8 @@ export class Simulation implements SimContext {
     this.tickCount++;
     // 4–9. Контакты, последствия, пересчёт функций.
     this.combat.process(dt, this.time);
-    // Сброс одноразовых запросов.
-    for (const f of this.fighters) {
-      f.intent.pickup = false;
-      f.intent.drop = false;
-    }
+    // Сброс одноразовых команд: каждая потребляется ровно в одном тике.
+    for (const f of this.fighters) clearOneShots(f.intent);
   }
 
   dispose(): void {

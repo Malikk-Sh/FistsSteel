@@ -30,9 +30,15 @@ export class Item {
   gripBlend = 1;
   readonly gripFromAnchor = new Vector3();
   readonly gripFromRot = new Quaternion();
-  /** Текущая дуга (уникальный идентификатор), 0 — нет активной дуги. */
+  /** Текущая подтверждённая дуга (уникальный идентификатор), 0 — дуги не было. */
   arcId = 0;
-  arcSpeedOn = false;
+  /** Идёт активная фаза подтверждённой дуги: урон, шлейф и отметка попадания привязаны к ней. */
+  activeArc = false;
+  /** Пик скорости текущей дуги уже озвучен (свист в районе максимальной скорости). */
+  arcPeakDone = false;
+  arcPeakSpeed = 0;
+  /** Выпавший предмет ещё не касался пола значимо (для звона о землю). */
+  awaitFloor = false;
   /** Начисленные пары «дуга:боец:сегмент». */
   readonly hitKeys = new Set<string>();
   /** Время выпадения из руки (игровые часы) и прежний владелец. */
@@ -132,7 +138,8 @@ export class Item {
     this.holder = holder;
     this.setGroups(heldGroups(holder.slot));
     this.arcId = 0;
-    this.arcSpeedOn = false;
+    this.activeArc = false;
+    this.awaitFloor = false;
   }
 
   /** Плавное выравнивание хвата после подбора. */
@@ -156,7 +163,8 @@ export class Item {
     this.droppedAt = time;
     this.setGroups(FREE_GROUPS);
     this.arcId = 0;
-    this.arcSpeedOn = false;
+    this.activeArc = false;
+    this.awaitFloor = true;
   }
 
   dispose(): void {

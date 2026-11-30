@@ -3,7 +3,7 @@ import { Simulation, SimEvent } from '../sim/Simulation';
 import { Item } from '../sim/items/Item';
 import { ArenaId, ARENA_THEMES, buildArena } from './arenas';
 import { CameraRig } from './CameraRig';
-import { Particles, Trail, makeBlobTexture } from './Effects';
+import { ImpactFX, Particles, Trail, makeBlobTexture } from './Effects';
 import { FighterView } from './FighterView';
 import { buildItemMesh } from './itemModels';
 
@@ -25,6 +25,7 @@ export class GameRenderer {
   readonly scene = new THREE.Scene();
   readonly rig: CameraRig;
   readonly particles = new Particles(700);
+  readonly impacts = new ImpactFX();
   private arena: THREE.Group | null = null;
   private arenaId: ArenaId | null = null;
   private hemi: THREE.HemisphereLight;
@@ -58,6 +59,7 @@ export class GameRenderer {
     this.fill = new THREE.PointLight(0xff9a50, 0, 30, 1.6);
     this.scene.add(this.hemi, this.sun, this.sun.target, this.fill);
     this.scene.add(this.particles.points);
+    this.scene.add(this.impacts.group);
     this.resize();
   }
 
@@ -117,6 +119,7 @@ export class GameRenderer {
     for (const iv of this.items.values()) this.disposeItem(iv);
     this.items.clear();
     this.particles.clear();
+    this.impacts.clear();
     this.sim = null;
   }
 
@@ -183,16 +186,29 @@ export class GameRenderer {
     for (const fv of this.fighters.values()) fv.setHitMarks(on);
   }
 
-  /** Реакция на события симуляции: искры, вспышки, тряска. */
+  /** Угол направления в мире на экране (для вытянутого контура удара). */
+  private screenAngle(at: THREE.Vector3, dir: THREE.Vector3): number {
+    const a = this.rig.project(_a.copy(at));
+    const b = this.rig.project(_b.copy(at).addScaledVector(dir, 0.3));
+    return Math.atan2(-(b.y - a.y), b.x - a.x);
+  }
+
+  /**
+   * Реакция на события симуляции. Каждый эффект привязан к точке и направлению контакта
+   * и остаётся локальным: искра встречи, тёмный контур попадания, пыль, тряска по настройке.
+   */
   handleEvents(events: SimEvent[]): void {
     for (const e of events) {
       switch (e.type) {
         case 'clash': {
-          const n = e.parry ? 26 : e.material === 'metal' ? 12 : 6;
-          const col = e.parry ? 0xfff3b0 : e.material === 'metal' ? 0xffd27a : 0xd9b38a;
-          this.particles.burst(e.pos, n, col, e.parry ? 5.5 : 3.5, { size: e.parry ? 0.07 : 0.05, life: e.parry ? 0.45 : 0.3, gravity: 6 });
-          if (e.parry) this.rig.shake(0.05);
-          if (e.attacker === this.heroId || e.defender === this.heroId) this.rig.shake(0.03 * e.intensity);
+          const parry = e.kind === 'parry';
+          const shield = e.kind === 'block';
+          const n = parry ? 26 : shield ? 7 : 12;
+          const col = parry ? 0xfff3b0 : shield ? 0xd9b38a : 0xffd27a;
+          this.particles.burst(e.pos, n, col, parry ? 5.5 : 3.5, { size: parry ? 0.07 : 0.05, life: parry ? 0.45 : 0.3, gravity: 6, dir: e.dir });
+          if (!shield) this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.dir), 'light', parry ? 0.75 : 0.4 + 0.15 * Math.min(1, e.intensity));
+          if (parry) this.rig.shake(0.05);
+          if (e.attacker === this.heroId || e.defender === this.heroId) this.rig.shake(0.03 * e.intensity * (e.heavy ? 2 : 1));
           break;
         }
         case 'hit': {
@@ -200,15 +216,18 @@ export class GameRenderer {
           fv?.flash(e.seg, Math.min(1, 0.4 + e.intensity));
           if (this.hitMarks) {
             const col = e.armored ? 0xd8dde3 : e.dmg === 'cut' ? 0xb8483a : 0xc9b8a0;
-            this.particles.burst(e.pos, e.armored ? 10 : 8, col, 2.4, { size: 0.045, life: 0.35, gravity: 9, up: 0.5 });
+            this.particles.burst(e.pos, e.armored ? 10 : 8, col, 2.4, { size: 0.045, life: 0.35, gravity: 9, up: 0.5, dir: e.dir });
+            this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.dir), e.armored ? 'light' : 'dark', 0.35 + 0.3 * Math.min(1.2, e.intensity));
           }
           if (e.dmg === 'blunt') this.particles.burst(e.pos, 6, 0xcfc3ae, 1.5, { size: 0.08, life: 0.5, gravity: 1, drag: 3 });
-          this.rig.shake((e.dmg === 'blunt' ? 0.09 : 0.05) * Math.min(1.4, e.intensity));
+          this.rig.shake((e.dmg === 'blunt' ? 0.09 : 0.05) * Math.min(1.4, e.intensity) * (e.heavy ? 1.4 : 1));
           break;
         }
         case 'sever': {
-          if (this.hitMarks) this.particles.burst(e.pos, 14, 0xa8392e, 3, { size: 0.05, life: 0.45, gravity: 10, up: 0.6 });
-          else this.particles.burst(e.pos, 10, 0xe6dccb, 2.5, { size: 0.05, life: 0.4, gravity: 8 });
+          if (this.hitMarks) {
+            this.particles.burst(e.pos, 14, 0xa8392e, 3, { size: 0.05, life: 0.45, gravity: 10, up: 0.6, dir: e.dir });
+            this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.dir), 'dark', 0.85);
+          } else this.particles.burst(e.pos, 10, 0xe6dccb, 2.5, { size: 0.05, life: 0.4, gravity: 8, dir: e.dir });
           this.rig.shake(0.08);
           break;
         }
@@ -219,7 +238,11 @@ export class GameRenderer {
           this.particles.burst(e.pos, 16, 0xdfe5ec, 3, { size: 0.05, life: 0.5, gravity: 9 });
           break;
         case 'disarm':
-          this.particles.burst(e.pos, 10, 0xffe0a0, 3, { size: 0.05, life: 0.35, gravity: 8 });
+          this.particles.burst(e.pos, 10, 0xffe0a0, 3, { size: 0.05, life: 0.35, gravity: 8, dir: e.dir });
+          break;
+        case 'itemFloor':
+          this.particles.burst(e.pos, 6, 0xffe6b0, 1.6 + e.intensity, { size: 0.035, life: 0.25, gravity: 8, up: 0.8 });
+          this.particles.burst(e.pos, 6, 0xcdbfa6, 0.8, { size: 0.1, life: 0.6, gravity: 0.4, drag: 3, up: 0.2 });
           break;
         default:
           break;
@@ -252,12 +275,14 @@ export class GameRenderer {
           const prof = iv.item.profile;
           _a.copy(prof.activeA).lerp(prof.activeB, 0.35).applyQuaternion(_q).add(_p);
           _b.copy(prof.activeB).applyQuaternion(_q).add(_p);
-          const active = iv.item.held && iv.item.tipSpeed > 6;
+          // шлейф — только у подтверждённой активной дуги
+          const active = iv.item.held && iv.item.activeArc && iv.item.tipSpeed > 3;
           iv.trail.push(_a, _b, simTime + alpha / 60, active);
         }
       }
     }
     this.particles.update(dt);
+    this.impacts.update(dt);
     this.renderer.render(this.scene, this.rig.camera);
   }
 

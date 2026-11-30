@@ -6,6 +6,7 @@ import { DT } from '../src/sim/constants';
 import type { FighterSpec, Resilience } from '../src/sim/fighter/profiles';
 import type { Fighter } from '../src/sim/fighter/Fighter';
 import type { ItemKind } from '../src/sim/items/profiles';
+import type { AttackDir } from '../src/sim/fighter/Intent';
 
 export async function ready(): Promise<void> {
   await initPhysics();
@@ -65,4 +66,20 @@ export function release(f: Fighter): void {
 
 export function spawnSword(sim: Simulation, pos: Vector3): ReturnType<Simulation['spawnItem']> {
   return sim.spawnItem('long_sword', pos, new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), Math.PI / 2));
+}
+
+/** Явная команда атаки на следующий тик. */
+export function attack(f: Fighter, dir: AttackDir = 'center'): void {
+  f.intent.attack = dir;
+}
+
+/** Явная команда отбива на следующий тик. */
+export function parry(f: Fighter): void {
+  f.intent.parry = true;
+}
+
+/** Добавить манекен после того, как оружие героя встало в стойку (без начального пересечения клинка с телом). */
+export function addDummy(sim: Simulation, pos: Vector3, yaw = Math.PI, extra: Partial<FighterSpec> = {}): Fighter {
+  const d = sim.addFighter(spec('dummy', 2, {}, extra), pos, yaw, 1);
+  return d;
 }

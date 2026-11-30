@@ -74,6 +74,10 @@ export class Motor {
   crawlActive = false;
   /** Пройденный путь (для отладки и проверок). */
   distance = 0;
+  /** Скорость отшага после сильного попадания: переставляет опорную стопу, затухает. */
+  readonly knockVel = new Vector3();
+  /** Последняя скорость мягкого разведения (для стенда). */
+  readonly sepVel = new Vector3();
   private readonly lastPelvis = new Vector3();
 
   constructor(f: Fighter, yaw: number) {
@@ -233,13 +237,69 @@ export class Motor {
       const ty = yawOf(threatDir.x, threatDir.z);
       desiredHeading = approachAngle(this.heading, ty, 3.0 * dt);
     }
+    // во время подготовки и активной дуги курс держит атака: смена направления меняет только шаг
+    if (f.arms.yawLocked()) desiredHeading = f.arms.attackYaw;
+    if (canMove) this.applySeparation(want);
     return { desiredHeading, maxSpeed };
+  }
+
+  /**
+   * Мягкое расхождение тазов на близкой дистанции: подход к соседу гасится,
+   * при слишком тесном контакте добавляется отшаг. Лежащие и ползущие тела учитываются
+   * по тазу и груди. Скорость уходит в шаговый планировщик — видны опорные шаги.
+   */
+  private applySeparation(want: Vector3): void {
+    const f = this.f;
+    const p = this.pelvis.pos;
+    const sep = this.sepVel.set(0, 0, 0);
+    for (const o of f.sim.fighters) {
+      if (o === f) continue;
+      const lying = o.motor.mode !== 'stand' || o.status !== 'active';
+      const minD = lying ? 0.55 : 0.74;
+      for (const id of lying ? (['pelvis', 'chest'] as SegId[]) : (['pelvis'] as SegId[])) {
+        const sg = o.rag.seg[id];
+        if (!sg.attached) continue;
+        const q = sg.cache.pos;
+        const dx = q.x - p.x, dz = q.z - p.z;
+        const d = Math.hypot(dx, dz);
+        if (d > minD + 0.3 || d < 1e-4) continue;
+        const nx = dx / d, nz = dz / d;
+        // гасим составляющую подхода
+        const ap = want.x * nx + want.z * nz;
+        if (ap > 0) {
+          const k = clamp((minD + 0.3 - d) / 0.3, 0, 1);
+          want.x -= nx * ap * k;
+          want.z -= nz * ap * k;
+        }
+        if (d < minD) {
+          const k = (minD - d) / minD;
+          sep.x -= nx * k * 3.2;
+          sep.z -= nz * k * 3.2;
+        }
+      }
+    }
+    const sl = Math.hypot(sep.x, sep.z);
+    if (sl > 1.6) sep.multiplyScalar(1.6 / sl);
+    want.add(sep);
+  }
+
+  /** Сильное попадание: отшаг по направлению удара (видна перестановка опорной стопы). */
+  knock(dir: Vector3, speed: number): void {
+    const s = Math.min(speed, 2.2);
+    this.knockVel.x += dir.x * s;
+    this.knockVel.z += dir.z * s;
+    const l = Math.hypot(this.knockVel.x, this.knockVel.z);
+    if (l > 2.4) this.knockVel.multiplyScalar(2.4 / l);
   }
 
   private updateStand(dt: number, t: number): void {
     const f = this.f;
     const hop = f.caps.move === 'hop';
     const loc = this.computeLocomotion(dt, hop ? 0.42 : 1);
+    if (this.knockVel.lengthSq() > 1e-4) {
+      this.wantVel.add(this.knockVel);
+      this.knockVel.multiplyScalar(Math.exp(-5 * dt));
+    }
     // разгон/торможение
     const accel = MOVE_SPEED / MOVE_ACCEL_TIME;
     const brake = MOVE_SPEED / MOVE_BRAKE_TIME;
@@ -290,7 +350,7 @@ export class Motor {
     }
     const speed = Math.hypot(this.moveVel.x, this.moveVel.z);
     this.lean = approach(this.lean, clamp(speed * 0.045, 0, 0.16) + this.f.arms.leanExtra + this.f.arms.chestLean * 0.35, dt * 2.5);
-    this.crouch = approach(this.crouch, this.crouchTarget, dt * (hop ? 4 : 1.6));
+    this.crouch = approach(this.crouch, Math.max(this.crouchTarget, f.arms.crouchWant), dt * (hop ? 4 : 1.6));
     // в прыжке корпус сохраняет позу собственными мышцами, опоры нет
     this.applyRoot(dt, t, this.support, hop && this.airborne ? 0.55 : this.support);
     this.applySpine();

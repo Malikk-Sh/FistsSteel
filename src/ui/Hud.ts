@@ -1,6 +1,7 @@
 import { button, h } from './dom';
-import type { StickState } from '../input/PointerInput';
+import type { StickState, TwoThumb } from '../input/TwoThumb';
 import type { Fighter } from '../sim/fighter/Fighter';
+import type { AttackDir } from '../sim/fighter/Intent';
 import { SEG_IDS, SegId } from '../sim/body/skeleton';
 
 /** Положения сегментов на маленьком силуэте (координаты SVG 56×92). */
@@ -25,18 +26,31 @@ const SIL: Record<SegId, { x: number; y: number; w: number; h: number; r?: numbe
 
 export interface HudCallbacks {
   onPause(): void;
-  onHeight(h: 0 | 1 | 2): void;
-  onPickup(): void;
-  onDrop(): void;
+  /** Отбив: время события касания (мс). */
+  onParry(t: number): void;
+  onPickup(t: number): void;
+  onDrop(t: number): void;
+  /** Тренировка: повторить один обмен. */
+  onReset: (() => void) | null;
 }
 
+const ARROW: Record<AttackDir, string> = { center: '•', high: '↑', low: '↓', left: '←', right: '→' };
+
+/**
+ * HUD альбомного боя: слева — плавающий джойстик, справа — зона удара (тап / свайп),
+ * кнопка отбива у правого большого пальца и контекстное действие «Взять / Бросить».
+ * Режим для левшей зеркально меняет размещение.
+ */
 export class Hud {
   readonly root: HTMLElement;
   private level: HTMLElement;
   private waves: HTMLElement;
-  private heightBtns: HTMLButtonElement[] = [];
   private pickupBtn: HTMLButtonElement;
   private pickupFill: HTMLElement;
+  private pickupLabel: HTMLElement;
+  private parryBtn: HTMLButtonElement;
+  private parryLabel: HTMLElement;
+  private resetBtn: HTMLButtonElement | null = null;
   private hintEl: HTMLElement;
   private injury: SVGSVGElement;
   private injuryRects = new Map<SegId, SVGRectElement>();
@@ -44,15 +58,19 @@ export class Hud {
   private stick: HTMLElement;
   private stickBase: HTMLElement;
   private stickKnob: HTMLElement;
+  private atk: HTMLElement;
+  private atkRing: HTMLElement;
+  private atkArrows: Record<AttackDir, HTMLElement>;
   private stabHero: HTMLElement;
   private stabEnemy: HTMLElement;
   private stabWrap: HTMLElement;
   private edges: HTMLElement[] = [];
   private pickupMode: 'take' | 'drop' | null = null;
   private holdStart = -1;
-  private holdTimer = 0;
-  height: 0 | 1 | 2 = 1;
   private hintText = '';
+  private parryKind = '';
+  private parryFlashUntil = 0;
+  private mirror = false;
 
   constructor(parent: HTMLElement, private cb: HudCallbacks) {
     this.level = h('div', { class: 'level' }, 'Бой 01');
@@ -61,24 +79,14 @@ export class Hud {
     const pause = button('', 'pause', () => cb.onPause());
     pause.setAttribute('aria-label', 'Пауза');
     pause.append(h('i'), h('i'));
-    const heights = h('div', { class: 'heights' });
-    const labels: [string, string][] = [['В', 'верх'], ['Ц', 'центр'], ['Н', 'низ']];
-    labels.forEach(([l, s], i) => {
-      const hv = (2 - i) as 0 | 1 | 2;
-      const b = button('', '', () => this.setHeight(hv, true));
-      b.append(document.createTextNode(l), h('small', {}, s));
-      b.setAttribute('aria-label', `Высота: ${s}`);
-      b.dataset.h = String(hv);
-      heights.append(b);
-      this.heightBtns.push(b);
-    });
-    this.pickupBtn = h('button', { class: 'pickup hidden', type: 'button' }, 'Взять');
+    // контекстное действие
+    this.pickupLabel = h('span', {}, 'Взять');
     this.pickupFill = h('div', { class: 'fill' });
-    this.pickupBtn.append(this.pickupFill);
+    this.pickupBtn = h('button', { class: 'pickup hidden', type: 'button' }, this.pickupLabel, this.pickupFill);
     this.pickupBtn.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
       e.preventDefault();
-      if (this.pickupMode === 'take') cb.onPickup();
+      if (this.pickupMode === 'take') cb.onPickup(e.timeStamp);
       else if (this.pickupMode === 'drop') this.holdStart = performance.now();
     });
     const endHold = () => {
@@ -88,6 +96,16 @@ export class Hud {
     this.pickupBtn.addEventListener('pointerup', endHold);
     this.pickupBtn.addEventListener('pointerleave', endHold);
     this.pickupBtn.addEventListener('pointercancel', endHold);
+    // отбив: срабатывает на касание (точность окна важнее отпускания)
+    this.parryLabel = h('span', {}, 'Отбив');
+    this.parryBtn = h('button', { class: 'parry', type: 'button', 'aria-label': 'Отбив' }, h('i', { class: 'shield-ico' }), this.parryLabel);
+    this.parryBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      this.parryFlashUntil = performance.now() + 160;
+      cb.onParry(e.timeStamp);
+    });
+    this.parryBtn.addEventListener('contextmenu', (e) => e.preventDefault());
     this.hintEl = h('div', { class: 'hint hidden' });
     this.injury = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     this.injury.setAttribute('viewBox', '0 0 56 92');
@@ -108,7 +126,12 @@ export class Hud {
     this.stabHero = h('i', { style: 'width:100%' });
     this.stabEnemy = h('i', { style: 'width:100%' });
     this.stabWrap = h('div', { class: 'stab' }, h('div', { class: 'bar' }, this.stabHero), h('div', { class: 'bar enemy' }, this.stabEnemy));
-    this.root = h('div', { class: 'layer', id: 'hud' }, top, pause, heights, this.pickupBtn, this.hintEl, this.stabWrap);
+    this.root = h('div', { class: 'layer', id: 'hud' }, top, pause, this.parryBtn, this.pickupBtn, this.hintEl, this.stabWrap);
+    if (cb.onReset) {
+      this.resetBtn = button('↺ Обмен', 'reset', () => cb.onReset?.());
+      this.resetBtn.setAttribute('aria-label', 'Повторить обмен');
+      this.root.append(this.resetBtn);
+    }
     this.root.append(this.injury);
     for (let i = 0; i < 4; i++) {
       const e = h('div', { class: 'edge hidden' });
@@ -118,17 +141,29 @@ export class Hud {
     this.stickBase = h('div', { class: 'base' });
     this.stickKnob = h('div', { class: 'knob' });
     this.stick = h('div', { id: 'stick', class: 'idle' }, this.stickBase, this.stickKnob);
-    parent.append(this.root, this.stick);
-    this.setHeight(1, false);
+    // зона удара: подсказка направлений и отклик пальца
+    this.atkArrows = {
+      center: h('b', { class: 'a-center' }, ARROW.center),
+      high: h('b', { class: 'a-high' }, ARROW.high),
+      low: h('b', { class: 'a-low' }, ARROW.low),
+      left: h('b', { class: 'a-left' }, ARROW.left),
+      right: h('b', { class: 'a-right' }, ARROW.right),
+    };
+    this.atkRing = h('div', { class: 'ring' }, ...Object.values(this.atkArrows));
+    this.atk = h('div', { id: 'atkzone', class: 'idle' }, this.atkRing, h('div', { class: 'cap' }, 'тап — удар · свайп — направление'));
+    parent.append(this.root, this.stick, this.atk);
   }
 
   setVisible(v: boolean): void {
     this.root.classList.toggle('hidden', !v);
     this.stick.classList.toggle('hidden', !v);
+    this.atk.classList.toggle('hidden', !v);
   }
 
   setMirror(m: boolean): void {
+    this.mirror = m;
     this.root.classList.toggle('mirror', m);
+    this.atk.classList.toggle('mirror', m);
   }
 
   setLevel(text: string): void {
@@ -144,17 +179,15 @@ export class Hud {
     this.waves.textContent = `Волна ${index + 1}/${total}`;
   }
 
-  setHeight(hv: 0 | 1 | 2, user: boolean): void {
-    this.height = hv;
-    for (const b of this.heightBtns) b.classList.toggle('on', Number(b.dataset.h) === hv);
-    if (user) {
-      this.cb.onHeight(hv);
-      for (const b of this.heightBtns) b.classList.remove('pulse');
-    }
+  /** Подпись кнопки защиты по снаряжению: отбив клинком, блок молотом/кулаками, щит. */
+  setParryKind(kind: 'parry' | 'block' | 'shield'): void {
+    if (this.parryKind === kind) return;
+    this.parryKind = kind;
+    this.parryLabel.textContent = kind === 'parry' ? 'Отбив' : kind === 'shield' ? 'Щит' : 'Блок';
   }
 
-  highlightHeight(hv: 0 | 1 | 2): void {
-    for (const b of this.heightBtns) b.classList.toggle('pulse', Number(b.dataset.h) === hv);
+  highlightParry(on: boolean): void {
+    this.parryBtn.classList.toggle('pulse', on);
   }
 
   showHint(text: string): void {
@@ -168,7 +201,7 @@ export class Hud {
     this.hintEl.classList.remove('hidden');
   }
 
-  /** Кнопка подбора: 'take' — тап, 'drop' — удержание 400 мс. */
+  /** Контекстное действие: 'take' — тап, 'drop' — удержание 400 мс. */
   setPickup(mode: 'take' | 'drop' | null): void {
     if (this.pickupMode === mode) return;
     this.pickupMode = mode;
@@ -180,7 +213,7 @@ export class Hud {
     }
     this.pickupBtn.classList.remove('hidden');
     this.pickupBtn.classList.toggle('drop', mode === 'drop');
-    this.pickupBtn.firstChild!.textContent = mode === 'take' ? 'Взять' : 'Бросить';
+    this.pickupLabel.textContent = mode === 'take' ? 'Взять' : 'Бросить';
   }
 
   injure(seg: SegId, now: number): void {
@@ -192,26 +225,40 @@ export class Hud {
     }
   }
 
-  update(now: number, stick: StickState, hero: Fighter | null, enemy: Fighter | null, edgePoints: { x: number; y: number; ang: number }[]): void {
+  update(now: number, stick: StickState, rec: TwoThumb, hero: Fighter | null, enemy: Fighter | null, edgePoints: { x: number; y: number; ang: number }[]): void {
+    const W = window.innerWidth, Hh = window.innerHeight;
     // джойстик
-    if (stick.active) {
+    if (stick.active && rec.moveId !== null) {
       this.stick.classList.remove('idle');
       this.stickBase.style.left = `${stick.cx}px`;
       this.stickBase.style.top = `${stick.cy}px`;
-      const R = 40;
+      const R = 42;
       const dx = stick.dx * stick.mag * R, dy = stick.dy * stick.mag * R;
       this.stickKnob.style.left = `${stick.cx + dx}px`;
       this.stickKnob.style.top = `${stick.cy + dy}px`;
     } else {
       this.stick.classList.add('idle');
-      const mirror = this.root.classList.contains('mirror');
-      const x = mirror ? window.innerWidth - 84 : 84;
-      const y = window.innerHeight - 110;
+      const x = this.mirror ? W - 104 : 104;
+      const y = Hh - 96;
       this.stickBase.style.left = `${x}px`;
       this.stickBase.style.top = `${y}px`;
       this.stickKnob.style.left = `${x}px`;
       this.stickKnob.style.top = `${y}px`;
     }
+    // зона удара: кольцо у пальца, вспышка подтверждённого направления
+    const a = rec.attackTouch;
+    const flash = rec.lastAttack && performance.now() - rec.lastAttack.t < 260 ? rec.lastAttack.dir : null;
+    if (a) {
+      this.atk.classList.remove('idle');
+      this.atkRing.style.left = `${a.sx}px`;
+      this.atkRing.style.top = `${a.sy}px`;
+    } else if (!flash) {
+      this.atk.classList.add('idle');
+      this.atkRing.style.left = `${this.mirror ? 150 : W - 196}px`;
+      this.atkRing.style.top = `${Hh - 150}px`;
+    }
+    for (const d of Object.keys(this.atkArrows) as AttackDir[]) this.atkArrows[d].classList.toggle('on', flash === d || (a?.confirmed === true && a.dir === d));
+    this.parryBtn.classList.toggle('pressed', performance.now() < this.parryFlashUntil);
     // удержание «Бросить»
     if (this.pickupMode === 'drop' && this.holdStart > 0) {
       const k = Math.min(1, (performance.now() - this.holdStart) / 400);
@@ -219,10 +266,9 @@ export class Hud {
       if (k >= 1) {
         this.holdStart = -1;
         this.pickupFill.style.width = '0%';
-        this.cb.onDrop();
+        this.cb.onDrop(performance.now());
       }
     }
-    void this.holdTimer;
     // силуэт травмы
     if (hero) {
       const show = now < this.injuryUntil;
@@ -263,5 +309,6 @@ export class Hud {
   dispose(): void {
     this.root.remove();
     this.stick.remove();
+    this.atk.remove();
   }
 }

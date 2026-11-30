@@ -29,9 +29,11 @@ export class Encounter {
   waveIndex = 0;
   outcome: Outcome | null = null;
   outcomeAt = 0;
-  /** Готовность показать экран исхода (через 0.35 с после решающего контакта). */
+  /** Готовность показать экран исхода: сцена остаётся видимой ~1.3 с после решающего контакта. */
   outcomeReady = false;
   decisive = '';
+  /** Сколько секунд сцена остаётся без итогового экрана после решающего события. */
+  outcomeDelay = 1.3;
   private waveClearedAt = -1;
   private stalemateT = 0;
   private lastAliveSnapshot = { hero: true, enemies: 0 };
@@ -47,7 +49,8 @@ export class Encounter {
   }
 
   start(): void {
-    this.hero = this.sim.addFighter(this.setup.hero, new Vector3(-0.9, 0, 1.2), Math.PI * 0.8, 0, true);
+    // альбомная композиция: герой слева, соперник справа, лицом друг к другу
+    this.hero = this.sim.addFighter(this.setup.hero, new Vector3(-1.4, 0, 0.3), Math.PI / 2, 0, true);
     this.spawnWave(0, true);
   }
 
@@ -69,8 +72,9 @@ export class Encounter {
     for (let k = 0; k < n; k++) {
       const spec = wave.enemies[k];
       let pos: Vector3;
-      if (initial && n === 1) pos = new Vector3(1.3, 0, -1.6);
-      else if (initial) pos = new Vector3(-1.4 + k * 2.8, 0, -1.9 - (k % 2) * 0.4);
+      // один соперник — чуть дальше обычной досягаемости длинного меча
+      if (initial && n === 1) pos = new Vector3(1.3, 0, -0.2);
+      else if (initial) pos = new Vector3(1.7 + (k % 2) * 0.5, 0, -1.3 + k * 2.4);
       else {
         // вход с края арены напротив героя
         const a = Math.atan2(-hp.x, -hp.z) + (k - (n - 1) / 2) * 0.7;
@@ -109,7 +113,7 @@ export class Encounter {
   postTick(dt: number): void {
     const t = this.sim.time;
     if (this.outcome) {
-      if (!this.outcomeReady && t - this.outcomeAt >= 0.35) this.outcomeReady = true;
+      if (!this.outcomeReady && t - this.outcomeAt >= this.outcomeDelay) this.outcomeReady = true;
       return;
     }
     const heroAlive = this.hero.status === 'active';

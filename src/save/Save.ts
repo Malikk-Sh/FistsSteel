@@ -10,6 +10,8 @@ export interface Settings {
   quality: 'high' | 'low';
   /** Открывать игру во весь экран (по первому касанию). */
   fullscreen: boolean;
+  /** Порог свайпа в зоне удара, CSS px (20–28). */
+  swipe: number;
 }
 
 export interface SaveData {
@@ -26,7 +28,7 @@ export interface SaveData {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  sound: true, vibration: true, hitMarks: true, shake: 1, mirrorHud: false, sensitivity: 1, quality: 'high', fullscreen: false,
+  sound: true, vibration: true, hitMarks: true, shake: 1, mirrorHud: false, sensitivity: 1, quality: 'high', fullscreen: false, swipe: 24,
 };
 
 export function defaultSave(): SaveData {
@@ -64,6 +66,7 @@ export function validateSave(raw: unknown): SaveData {
     sensitivity: num(s.sensitivity, 0.75, 1.4, 1),
     quality: s.quality === 'low' ? 'low' : 'high',
     fullscreen: s.fullscreen === true,
+    swipe: Math.round(num(s.swipe, 20, 28, 24)),
   };
   return d;
 }
