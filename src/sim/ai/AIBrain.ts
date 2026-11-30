@@ -147,11 +147,14 @@ export class AIBrain {
     const f = this.f;
     const style = this.style();
     if (f.spec.prep && f.spec.prep >= 2) return 'center'; // учебный мечник: один и тот же читаемый замах
-    // щит соперника закрывает его сторону: удар с другой стороны
-    const sh = tgt.caps.shieldHand;
-    if (sh && f.caps.weaponHand && this.rng.chance(0.6)) return sh === 'L' ? 'left' : 'right';
     const r = this.rng.next();
     if (!f.caps.weaponHand) return r < 0.5 ? 'center' : r < 0.75 ? 'high' : 'low';
+    // без очков здоровья бой решают оставшиеся конечности: клинок идёт поперёк того, что ещё держит атаку
+    const aimed = this.limbTarget(tgt, r);
+    if (aimed) return aimed;
+    // щит соперника закрывает его сторону: удар с другой стороны
+    const sh = tgt.caps.shieldHand;
+    if (sh && this.rng.chance(0.6)) return sh === 'L' ? 'left' : 'right';
     switch (style) {
       case 'veteran':
         return r < 0.35 ? 'center' : r < 0.55 ? 'high' : r < 0.7 ? 'low' : r < 0.85 ? 'left' : 'right';
@@ -160,6 +163,26 @@ export class AIBrain {
       default:
         return r < 0.65 ? 'center' : r < 0.82 ? 'high' : 'right';
     }
+  }
+
+  /**
+   * Выбор дуги по оставшимся у соперника конечностям: ползущего и лежащего — рубящим сверху или низом,
+   * безрукого — низом поперёк ног, однорукого — со стороны оставшейся руки. null — обычный выбор по стилю.
+   * Сторона удара — сторона атакующего: правый боковой приходит в левую руку стоящего напротив соперника.
+   */
+  private limbTarget(tgt: Fighter, r: number): AttackDir | null {
+    const low = tgt.motor.mode === 'crawl' || tgt.motor.mode === 'fallen' || tgt.motor.mode === 'down';
+    if (low) return r < 0.6 ? 'high' : 'low';
+    const armL = tgt.limbAttached('arm', 'L'), armR = tgt.limbAttached('arm', 'R');
+    const legs = (tgt.limbAttached('leg', 'L') ? 1 : 0) + (tgt.limbAttached('leg', 'R') ? 1 : 0);
+    if (!armL && !armR && legs > 0) return r < 0.75 ? 'low' : 'center';
+    // щит закрывает корпус, кулачник прячет руки у лица: ноги открыты — низом поперёк
+    if (legs > 0 && (tgt.caps.shieldHand || !tgt.caps.weaponHand) && r < 0.55) return 'low';
+    if (armL !== armR && r < 0.6) return armR ? 'left' : 'right';
+    // вблизи центральный удар приходит в корпус: боковой ловит руки поперёк
+    if (this.f.distTo(tgt) < 1.35 && (armL || armR) && r < 0.7) return r < 0.35 ? 'left' : 'right';
+    if (r < 0.15 && legs > 0) return 'low';
+    return null;
   }
 
   private startWindup(t: number, tgt: Fighter, telegraphK = 1): void {
@@ -327,12 +350,15 @@ export class AIBrain {
         if (dist > holdFar + 0.6) {
           this.setState('approach');
         } else if (dist < holdNear && this.stateT > 0.2) {
-          // вплотную: соперник готовит удар — разорвать дистанцию, иначе бить с короткой подготовкой
+          // вплотную: соперник готовит удар — разорвать дистанцию, иначе бить с короткой подготовкой.
+          // С клинком выгоднее вернуть рабочую дистанцию: у рукояти кромка медленная и рубит лишь корпус
           const busy = tgt.arms.isPreparing() || tgt.arms.isAttacking();
-          if (this.allowAttack && !busy && (this.rng.chance(0.65) || style === 'fists' || !prof)) {
+          const cornered = Math.hypot(f.pelvisPos().x, f.pelvisPos().z) > this.sim.arena.radius - 1.0;
+          const strikeChance = !prof || style === 'fists' ? 1 : cornered ? 0.7 : 0.3;
+          if (this.allowAttack && !busy && this.rng.chance(strikeChance)) {
             this.startWindup(t, tgt, 0.5);
           } else {
-            this.press(dirTo.clone().multiplyScalar(-1), 0.75);
+            this.press(dirTo.clone().multiplyScalar(-1), 0.8);
             this.setState('retreat');
           }
         } else if (!this.allowAttack && dist < range + 0.4 && this.stateT > 0.3) {

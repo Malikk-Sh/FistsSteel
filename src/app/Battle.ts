@@ -209,7 +209,7 @@ export class Battle {
     for (const e of events) {
       // кадр удерживает область сильного контакта: проруб, тяжёлое попадание, отделение
       if (e.type === 'hit' && (e.cut === 'deep' || e.heavy)) this.contactHold = { fighter: e.fighter, pos: e.pos.clone(), until: this.sim.time + 1.3, piece: null };
-      if (e.type === 'sever') this.contactHold = { fighter: e.fighter, pos: e.pos.clone(), until: this.sim.time + 2.2, piece: e.seg };
+      if (e.type === 'sever') this.contactHold = { fighter: e.fighter, pos: e.pos.clone(), until: this.sim.time + 2.2, piece: e.segs[0] ?? null };
       switch (e.type) {
         case 'clash': {
           const mine = e.attacker === heroId || e.defender === heroId;

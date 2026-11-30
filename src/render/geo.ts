@@ -86,3 +86,67 @@ export function shade(c: number, k: number): number {
   col.multiplyScalar(k);
   return col.getHex();
 }
+
+/**
+ * Разрезать геометрию плоскостью y = cut (система звена): треугольники, пересекающие плоскость,
+ * обрезаются с интерполяцией всех атрибутов. Возвращает части выше и ниже плоскости и радиус сечения
+ * (наибольшее удаление новых вершин на плоскости от оси Y) — для заглушки среза.
+ */
+export function splitByPlaneY(src: THREE.BufferGeometry, cut: number): { above: THREE.BufferGeometry; below: THREE.BufferGeometry; radius: number } {
+  const g = src.index ? src.toNonIndexed() : src;
+  const names = Object.keys(g.attributes);
+  const attrs = names.map((n) => g.getAttribute(n) as THREE.BufferAttribute);
+  const pos = g.getAttribute('position') as THREE.BufferAttribute;
+  const outA: number[][] = names.map(() => []);
+  const outB: number[][] = names.map(() => []);
+  let radius = 0;
+  const vert = (i: number): number[][] => attrs.map((a) => {
+    const v: number[] = [];
+    for (let k = 0; k < a.itemSize; k++) v.push(a.array[i * a.itemSize + k] as number);
+    return v;
+  });
+  const lerpV = (p: number[][], q: number[][], t: number): number[][] => p.map((a, j) => a.map((x, k) => x + (q[j][k] - x) * t));
+  const pushTri = (out: number[][], a: number[][], b: number[][], c: number[][]) => {
+    for (const v of [a, b, c]) v.forEach((vals, j) => out[j].push(...vals));
+  };
+  const pi = names.indexOf('position');
+  // Сазерленд–Ходжмен для одной плоскости: многоугольник с нужной стороны, затем веер треугольников
+  const clip = (tri: number[][][], keepAbove: boolean): number[][][] => {
+    const res: number[][][] = [];
+    for (let i = 0; i < 3; i++) {
+      const p = tri[i], q = tri[(i + 1) % 3];
+      const dp = p[pi][1] - cut, dq = q[pi][1] - cut;
+      const inP = keepAbove ? dp >= 0 : dp < 0;
+      const inQ = keepAbove ? dq >= 0 : dq < 0;
+      if (inP) res.push(p);
+      if (inP !== inQ) {
+        const t = dp / (dp - dq);
+        const x = lerpV(p, q, t);
+        x[pi][1] = cut;
+        radius = Math.max(radius, Math.hypot(x[pi][0], x[pi][2]));
+        res.push(x);
+      }
+    }
+    return res;
+  };
+  for (let i = 0; i < pos.count; i += 3) {
+    const tri = [vert(i), vert(i + 1), vert(i + 2)];
+    const ys = tri.map((v) => v[pi][1] - cut);
+    if (ys.every((y) => y >= 0)) pushTri(outA, tri[0], tri[1], tri[2]);
+    else if (ys.every((y) => y < 0)) pushTri(outB, tri[0], tri[1], tri[2]);
+    else {
+      for (const [keep, out] of [[true, outA], [false, outB]] as [boolean, number[][]][]) {
+        const poly = clip(tri, keep);
+        for (let k = 1; k + 1 < poly.length; k++) pushTri(out, poly[0], poly[k], poly[k + 1]);
+      }
+    }
+  }
+  const make = (out: number[][]) => {
+    const geo = new THREE.BufferGeometry();
+    names.forEach((n, j) => geo.setAttribute(n, new THREE.Float32BufferAttribute(out[j], attrs[j].itemSize)));
+    geo.computeBoundingSphere();
+    return geo;
+  };
+  if (g !== src) g.dispose();
+  return { above: make(outA), below: make(outB), radius };
+}

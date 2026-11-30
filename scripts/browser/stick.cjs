@@ -27,6 +27,7 @@ const args = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swif
   }, W);
   await page.goto(`http://localhost:4173/?training=${FOE}&arena=${ARENA}${PASSIVE}&capture=1`);
   await page.waitForFunction(() => !document.getElementById('loading'), null, { timeout: 60000 });
+  await page.evaluate((band) => { window.__band = band; }, [Number(process.env.DMIN || 1.45), Number(process.env.DMAX || 1.95)]);
   await page.evaluate(() => {
     const surf = document.getElementById('surface');
     const ev = (type, id, x, y, target = surf) => target.dispatchEvent(new PointerEvent(type, { pointerId: id, clientX: x, clientY: y, pointerType: 'touch', bubbles: true, cancelable: true, isPrimary: id === 101 }));
@@ -46,6 +47,7 @@ const args = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swif
       const ap = window.__ap, a = window.__app, b = a.battle;
       if (!b) return;
       const h = b.hero, t = b.sim.time;
+      if (!b.sim.combat.cutDebug) b.sim.combat.cutDebug = (w, I, seg) => ap.log.push(`${b.sim.time.toFixed(2)}   почему проруб: ${w} ${seg} I=${I.toFixed(2)}`);
       for (const e of b.sim.events) {
         if (e.type === 'hit' && e.by === h.id) ap.log.push(`${t.toFixed(2)} hit ${e.cut || e.dmg} ${e.seg} I=${e.intensity.toFixed(2)}`);
         if (e.type === 'sever') ap.log.push(`${t.toFixed(2)} SEVER ${e.segs.join(',')}`);
@@ -62,8 +64,8 @@ const args = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swif
       const dist = h.distTo(e);
       if (!ap.left) { ev('pointerdown', 101, L0[0], L0[1]); ap.left = true; }
       let mag = 0;
-      if (dist > 1.95) mag = 0.55;
-      else if (dist < 1.45) mag = -0.4;
+      if (dist > window.__band[1]) mag = 0.55;
+      else if (dist < window.__band[0]) mag = -0.4;
       // направление на соперника в экранных координатах камеры
       const cam = a.renderer.rig.camera;
       const p0 = hp.clone().project(cam), p1 = epos.clone().project(cam);

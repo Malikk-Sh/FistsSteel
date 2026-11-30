@@ -10,6 +10,7 @@ import type { ItemKind } from '../src/sim/items/profiles';
 await initPhysics();
 const tries = Number(process.argv[2] ?? 3);
 const weapon = (process.argv[3] ?? 'long_sword') as ItemKind;
+const LIMIT = Number(process.env.LIMIT ?? 240);
 for (const m of MISSIONS) {
   const res: string[] = [];
   let wins = 0;
@@ -21,7 +22,7 @@ for (const m of MISSIONS) {
     brain.startDelay = 0.5;
     const t0 = performance.now();
     let ticks = 0;
-    while (!enc.outcomeReady && sim.time < 120) {
+    while (!enc.outcomeReady && sim.time < LIMIT) {
       brain.update(DT, sim.time);
       enc.preTick(DT);
       sim.tick();

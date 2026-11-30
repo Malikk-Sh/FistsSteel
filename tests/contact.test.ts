@@ -33,10 +33,14 @@ describe('Три результата контакта кромки: прави�
     expect(far.sever).toBe('child');
   });
 
-  it('сильный проход по середине звена (неподдерживаемая зона) — глубокий проруб там же', () => {
+  it('сильный проход по середине длинного звена — разрез по сечению там же; у культи — проруб', () => {
     const r = classifyEdgeContact(edge({ tParam: 0.5 }));
-    expect(r.cut).toBe('deep');
-    expect(r.why).toMatch(/^zone/);
+    expect(r.cut).toBe('sever');
+    expect(r.sever).toBe('mid');
+    // за звеном уже нет дочерней ветви (культя): по середине — глубокий проруб
+    const s = classifyEdgeContact(edge({ tParam: 0.5, childAttached: false, stump: true }));
+    expect(s.cut).toBe('deep');
+    expect(s.why).toMatch(/^zone/);
   });
 
   it('продольный проход, скольжение, острие и броня не отделяют', () => {
@@ -69,6 +73,32 @@ function duel(weapon: 'long_sword' | 'hammer' = 'long_sword', foeSpec = spec('sw
   run(sim, 0.4);
   return { sim, hero, foe };
 }
+
+describe('Разрез внутри звена: обломок, культя и поверхности среза', () => {
+  it('разрез середины бедра: дальняя часть с голенью и стопой отделяется, культя короче, нога потеряна', () => {
+    const sim = newSim(1);
+    const f = sim.addFighter(spec('swordsman', 0, { right: 'long_sword' }), new Vector3(), 0, 1);
+    run(sim, 0.5);
+    const thigh = f.rag.seg.thighL;
+    const len0 = thigh.def.hitA.distanceTo(thigh.def.hitB);
+    const list = f.rag.severMid('thighL', 0.5);
+    expect(list).toEqual(['shinL', 'footL']);
+    expect(thigh.attached).toBe(true);
+    expect(thigh.cutY).not.toBeNull();
+    expect(thigh.def.hitA.distanceTo(thigh.def.hitB)).toBeLessThan(len0 * 0.6);
+    expect(f.rag.pieces.length).toBe(1);
+    f.refreshCaps(sim.time);
+    expect(f.limbAttached('leg', 'L')).toBe(false);
+    expect(f.caps.move).toBe('hop');
+    // обломок и голень летят вместе (шарнир обломка), а не остаются у бойца
+    const piece = f.rag.pieces[0];
+    run(sim, 1.0);
+    expect(piece.cache.pos.distanceTo(f.rag.seg.shinL.cache.pos)).toBeLessThan(0.45);
+    // повторный разрез культи по середине невозможен
+    expect(f.rag.severMid('thighL', 0.5)).toBeNull();
+    sim.dispose();
+  });
+});
 
 describe('Три результата контакта: реальный контакт клинка', () => {
   it('серия слабых попаданий по одним и тем же звеньям не отделяет конечность (нет скрытого запаса урона)', () => {

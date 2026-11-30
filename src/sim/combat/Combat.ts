@@ -141,15 +141,17 @@ let arcSeq = 1;
  */
 export const CUT_RULES = {
   markMin: 0.18,
-  deepMin: 0.55,
-  severMin: 0.85,
+  deepMin: 0.5,
+  severMin: 0.7,
   /** |cos| угла между нормалью плоскости реза и осью конечности — не меньше этого для прохода поперёк. */
-  severAcross: 0.6,
+  severAcross: 0.5,
   /** Ход кромки внутрь сечения (косинус с направлением к оси конечности) — не меньше этого. */
   severInto: 0.3,
-  /** Поддерживаемые зоны: ближний (до доли) и дальний (после доли) участок длинного сегмента. */
-  zoneNear: 0.3,
-  zoneFar: 0.7,
+  /** У стыка (ближе этой доли длины) разрез идёт по самому стыку; дальше — по сечению внутри звена. */
+  zoneNear: 0.22,
+  zoneFar: 0.78,
+  /** Разрез внутри длинного звена (плечо, предплечье, бедро, голень) по месту прохода клинка. */
+  midCut: true,
   /** Бюджет следов на бойца. */
   marksPerFighter: 20,
 };
@@ -167,6 +169,8 @@ interface BodyDecision {
   dmg: 'cut' | 'blunt';
   cut: CutKind | null;
   severSeg: SegId | null;
+  /** Разрез внутри звена: доля по оси от ближнего стыка (null — по стыку). */
+  severMid: number | null;
   armored: boolean;
   mat: number;
   load: number;
@@ -202,6 +206,8 @@ export interface EdgeContact {
   normalIn: Vector3;
   /** Ось сечения: для кисти и стопы — ось предплечья / голени. */
   limbAxis: Vector3;
+  /** Звено уже укорочено разрезом (культя). */
+  stump?: boolean;
   /** Доля по клинку (от основания к острию), длина рабочей части, радиус звена, доля по оси звена. */
   sParam: number;
   bladeLen: number;
@@ -215,7 +221,7 @@ export interface EdgeContact {
  * сильный чистый проход поперёк сечения конечности в поддерживаемой зоне у стыка — отделение.
  * `why` объясняет, почему сильный контакт остался прорубом.
  */
-export function classifyEdgeContact(e: EdgeContact): { cut: CutKind; sever: 'self' | 'child' | null; why: string } {
+export function classifyEdgeContact(e: EdgeContact): { cut: CutKind; sever: 'self' | 'child' | 'mid' | null; why: string } {
   const R = CUT_RULES;
   const deep = (why: string) => ({ cut: 'deep' as CutKind, sever: null, why });
   if (e.I < R.deepMin) return { cut: 'mark', sever: null, why: '' };
@@ -238,9 +244,11 @@ export function classifyEdgeContact(e: EdgeContact): { cut: CutKind; sever: 'sel
   if (into < R.severInto) return deep(`graze ${into.toFixed(2)}`);
   // клинок перекрывает сечение: встреча не самым острием и не у основания рабочей части
   if ((1 - e.sParam) * e.bladeLen < e.limbR * 0.8 || e.sParam * e.bladeLen < e.limbR * 0.5) return deep(`cover ${e.sParam.toFixed(2)}`);
-  // поддерживаемые зоны: у собственного стыка или у стыка с дочерним звеном
+  // поддерживаемые зоны: у собственного стыка, у стыка с дочерним звеном, иначе — сечение внутри звена
+  // (если за ним ещё есть дочерняя ветвь; культю по середине повторно не режем)
   if (e.idx === 2 || e.tParam <= R.zoneNear) return { cut: 'sever', sever: 'self', why: '' };
   if (e.tParam >= R.zoneFar && e.childAttached) return { cut: 'sever', sever: 'child', why: '' };
+  if (R.midCut && e.childAttached && !e.stump) return { cut: 'sever', sever: 'mid', why: '' };
   return deep(`zone ${e.tParam.toFixed(2)}`);
 }
 
@@ -260,7 +268,7 @@ export class Combat {
   private readonly shieldBlocks = new Map<string, { item: Item; t: number }>();
   private tickNo = 0;
   private lastDt = 1 / 60;
-  private severQueue: { f: Fighter; seg: SegId; pos: Vector3; dir: Vector3; by: number; I: number }[] = [];
+  private severQueue: { f: Fighter; seg: SegId; pos: Vector3; dir: Vector3; by: number; I: number; mid?: number | null }[] = [];
   private releaseQueue: { f: Fighter; hand: LimbSide; pos: Vector3; dir: Vector3; by: number }[] = [];
   /** Защита от повторного звука для одной пары предметов. */
   private clashCooldown = new Map<string, number>();
@@ -541,7 +549,7 @@ export class Combat {
     this.releaseQueue.length = 0;
     const severed = new Set<Fighter>();
     for (const q of this.severQueue) {
-      if (this.doSever(q.f, q.seg, q.pos, t, q.dir, q.by, q.I)) severed.add(q.f);
+      if (this.doSever(q.f, q.seg, q.pos, t, q.dir, q.by, q.I, q.mid ?? null)) severed.add(q.f);
     }
     this.severQueue.length = 0;
     // Пересчёт функций всех бойцов одновременно.
@@ -664,15 +672,17 @@ export class Combat {
     pass.normalize();
     let cut: CutKind | null = null;
     let severSeg: SegId | null = null;
+    let severMid: number | null = null;
     if (dmg === 'cut') {
       const r = this.classifyEdge(c, I, f, seg, armored, pass);
       cut = r.cut;
       severSeg = r.severSeg;
+      severMid = r.mid;
     }
     const score = (cut ? CUT_RANK[cut] * 10 : 5) + I;
     const prev = this.decisions.get(key);
     if (prev && prev.score >= score) return;
-    this.decisions.set(key, { c, key, f, seg, I, dmg, cut, severSeg, armored, mat, load, vrel, pass, score });
+    this.decisions.set(key, { c, key, f, seg, I, dmg, cut, severSeg, severMid, armored, mat, load, vrel, pass, score });
     void t;
   }
 
@@ -684,7 +694,7 @@ export class Combat {
   /** Отладка настройки порогов: почему сильный контакт стал прорубом, а не отделением. */
   cutDebug: ((why: string, I: number, seg: SegId) => void) | null = null;
 
-  private classifyEdge(c: Candidate, I: number, f: Fighter, seg: SegId, armored: boolean, pass: Vector3): { cut: CutKind; severSeg: SegId | null } {
+  private classifyEdge(c: Candidate, I: number, f: Fighter, seg: SegId, armored: boolean, pass: Vector3): { cut: CutKind; severSeg: SegId | null; mid: number | null } {
     const limb = limbOf(seg);
     const chain = limb ? (limb.kind === 'arm' ? ARM_CHAIN[limb.side] : LEG_CHAIN[limb.side]) : null;
     const idx = chain ? chain.indexOf(seg) : -1;
@@ -694,11 +704,11 @@ export class Combat {
     const r = classifyEdgeContact({
       I, limb: !!limb, idx, childAttached: !!chain && idx < 2 && f.rag.seg[chain[idx + 1]].attached,
       armored, invulnerable: f.invulnerable, bladeAxis: c.sAxis, pass, normalIn: c.normal, limbAxis,
-      sParam: c.sParam, bladeLen: c.s.a.distanceTo(c.s.b), limbR: c.t.r, tParam: c.tParam,
+      sParam: c.sParam, bladeLen: c.s.a.distanceTo(c.s.b), limbR: c.t.r, tParam: c.tParam, stump: f.rag.seg[seg].cutY !== null,
     });
     if (this.cutDebug && r.why) this.cutDebug(r.why, I, seg);
-    const severSeg = r.sever === 'self' ? seg : r.sever === 'child' && chain ? chain[idx + 1] : null;
-    return { cut: r.cut, severSeg };
+    const severSeg = r.sever === 'self' || r.sever === 'mid' ? seg : r.sever === 'child' && chain ? chain[idx + 1] : null;
+    return { cut: r.cut, severSeg, mid: r.sever === 'mid' ? c.tParam : null };
   }
 
   /** Локальные данные следа: точка на оси, наружная нормаль и направление разреза (система звена). */
@@ -801,7 +811,7 @@ export class Combat {
       if (cut === 'sever' && d.severSeg && !f.invulnerable && !this.severQueue.some((q) => q.f === f && q.seg === d.severSeg)) {
         const arcDir = s.cache.velocityAt(c.point, new Vector3());
         if (arcDir.lengthSq() < 1e-6) arcDir.copy(kdir);
-        this.severQueue.push({ f, seg: d.severSeg, pos: c.point.clone(), dir: arcDir.normalize(), by: s.owner.id, I });
+        this.severQueue.push({ f, seg: d.severSeg, pos: c.point.clone(), dir: arcDir.normalize(), by: s.owner.id, I, mid: d.severMid });
       } else if (cut === 'deep' && !armored && !f.invulnerable) {
         // проруб: звено на короткое время теряет силу (необратимо — только отделение)
         for (const id of chain) {
@@ -955,22 +965,25 @@ export class Combat {
    * Ветвь сохраняет свои скорости и получает ограниченный импульс по дуге; предмет в отделённой
    * кисти освобождается в тот же момент; остаток тела получает локальный отклик.
    */
-  private doSever(f: Fighter, seg: SegId, pos: Vector3, t: number, dir?: Vector3, by = -1, I = 1): boolean {
+  private doSever(f: Fighter, seg: SegId, pos: Vector3, t: number, dir?: Vector3, by = -1, I = 1, mid: number | null = null): boolean {
     const s = f.rag.seg[seg];
     if (!s.attached) return false;
-    const parentId = s.def.parent;
-    const list = f.rag.sever(seg);
+    // разрез внутри звена: культя остаётся, отделяется дальняя часть вместе с дочерней ветвью
+    const parentId = mid !== null ? seg : s.def.parent;
+    const list = mid !== null ? (f.rag.severMid(seg, mid) ?? []) : f.rag.sever(seg);
     if (list.length === 0) return false;
+    const piece = mid !== null ? f.rag.pieces[f.rag.pieces.length - 1] : null;
     this.stats.severs++;
     const d = (dir ?? new Vector3(0, 0, 1)).clone();
     if (d.lengthSq() < 1e-6) d.set(0, 0, 1);
     d.normalize();
     // ограниченный импульс по дуге (+ немного вверх), по массе ветви
+    const k = clamp(1.2 + 1.6 * I, 1.2, 3.2);
     for (const id of list) {
       const b = f.rag.seg[id].cache;
-      const k = clamp(1.2 + 1.6 * I, 1.2, 3.2);
       b.body.applyImpulse({ x: d.x * b.mass * k, y: b.mass * 0.9, z: d.z * b.mass * k }, true);
     }
+    if (piece) piece.cache.body.applyImpulse({ x: d.x * piece.cache.mass * k, y: piece.cache.mass * 0.9, z: d.z * piece.cache.mass * k }, true);
     // местный отклик остатка тела
     if (parentId && f.rag.seg[parentId].attached) {
       const pb = f.rag.seg[parentId].cache;
@@ -994,7 +1007,7 @@ export class Combat {
     }
     f.lastInjury = { seg, at: t, kind: 'sever' };
     this.requestHitstop(0.035);
-    this.sim.events.push({ type: 'sever', pos: pos.clone(), dir: d.clone(), fighter: f.id, seg, segs: list, by, intensity: I });
+    this.sim.events.push({ type: 'sever', pos: pos.clone(), dir: d.clone(), fighter: f.id, seg, segs: list, by, intensity: I, mid: mid !== null });
     const names: Record<string, string> = { upperArm: 'руку', foreArm: 'предплечье', hand: 'кисть', thigh: 'ногу', shin: 'голень', foot: 'стопу' };
     const base = seg.replace(/[LR]$/, '');
     f.lastEvent = `${f.name} потерял ${names[base] ?? 'часть тела'}`;
