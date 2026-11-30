@@ -1,0 +1,132 @@
+import { Quaternion, Vector3 } from 'three';
+import { ARM_CHAIN, LimbSide } from '../body/skeleton';
+import { GRIP_FRAME } from '../items/Item';
+import { Sym3, rotVecFromQuat } from '../math';
+import type { BodyCache } from '../physics';
+import type { Fighter } from './Fighter';
+
+const _qt = new Quaternion();
+const _q = new Quaternion();
+const _e = new Vector3();
+const _dir = new Vector3();
+const _r = new Vector3();
+const _v = new Vector3();
+const _ang = new Vector3();
+const _lin = new Vector3();
+const _L = new Vector3();
+const _dw = new Vector3();
+const _ep = new Vector3();
+const _grip = new Vector3();
+const _sym = new Sym3();
+const bodies: BodyCache[] = [];
+
+/** Доля реакции сервопривода, передаваемая корпусу (тяжёлое оружие тянет корпус). */
+export const servoConfig = { reaction: 0 };
+
+/**
+ * Сервопривод предмета: кисть и предмет ведутся к целевой позе как жёсткое целое
+ * с ограниченным моментом и силой. Инерция предмета задаёт запаздывание дуги.
+ */
+export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
+  const handId = ARM_CHAIN[side][2];
+  const it = f.hands[side];
+  const g = f.arms.goals[side];
+  const rag = f.rag;
+  if (!it || !g.set || !f.armOk(side)) {
+    rag.extraDriven[handId] = false;
+    return;
+  }
+  rag.extraDriven[handId] = true;
+  const hand = rag.seg[handId].cache;
+  const prof = it.profile;
+  const k = g.strength * (it.gripBlend < 1 ? 0.5 : 1);
+  bodies.length = 0;
+  bodies.push(it.cache, hand);
+  _grip.copy(it.cache.pos);
+
+  // --- ориентация ---
+  _qt.copy(g.rot).multiply(GRIP_FRAME);
+  _q.copy(it.cache.rot).invert();
+  _qt.multiply(_q);
+  rotVecFromQuat(_qt, _e);
+  const eMag = _e.length();
+  const w = it.cache.ang;
+  let I = 1e-3;
+  if (eMag > 1e-6) _dir.copy(_e).multiplyScalar(1 / eMag);
+  else if (w.lengthSq() > 1e-10) _dir.copy(w).normalize();
+  else _dir.set(0, 1, 0);
+  I = 0;
+  for (const b of bodies) {
+    _sym.reset();
+    b.addWorldInertia(_sym);
+    _sym.mulVec(_dir, _ang);
+    I += _dir.dot(_ang);
+    _r.subVectors(b.com, _grip);
+    _lin.crossVectors(_dir, _r);
+    I += b.mass * _lin.lengthSq();
+  }
+  I = Math.max(I, 1e-3);
+  const tau = prof.servoTorque * k * f.sk.build.strength;
+  const alpha = tau / I;
+  const kv = 13;
+  const wd = Math.min(kv * eMag, Math.sqrt(2 * alpha * 0.55 * eMag), prof.maxAngVel);
+  const gain = 1 - Math.exp(-40 * dt);
+  if (eMag > 1e-6) _dw.copy(_e).multiplyScalar(wd / eMag).sub(w).multiplyScalar(gain);
+  else _dw.copy(w).multiplyScalar(-gain);
+  // импульс жёсткого поворота вокруг хвата
+  _L.set(0, 0, 0);
+  for (const b of bodies) {
+    _sym.reset();
+    b.addWorldInertia(_sym);
+    _sym.mulVec(_dw, _ang);
+    _r.subVectors(b.com, _grip);
+    _lin.crossVectors(_dw, _r).multiplyScalar(b.mass);
+    _L.add(_ang).add(_r.cross(_lin));
+  }
+  const maxL = tau * dt;
+  const lm = _L.length();
+  const sc = lm > maxL && lm > 1e-9 ? maxL / lm : 1;
+  for (const b of bodies) {
+    _sym.reset();
+    b.addWorldInertia(_sym);
+    _sym.mulVec(_dw, _ang).multiplyScalar(sc);
+    _r.subVectors(b.com, _grip);
+    _lin.crossVectors(_dw, _r).multiplyScalar(b.mass * sc);
+    b.body.applyTorqueImpulse(_ang, true);
+    b.body.applyImpulse(_lin, true);
+  }
+  const chest = rag.seg.chest;
+  // реакция на корпус — только в стойке (лёжа рука не толкает тело)
+  const react = f.motor.mode === 'stand' ? servoConfig.reaction : 0;
+  if (chest.attached && react > 0) {
+    _L.multiplyScalar(-sc * react);
+    chest.cache.body.applyTorqueImpulse(_L, true);
+  }
+
+  // --- положение хвата ---
+  _ep.subVectors(g.pos, _grip);
+  const ep = _ep.length();
+  // скорость точки хвата
+  _r.subVectors(_grip, it.cache.com);
+  _v.crossVectors(it.cache.ang, _r).add(it.cache.lin);
+  const fa = rag.seg[ARM_CHAIN[side][1]];
+  const m = it.cache.mass + hand.mass + (fa.attached ? fa.cache.mass * 0.5 : 0);
+  const F = prof.servoForce * k * f.sk.build.strength;
+  const amax = F / m;
+  const vd = Math.min(16 * ep, Math.sqrt(2 * amax * 0.8 * ep), 9);
+  const gp = 1 - Math.exp(-36 * dt);
+  if (ep > 1e-6) _lin.copy(_ep).multiplyScalar(vd / ep).sub(_v).multiplyScalar(gp);
+  else _lin.copy(_v).multiplyScalar(-gp);
+  // импульс m·Δv с ограничением силы
+  let J = _lin.length() * m;
+  const maxJ = F * dt;
+  const s2 = J > maxJ && J > 1e-9 ? maxJ / J : 1;
+  _lin.multiplyScalar(s2);
+  for (const b of bodies) b.body.applyImpulse(_v.copy(_lin).multiplyScalar(b.mass), true);
+  if (chest.attached && react > 0) {
+    J = 0;
+    _lin.multiplyScalar(-(it.cache.mass + hand.mass) * react);
+    const sh = rag.jointWorld(ARM_CHAIN[side][0], _r);
+    chest.cache.body.applyImpulseAtPoint(_lin, sh, true);
+  }
+}

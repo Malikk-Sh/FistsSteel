@@ -1,0 +1,218 @@
+import { Quaternion, Vector3 } from 'three';
+import { DT } from './constants';
+import { ArenaGeom, PhysicsWorld } from './physics';
+import { Fighter, SimContext } from './fighter/Fighter';
+import { FighterSpec } from './fighter/profiles';
+import { Item } from './items/Item';
+import { ITEM_PROFILES, ItemKind } from './items/profiles';
+import { ARM_CHAIN, LimbSide, SegId } from './body/skeleton';
+import { Combat } from './combat/Combat';
+import { Rng } from './math';
+import { reachableItem } from './ai/AIBrain';
+
+export type SimEvent =
+  | { type: 'clash'; pos: Vector3; intensity: number; parry: boolean; attacker: number; defender: number; material: 'metal' | 'shield' | 'wood' }
+  | { type: 'hit'; pos: Vector3; fighter: number; seg: SegId; intensity: number; dmg: 'cut' | 'blunt'; armored: boolean; by: number; source: 'weapon' | 'fist' | 'kick' }
+  | { type: 'sever'; pos: Vector3; fighter: number; seg: SegId; segs: SegId[] }
+  | { type: 'disarm'; fighter: number; item: number; pos: Vector3 }
+  | { type: 'disable'; fighter: number; seg: SegId }
+  | { type: 'armorBreak'; fighter: number; seg: SegId; pos: Vector3 }
+  | { type: 'status'; fighter: number; status: string; reason: string }
+  | { type: 'step'; fighter: number; pos: Vector3 }
+  | { type: 'hop'; fighter: number }
+  | { type: 'swing'; fighter: number; heavy: boolean }
+  | { type: 'pickup'; fighter: number; item: number }
+  | { type: 'fall'; fighter: number; pos: Vector3 };
+
+export interface SimOptions {
+  arena: ArenaGeom;
+  seed?: number;
+  friendlyFire?: boolean;
+}
+
+/**
+ * Игровой мир: физика, бойцы, предметы и единые игровые часы.
+ * Порядок тика (раздел 08): ввод и позы → цели приводов → шаг физики → контакты →
+ * упорядочивание по времени → последствия → изменение связей → пересчёт функций → исход → события.
+ */
+export class Simulation implements SimContext {
+  readonly pw: PhysicsWorld;
+  readonly arena: ArenaGeom;
+  readonly fighters: Fighter[] = [];
+  readonly items: Item[] = [];
+  readonly combat: Combat;
+  readonly rng: Rng;
+  readonly friendlyFire: boolean;
+  time = 0;
+  tickCount = 0;
+  events: SimEvent[] = [];
+  /** Обработчики, вызываемые после каждого тика (например, логика встречи). */
+  private nextFighterId = 1;
+  private freeSlots: number[] = [0, 1, 2, 3, 4];
+  private disposed = false;
+
+  constructor(opts: SimOptions) {
+    this.arena = opts.arena;
+    this.pw = new PhysicsWorld(opts.arena);
+    this.rng = new Rng(opts.seed ?? 1);
+    this.friendlyFire = opts.friendlyFire ?? false;
+    this.combat = new Combat(this);
+  }
+
+  addFighter(spec: FighterSpec, pos: Vector3, yaw: number, team: number, isHero = false): Fighter {
+    const slot = this.freeSlots.shift();
+    if (slot === undefined) throw new Error('нет свободных слотов для бойца');
+    const f = new Fighter(this, this.pw, this.nextFighterId++, team, slot, spec, pos, yaw, isHero);
+    this.fighters.push(f);
+    // штатная экипировка
+    for (const side of ['L', 'R'] as LimbSide[]) {
+      const kind = side === 'L' ? spec.equipment.left : spec.equipment.right;
+      if (kind) {
+        const hand = f.rag.seg[ARM_CHAIN[side][2]].cache;
+        const it = this.spawnItem(kind, hand.pos.clone(), hand.rot.clone().multiply(new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), Math.PI / 2)));
+        f.equip(it, side, true);
+      }
+    }
+    f.rag.readAll();
+    f.refreshCaps(this.time);
+    return f;
+  }
+
+  removeFighter(f: Fighter): void {
+    const i = this.fighters.indexOf(f);
+    if (i < 0) return;
+    for (const s of ['L', 'R'] as LimbSide[]) if (f.hands[s]) f.releaseItem(s, this.time);
+    this.fighters.splice(i, 1);
+    f.dispose();
+    this.freeSlots.push(f.slot);
+    this.freeSlots.sort();
+  }
+
+  spawnItem(kind: ItemKind, pos: Vector3, rot: Quaternion): Item {
+    const it = new Item(this.pw, ITEM_PROFILES[kind], pos, rot);
+    this.items.push(it);
+    return it;
+  }
+
+  fighterById(id: number): Fighter | undefined {
+    return this.fighters.find((f) => f.id === id);
+  }
+
+  // --- SimContext ---
+  emitStep(f: Fighter, pos: Vector3): void {
+    this.events.push({ type: 'step', fighter: f.id, pos: pos.clone() });
+  }
+  emitHop(f: Fighter): void {
+    this.events.push({ type: 'hop', fighter: f.id });
+  }
+  newArc(f: Fighter): void {
+    this.combat.newWeaponArc(f);
+    this.events.push({ type: 'swing', fighter: f.id, heavy: f.weaponProfile()?.kind === 'hammer' });
+  }
+  newFistArc(f: Fighter, hand: LimbSide): void {
+    this.combat.newLimbArc(f, 'fist', hand);
+  }
+  newKickArc(f: Fighter, leg: LimbSide): void {
+    this.combat.newLimbArc(f, 'kick', leg);
+  }
+  completePickup(f: Fighter, item: Item, hand: LimbSide): void {
+    if (item.held || f.hands[hand] || !f.armOk(hand)) return;
+    f.equip(item, hand, false);
+    f.refreshCaps(this.time);
+    this.events.push({ type: 'pickup', fighter: f.id, item: item.id });
+  }
+
+  /** Ближайший противник для фокуса и мягкого наведения. */
+  private updateFocus(): void {
+    for (const f of this.fighters) {
+      let best: Fighter | null = null;
+      let bestD = Infinity;
+      let aim: Fighter | null = null;
+      let aimD = Infinity;
+      const p = f.pelvisPos();
+      const hy = f.motor.heading;
+      for (const o of this.fighters) {
+        if (o === f || o.team === f.team || o.status !== 'active') continue;
+        const d = f.distTo(o);
+        if (d < bestD) {
+          bestD = d;
+          best = o;
+        }
+        // мягкое наведение: сектор 75°, дистанция 2.3 H
+        const op = o.pelvisPos();
+        const ang = Math.atan2(op.x - p.x, op.z - p.z) - hy;
+        const a = Math.abs(Math.atan2(Math.sin(ang), Math.cos(ang)));
+        if (a < (75 * Math.PI) / 360 && d < 2.3 * 1.8) {
+          // переключение цели требует преимущества 20%
+          const cur = f.softAimTarget === o;
+          const dd = cur ? d * 0.8 : d;
+          if (dd < aimD) {
+            aimD = dd;
+            aim = o;
+          }
+        }
+      }
+      f.focus = best;
+      f.softAimTarget = aim;
+      if (best) {
+        const hp = best.rag.seg.head.cache.pos;
+        f.motor.lookAt = (f.motor.lookAt ?? new Vector3()).copy(hp);
+      } else f.motor.lookAt = null;
+    }
+  }
+
+  /** Один фиксированный тик 60 Гц. Ввод (intent) должен быть выставлен заранее. */
+  tick(): void {
+    if (this.disposed) return;
+    this.events.length = 0;
+    const dt = DT;
+    // 1. Позы.
+    for (const f of this.fighters) f.rag.readAll();
+    for (const it of this.items) it.cache.read();
+    this.updateFocus();
+    // Подбор и бросок по намерению.
+    for (const f of this.fighters) {
+      if (f.status !== 'active') continue;
+      if (f.intent.pickup && !f.arms.reachItem) {
+        const r = reachableItem(this, f);
+        if (r) f.arms.startPickup(r.item, r.hand);
+      }
+      if (f.intent.drop) {
+        const hnd = f.caps.weaponHand ?? f.caps.shieldHand;
+        if (hnd) {
+          f.releaseItem(hnd, this.time);
+          f.refreshCaps(this.time);
+        }
+      }
+    }
+    // 2. Цели приводов.
+    for (const f of this.fighters) f.prePhysics(dt, this.time);
+    // 3. Шаг физики.
+    for (const f of this.fighters) f.rag.markStep();
+    for (const it of this.items) {
+      it.cache.markStep();
+      it.prevTip.copy(it.tip);
+    }
+    this.pw.step();
+    for (const f of this.fighters) f.rag.readAll();
+    for (const it of this.items) {
+      it.cache.read();
+      it.updateTip();
+    }
+    this.time += dt;
+    this.tickCount++;
+    // 4–9. Контакты, последствия, пересчёт функций.
+    this.combat.process(dt, this.time);
+    // Сброс одноразовых запросов.
+    for (const f of this.fighters) {
+      f.intent.pickup = false;
+      f.intent.drop = false;
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.pw.dispose();
+  }
+}

@@ -1,0 +1,176 @@
+import RAPIER from '@dimforge/rapier3d-compat';
+import { Quaternion, Vector3 } from 'three';
+import { DT, GRAVITY, GROUND_GROUPS, WALL_GROUPS } from './constants';
+import { Sym3 } from './math';
+
+export type Rapier = typeof RAPIER;
+export { RAPIER };
+
+let ready: Promise<Rapier> | null = null;
+export function initPhysics(): Promise<Rapier> {
+  if (!ready) {
+    ready = (async () => {
+      await RAPIER.init();
+      return RAPIER;
+    })();
+  }
+  return ready;
+}
+
+export interface ArenaGeom {
+  radius: number;
+  /** Высота видимого бортика (физическая стенка выше). */
+  curbHeight: number;
+}
+
+export class PhysicsWorld {
+  readonly world: RAPIER.World;
+  readonly eventQueue: RAPIER.EventQueue;
+  readonly arena: ArenaGeom;
+  private disposed = false;
+
+  constructor(arena: ArenaGeom) {
+    this.arena = arena;
+    this.world = new RAPIER.World({ x: 0, y: -GRAVITY, z: 0 });
+    this.world.timestep = DT;
+    this.world.numSolverIterations = 8;
+    this.eventQueue = new RAPIER.EventQueue(true);
+
+    // Земля.
+    const ground = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(0, -0.5, 0));
+    this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(40, 0.5, 40).setFriction(0.9).setRestitution(0).setCollisionGroups(GROUND_GROUPS),
+      ground,
+    );
+    // Мягкая граница: кольцо стенок. Пружинящий отскок задаём низкой упругостью.
+    const n = 40;
+    const R = arena.radius;
+    const wallH = 2.4;
+    const segLen = ((2 * Math.PI * (R + 0.2)) / n) * 0.55;
+    const q = new Quaternion();
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      const x = Math.sin(a) * (R + 0.2);
+      const z = Math.cos(a) * (R + 0.2);
+      q.setFromAxisAngle(new Vector3(0, 1, 0), a);
+      const body = this.world.createRigidBody(
+        RAPIER.RigidBodyDesc.fixed().setTranslation(x, wallH / 2, z).setRotation(q),
+      );
+      this.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(segLen, wallH / 2, 0.2)
+          .setFriction(0.3)
+          .setRestitution(0.25)
+          .setCollisionGroups(WALL_GROUPS),
+        body,
+      );
+    }
+  }
+
+  step(): void {
+    this.world.step(this.eventQueue);
+    this.eventQueue.clear();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.eventQueue.free();
+    this.world.free();
+  }
+}
+
+/** Кэш состояния твёрдого тела на текущем тике. */
+export class BodyCache {
+  readonly body: RAPIER.RigidBody;
+  mass = 0;
+  readonly ip = new Vector3();
+  readonly ipFrame = new Quaternion();
+  readonly pos = new Vector3();
+  readonly rot = new Quaternion();
+  readonly lin = new Vector3();
+  readonly ang = new Vector3();
+  readonly com = new Vector3();
+  readonly prevPos = new Vector3();
+  readonly prevRot = new Quaternion();
+  /** Положение на начало текущего физического шага (для проверки пройденного объёма). */
+  readonly stepPos = new Vector3();
+  readonly stepRot = new Quaternion();
+
+  constructor(body: RAPIER.RigidBody) {
+    this.body = body;
+    this.refreshMass();
+    this.read();
+    this.prevPos.copy(this.pos);
+    this.prevRot.copy(this.rot);
+    this.stepPos.copy(this.pos);
+    this.stepRot.copy(this.rot);
+  }
+
+  refreshMass(): void {
+    this.mass = this.body.mass();
+    const p = this.body.principalInertia();
+    this.ip.set(p.x, p.y, p.z);
+    const f = this.body.principalInertiaLocalFrame();
+    this.ipFrame.set(f.x, f.y, f.z, f.w);
+  }
+
+  read(): void {
+    const b = this.body;
+    const t = b.translation();
+    this.pos.set(t.x, t.y, t.z);
+    const r = b.rotation();
+    this.rot.set(r.x, r.y, r.z, r.w);
+    const l = b.linvel();
+    this.lin.set(l.x, l.y, l.z);
+    const a = b.angvel();
+    this.ang.set(a.x, a.y, a.z);
+    const c = b.worldCom();
+    this.com.set(c.x, c.y, c.z);
+  }
+
+  /** Запомнить позу перед физическим шагом. */
+  markStep(): void {
+    this.stepPos.copy(this.pos);
+    this.stepRot.copy(this.rot);
+    this.prevPos.copy(this.pos);
+    this.prevRot.copy(this.rot);
+  }
+
+  markRender(): void {
+    this.prevPos.copy(this.pos);
+    this.prevRot.copy(this.rot);
+  }
+
+  addWorldInertia(out: Sym3): void {
+    _q.copy(this.rot).multiply(this.ipFrame);
+    out.addRotatedDiag(_q, this.ip);
+  }
+
+  /** Скорость точки тела. */
+  velocityAt(p: Vector3, out = new Vector3()): Vector3 {
+    _r.subVectors(p, this.com);
+    return out.crossVectors(this.ang, _r).add(this.lin);
+  }
+
+  localToWorld(local: Vector3, out = new Vector3()): Vector3 {
+    return out.copy(local).applyQuaternion(this.rot).add(this.pos);
+  }
+
+  applyImpulse(j: Vector3): void {
+    this.body.applyImpulse(j, true);
+    // поддерживаем кэш скорости в актуальном виде
+    if (this.mass > 0) this.lin.addScaledVector(j, 1 / this.mass);
+  }
+
+  applyImpulseAt(j: Vector3, p: Vector3): void {
+    this.body.applyImpulseAtPoint(j, p, true);
+    if (this.mass > 0) this.lin.addScaledVector(j, 1 / this.mass);
+    // угловую часть кэша не обновляем точно — достаточно для одного тика
+  }
+
+  applyTorqueImpulse(t: Vector3): void {
+    this.body.applyTorqueImpulse(t, true);
+  }
+}
+const _q = new Quaternion();
+const _r = new Vector3();
