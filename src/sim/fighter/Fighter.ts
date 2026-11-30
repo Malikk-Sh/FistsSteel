@@ -48,7 +48,6 @@ export class Fighter {
   readonly arms: Arms;
   readonly hands: Record<LimbSide, Item | null> = { L: null, R: null };
   readonly armor = new Map<SegId, ArmorState>();
-  stability = 100;
   readonly grip: Record<LimbSide, number> = { L: 100, R: 100 };
   readonly gripPauseUntil: Record<LimbSide, number> = { L: 0, R: 0 };
   caps: CapResult;
@@ -116,6 +115,13 @@ export class Fighter {
     return (this.armOk('L') ? 1 : 0) + (this.armOk('R') ? 1 : 0);
   }
 
+  /** Конечность не отделена (может быть временно отключена дробящим ударом). */
+  limbAttached(kind: 'arm' | 'leg', s: LimbSide): boolean {
+    const chain = kind === 'arm' ? ARM_CHAIN[s] : LEG_CHAIN[s];
+    if (kind === 'arm' && !this.rag.seg.chest.attached) return false;
+    return chain.every((id) => this.rag.seg[id].attached);
+  }
+
   legChain(s: LimbSide): SegId[] {
     return LEG_CHAIN[s];
   }
@@ -155,8 +161,8 @@ export class Fighter {
       armOk: { L: this.armOk('L'), R: this.armOk('R') },
       legOk: { L: this.legOk('L'), R: this.legOk('R') },
       held: this.heldKinds(),
-      stability: this.stability,
-      mainArmLost: this.mainArmLost,
+      armAttached: { L: this.limbAttached('arm', 'L'), R: this.limbAttached('arm', 'R') },
+      legAttached: { L: this.limbAttached('leg', 'L'), R: this.limbAttached('leg', 'R') },
     });
   }
 
@@ -322,6 +328,11 @@ export class Fighter {
     for (const id of SEG_IDS) {
       const g = this.rag.seg[id];
       if (g.actuator === 'weak' && t >= g.weakTimer) g.actuator = 'ok';
+      // дробящее отключение временное: привод возвращается сначала ослабленным
+      if (g.actuator === 'off' && g.attached && t >= g.offUntil) {
+        g.actuator = 'weak';
+        g.weakTimer = t + 1.0;
+      }
       if (g.load > 0 && t >= g.loadPause) g.load = Math.max(0, g.load - 15 * dt);
     }
   }

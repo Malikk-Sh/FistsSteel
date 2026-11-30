@@ -497,12 +497,11 @@ export class Combat {
     // прерывание подбора
     f.arms.reachItem = null;
     if (isCore(seg)) {
-      // единый лимит на корпус за дугу
+      // корпус и голова: локальный след, отдача и падение при достаточном импульсе — без счёта здоровья
       const coreKey = `${s.arcKey}:${f.id}:core`;
       if (s.hitKeys.has(coreKey)) return;
       s.hitKeys.add(coreKey);
-      const d = dose * I * mat;
-      if (!f.invulnerable) f.stability = Math.max(0, f.stability - d);
+      void dose;
       if (dmg === 'blunt' && (s.load >= 80 || s.kind === 'kick')) f.motor.staggerUntil = t + (s.load >= 80 ? 0.5 : 0.3);
       if (I > 1.0 && dmg === 'cut') f.motor.staggerUntil = t + 0.2;
       f.lastEvent = `${s.owner.name} попал по корпусу (${f.name})`;
@@ -523,7 +522,11 @@ export class Combat {
       const limb = limbOf(seg);
       const chain = limb ? (limb.kind === 'arm' ? ARM_CHAIN[limb.side] : LEG_CHAIN[limb.side]) : [seg];
       if (segS.load >= 100) {
-        for (const id of chain) f.rag.seg[id].actuator = 'off';
+        // дробящий удар отключает конечность временно (необратимо — только отделение)
+        for (const id of chain) {
+          f.rag.seg[id].actuator = 'off';
+          f.rag.seg[id].offUntil = t + 2.5;
+        }
         this.sim.events.push({ type: 'disable', fighter: f.id, seg });
         this.record(`${f.name}: ${seg} отключена`);
       } else if (segS.load >= 45) {

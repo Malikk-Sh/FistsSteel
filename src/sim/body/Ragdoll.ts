@@ -22,6 +22,8 @@ export class Segment {
   muscleScale = 1;
   actuator: ActuatorState = 'ok';
   weakTimer = 0;
+  /** Временное дробящее отключение до этого времени. */
+  offUntil = Infinity;
   integrity = 100;
   load = 0;
   loadPause = 0;

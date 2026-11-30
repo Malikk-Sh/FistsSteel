@@ -61,9 +61,6 @@ export class Hud {
   private atk: HTMLElement;
   private atkRing: HTMLElement;
   private atkArrows: Record<AttackDir, HTMLElement>;
-  private stabHero: HTMLElement;
-  private stabEnemy: HTMLElement;
-  private stabWrap: HTMLElement;
   private edges: HTMLElement[] = [];
   private pickupMode: 'take' | 'drop' | null = null;
   private holdStart = -1;
@@ -123,10 +120,7 @@ export class Hud {
       this.injury.append(r);
       this.injuryRects.set(id, r);
     }
-    this.stabHero = h('i', { style: 'width:100%' });
-    this.stabEnemy = h('i', { style: 'width:100%' });
-    this.stabWrap = h('div', { class: 'stab' }, h('div', { class: 'bar' }, this.stabHero), h('div', { class: 'bar enemy' }, this.stabEnemy));
-    this.root = h('div', { class: 'layer', id: 'hud' }, top, pause, this.parryBtn, this.pickupBtn, this.hintEl, this.stabWrap);
+    this.root = h('div', { class: 'layer', id: 'hud' }, top, pause, this.parryBtn, this.pickupBtn, this.hintEl);
     if (cb.onReset) {
       this.resetBtn = button('↺ Обмен', 'reset', () => cb.onReset?.());
       this.resetBtn.setAttribute('aria-label', 'Повторить обмен');
@@ -285,12 +279,8 @@ export class Hud {
           }
         }
       }
-      this.stabHero.style.width = `${Math.max(0, hero.stability)}%`;
     }
-    if (enemy) {
-      this.stabEnemy.parentElement!.classList.remove('hidden');
-      this.stabEnemy.style.width = `${Math.max(0, enemy.stability)}%`;
-    } else this.stabEnemy.parentElement!.classList.add('hidden');
+    void enemy;
     // краевые индикаторы внекадровой угрозы
     for (let i = 0; i < this.edges.length; i++) {
       const e = this.edges[i];

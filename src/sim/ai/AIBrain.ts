@@ -242,7 +242,7 @@ export class AIBrain {
     }
 
     // 2) подбор оружия в безопасной паузе
-    if (!f.caps.weaponHand && f.caps.freeHand && f.spec.resilience >= 1 && style !== 'fists' && canMove) {
+    if (!f.caps.weaponHand && f.caps.freeHand && canMove && (f.spec.resilience >= 1 || style !== 'fists' || this.pickCandidate() !== null)) {
       const item = this.pickCandidate();
       const itemNear = item ? Math.hypot(item.cache.pos.x - p.x, item.cache.pos.z - p.z) < 1.6 : false;
       const threatBusy = tgt.arms.isAttacking() || tgt.arms.isPreparing();

@@ -1,4 +1,4 @@
-import { Vector3 } from 'three';
+import { Quaternion, Vector3 } from 'three';
 import { Simulation } from '../Simulation';
 import { Fighter } from '../fighter/Fighter';
 import { FighterSpec } from '../fighter/profiles';
@@ -52,6 +52,7 @@ export class Encounter {
     // альбомная композиция: герой слева, соперник справа, лицом друг к другу
     this.hero = this.sim.addFighter(this.setup.hero, new Vector3(-1.4, 0, 0.3), Math.PI / 2, 0, true);
     this.spawnWave(0, true);
+    this.ensureSpareBlade();
   }
 
   get totalWaves(): number {
@@ -152,47 +153,62 @@ export class Encounter {
     this.lastAliveSnapshot = { hero: heroAlive, enemies: enemiesAlive };
   }
 
-  /** Патовая пара: никто не может сблизиться, ударить или подобрать — ничья через 3 с. */
+  /** Режущее оружие в руке (только клинок отделяет конечности и может завершить бой). */
+  static hasBlade(f: Fighter): boolean {
+    return (['L', 'R'] as const).some((s) => {
+      const it = f.hands[s];
+      return !!it && it.profile.damage === 'cut' && f.armOk(s);
+    });
+  }
+
+  /** Свободный клинок на арене, до которого боец может добраться и взять его. */
+  private reachableBlade(f: Fighter): boolean {
+    if (f.caps.move === 'none' && !reachableItem(this.sim, f, 1.0)) return false;
+    if (!f.caps.freeHand && !f.caps.canDropShield) return false;
+    return this.sim.items.some((it) => !it.held && !it.removed && !it.unreachable && it.profile.damage === 'cut' &&
+      Math.hypot(it.cache.pos.x, it.cache.pos.z) <= this.sim.arena.radius + 0.05);
+  }
+
+  /**
+   * Пат: ни у кого нет пути к завершению боя. Путь — клинок (в руке или достижимый подбор) и
+   * возможность сблизиться с соперником (своим ходом, его ходом или уже в досягаемости).
+   * Молот и кулаки сами по себе пат не прерывают: ими можно обмениваться без конца.
+   * Если путь появился (подбор, восстановление опоры) — ожидание ничьей сбрасывается.
+   */
   private checkStalemate(dt: number): void {
     const alive = [this.hero, ...this.enemies].filter((f) => f.status === 'active');
     if (alive.length < 2) {
       this.stalemateT = 0;
       return;
     }
-    let anyCan = false;
+    let path = false;
     for (const f of alive) {
-      if (f.caps.move !== 'none') {
-        anyCan = true;
-        break;
-      }
-      if (f.motor.mode === 'fallen' || f.motor.mode === 'getup') {
-        // может подняться — не пат
-        if (f.caps.move !== 'none') {
-          anyCan = true;
-          break;
-        }
-      }
-      // атака по кому-то в досягаемости
+      const canCut = Encounter.hasBlade(f) || this.reachableBlade(f);
+      if (!canCut) continue;
       for (const o of alive) {
         if (o.team === f.team) continue;
-        const reach = (f.weaponProfile()?.reach ?? 0.4) + 0.7;
-        if (f.distTo(o) <= reach && f.caps.hasAttack) {
-          anyCan = true;
+        const reach = (f.weaponProfile()?.reach ?? 0.6) + 0.7;
+        if (f.caps.move !== 'none' || o.caps.move !== 'none' || f.distTo(o) <= reach) {
+          path = true;
           break;
         }
       }
-      if (anyCan) break;
-      if (reachableItem(this.sim, f, 1.0)) {
-        anyCan = true;
-        break;
-      }
+      if (path) break;
     }
-    if (anyCan) {
+    if (path) {
       this.stalemateT = 0;
       return;
     }
     this.stalemateT += dt;
-    if (this.stalemateT >= 3) this.finish('draw', 'Бойцы не могут достать друг друга');
+    if (this.stalemateT >= 3) this.finish('draw', 'Ни у кого нет пути к завершению боя');
+  }
+
+  /** Состав без режущего оружия: на арене лежит запасной клинок, иначе бой зайдёт в тупик. */
+  private ensureSpareBlade(): void {
+    const specs = [this.setup.hero, ...this.setup.waves.flatMap((w) => w.enemies)];
+    const blade = (k: unknown) => k === 'long_sword' || k === 'short_sword';
+    if (specs.some((sp) => blade(sp.equipment.left) || blade(sp.equipment.right))) return;
+    this.sim.spawnItem('long_sword', new Vector3(-0.2, 0.05, -2.2), new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), Math.PI / 2));
   }
 
   private finish(o: Outcome, line: string): void {

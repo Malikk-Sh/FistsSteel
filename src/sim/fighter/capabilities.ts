@@ -12,9 +12,9 @@ export interface CapInput {
   armOk: Record<LimbSide, boolean>;
   legOk: Record<LimbSide, boolean>;
   held: Record<LimbSide, ItemKind | null>;
-  stability: number;
-  /** Необратимая потеря ведущей (оружейной) руки — фиксируется навсегда. */
-  mainArmLost: boolean;
+  /** Конечности, которые остались прикреплены (отделение необратимо, дробящее отключение — временно). */
+  armAttached?: Record<LimbSide, boolean>;
+  legAttached?: Record<LimbSide, boolean>;
 }
 
 export interface CapResult {
@@ -40,11 +40,13 @@ export function isWeapon(k: ItemKind | null): boolean {
 }
 
 /**
- * Правила стойкости (раздел 06). Сначала применяются все повреждения, затем —
- * движение, экипировка, доступные атаки и итоговый исход.
+ * Возможности бойца без очков здоровья. Сначала применяются все повреждения, затем — движение,
+ * экипировка и доступные атаки. Выбытие — только когда отсечения лишили бойца всех способов
+ * атаковать и вернуть атаку (кулак, оружие, удар ногой, сброс щита, подбор). Падение, шаткость,
+ * потеря меча и временное дробящее отключение конечности бой не завершают.
+ * Стойкость влияет на качество функций (скорость подъёма, подбор, действия с земли), а не на выбытие.
  */
 export function evaluateCapabilities(c: CapInput): CapResult {
-  const R = c.resilience;
   const armsN = SIDES.filter((s) => c.armOk[s]).length;
   const legsN = SIDES.filter((s) => c.legOk[s]).length;
 
@@ -64,29 +66,24 @@ export function evaluateCapabilities(c: CapInput): CapResult {
       if (!freeHand) freeHand = s;
     }
   }
-  const kick: CapResult['kick'] = R >= 2 && armsN === 0 && legsN >= 1 ? (legsN === 2 ? 'standing' : 'low') : 'none';
-  const canDropShield = R >= 2 && shieldHand !== null;
+  // без рук — удар ногой: стоя на двух, низкий толчок с одной
+  const kick: CapResult['kick'] = armsN === 0 && legsN >= 1 ? (legsN === 2 ? 'standing' : 'low') : 'none';
+  const canDropShield = shieldHand !== null;
 
   let move: MoveMode;
   if (legsN === 2) move = 'walk';
-  else if (legsN === 1) move = R >= 1 ? 'hop' : 'none';
-  else move = R >= 2 && armsN >= 1 ? 'crawl' : 'none';
+  else if (legsN === 1) move = 'hop';
+  else move = armsN >= 1 ? 'crawl' : 'none';
 
   const hasAttack = weaponHand !== null || fistHands.length > 0 || kick !== 'none';
   const base = { move, weaponHand, shieldHand, fistHands, kick, freeHand, canDropShield, hasAttack };
-
-  if (c.stability <= 0) return { status: 'out', reason: 'исчерпал устойчивость корпуса', ...base, move: 'none' };
-  if (armsN === 0 && legsN === 0) return { status: 'out', reason: 'лишился рук и ног', ...base, move: 'none' };
-  if (c.specialist && R === 0 && c.mainArmLost) {
-    return { status: 'surrendered', reason: 'потерял оружейную руку и сдался', ...base };
-  }
-  if (R === 0 && legsN < 2) return { status: 'out', reason: 'потерял опору', ...base, move: 'none' };
-  if (R === 1 && legsN === 0) return { status: 'out', reason: 'потерял обе ноги', ...base, move: 'none' };
-  if (armsN === 0 && R <= 1) return { status: 'surrendered', reason: 'лишился рук и сдался', ...base };
-  if (!hasAttack) {
-    // Способ восстановить атаку: ветеран сбрасывает щит.
-    if (canDropShield) return { status: 'active', reason: '', ...base };
-    return { status: 'surrendered', reason: 'лишился всех атак и сдался', ...base };
-  }
+  void c.resilience;
+  void c.specialist;
+  // Необратимо — только отделение. Пока есть прикреплённая рука или нога, атака возможна или вернётся
+  // (кулак, удар ногой, сброс щита, восстановление после дробящего удара).
+  const armAtt = c.armAttached ?? c.armOk;
+  const legAtt = c.legAttached ?? c.legOk;
+  const anyLimb = SIDES.some((s) => armAtt[s]) || SIDES.some((s) => legAtt[s]);
+  if (!anyLimb) return { status: 'out', reason: 'лишился всех способов атаковать', ...base, move: 'none' };
   return { status: 'active', reason: '', ...base };
 }
