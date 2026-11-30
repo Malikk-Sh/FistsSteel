@@ -28,6 +28,16 @@ export class PhysicsWorld {
   readonly eventQueue: RAPIER.EventQueue;
   readonly arena: ArenaGeom;
   private disposed = false;
+  groundCollider!: RAPIER.Collider;
+
+  /** Фактический контакт коллайдера с полом (по многообразиям контактов последнего шага). */
+  touchesGround(c: RAPIER.Collider): boolean {
+    let hit = false;
+    this.world.contactPair(this.groundCollider, c, (m) => {
+      if (m.numContacts() > 0) hit = true;
+    });
+    return hit;
+  }
 
   constructor(arena: ArenaGeom) {
     this.arena = arena;
@@ -38,7 +48,7 @@ export class PhysicsWorld {
 
     // Земля.
     const ground = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(0, -0.5, 0));
-    this.world.createCollider(
+    this.groundCollider = this.world.createCollider(
       RAPIER.ColliderDesc.cuboid(40, 0.5, 40).setFriction(0.9).setRestitution(0).setCollisionGroups(GROUND_GROUPS),
       ground,
     );

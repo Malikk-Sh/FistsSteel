@@ -134,6 +134,8 @@ export class Fighter {
     return { L: this.hands.L?.profile.kind ?? null, R: this.hands.R?.profile.kind ?? null };
   }
 
+  /** Бой окончен: новые атаки и отбивы не принимаются. */
+  combatOver = false;
   /** Стендовое обездвиживание (кнопка события): передвижение недоступно. */
   immobile = false;
   /** Стендовая мишень: устойчивость корпуса не расходуется, части не отделяются. */
@@ -295,13 +297,22 @@ export class Fighter {
 
   /** Обновление перед физическим шагом. */
   prePhysics(dt: number, t: number): void {
+    if (this.combatOver) {
+      this.intent.attack = null;
+      this.intent.parry = false;
+      this.intent.pickup = false;
+    }
     this.motor.update(dt, t);
     this.arms.update(dt, t);
     this.holdArms(dt);
     servoItem(this, 'L', dt);
     servoItem(this, 'R', dt);
     // Лёжа мышцы только внутренние: они меняют позу, но не двигают тело как целое.
-    this.rag.tuning.reaction = this.motor.mode === 'stand' ? 0 : 1;
+    // стоя корпус держит опорное управление; при подъёме мышцы корпуса внутренние, ноги — опорные
+    this.rag.tuning.reaction = this.motor.mode === 'stand' || this.motor.mode === 'getup' ? 0 : 1;
+    this.rag.tuning.reactionLegs = this.motor.mode === 'getup' ? 0 : undefined;
+    const m = this.motor.mode;
+    this.rag.tuning.reducedInertia = m === 'getup' || m === 'down' || (m === 'fallen' && !this.arms.kickActive) || this.status !== 'active';
     this.rag.applyMuscles(dt);
     for (const s of ['L', 'R'] as LimbSide[]) {
       const it = this.hands[s];

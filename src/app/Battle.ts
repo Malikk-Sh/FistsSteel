@@ -140,6 +140,14 @@ export class Battle {
       this.replayIndex++;
       return;
     }
+    if (this.enc.outcome) {
+      // после исхода ввод героя не управляет боем
+      this.input.drain(this.cmdBuf);
+      it.active = false;
+      it.mag = 0;
+      it.armed = false;
+      return;
+    }
     const s = this.input.state;
     it.active = s.active;
     it.mag = s.active ? s.mag : 0;

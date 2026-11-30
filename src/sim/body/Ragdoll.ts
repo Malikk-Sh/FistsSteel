@@ -55,6 +55,7 @@ const _L = new Vector3();
 const _P = new Vector3();
 const _pivot = new Vector3();
 const _axis = new Vector3();
+const _axis2 = new Vector3();
 const _q = new Quaternion();
 const _qd = new Quaternion();
 const _sym = new Sym3();
@@ -62,6 +63,10 @@ const _sym = new Sym3();
 export interface MuscleTuning {
   /** Доля реактивного момента, передаваемая родителю (1 — полностью внутренняя мышца). */
   reaction: number;
+  /** Приведённая инерция для стыков с реакцией (пассивное лежание, подъём): гасит раскачку лёгкого таза. */
+  reducedInertia?: boolean;
+  /** Отдельная доля реакции для ног (если задана). */
+  reactionLegs?: number;
   /** Скорость отслеживания желаемой угловой скорости, 1/с. */
   damping?: number;
 }
@@ -222,7 +227,12 @@ export class Ragdoll {
     _q.copy(s.cache.rot).invert();
     _qd.multiply(_q);
     rotVecFromQuat(_qd, _e);
-    _w.subVectors(s.cache.ang, p.cache.ang);
+    // С реакцией на родителя берём живые скорости: импульсы предыдущих стыков в этом же проходе
+    // уже изменили их (последовательный решатель). Без реакции — кэш шага, как прежде.
+    if (this.reactionFor(s.id) > 0) {
+      const wa = s.cache.body.angvel(), wb = p.cache.body.angvel();
+      _w.set(wa.x - wb.x, wa.y - wb.y, wa.z - wb.z);
+    } else _w.subVectors(s.cache.ang, p.cache.ang);
     if (s.def.jointType === 'hinge') {
       _axis.copy(s.hingeAxis).applyQuaternion(p.cache.rot);
       const ea = _e.dot(_axis);
@@ -247,7 +257,32 @@ export class Ragdoll {
     const gain = 1 - Math.exp(-(this.tuning.damping ?? 48) * dt);
     if (eMag > 1e-6) _dw.copy(_e).multiplyScalar(wd / eMag).sub(_w).multiplyScalar(gain);
     else _dw.copy(_w).multiplyScalar(-gain);
+    // С реакцией на родителя относительная скорость меняется и за счёт родителя:
+    // берём приведённую инерцию, иначе лёгкий таз под тяжёлым поддеревом раскачивается (рывки лёжа).
+    const react = this.reactionFor(s.id);
+    if (p && react > 0 && this.tuning.reducedInertia && _dw.lengthSq() > 1e-12) {
+      _axis2.copy(_dw).normalize();
+      const Ip = Math.max(this.bodyInertiaAbout(p.cache, _axis2, s.id), 1e-4);
+      const Is = Math.max(this.subtreeInertiaAlong(s.id, _axis2), 1e-4);
+      _dw.multiplyScalar(Ip / (Ip + Is * react));
+    }
     this.rotateSubtree(s.id, p, _dw, strength * dt);
+  }
+
+  reactionFor(id: SegId): number {
+    if (this.tuning.reactionLegs !== undefined && (id.startsWith('thigh') || id.startsWith('shin') || id.startsWith('foot'))) return this.tuning.reactionLegs;
+    return this.tuning.reaction;
+  }
+
+  /** Момент инерции одного тела относительно оси dir через стык сегмента id. */
+  bodyInertiaAbout(b: BodyCache, dir: Vector3, id: SegId): number {
+    this.jointWorld(id, _pivot);
+    _sym.reset();
+    b.addWorldInertia(_sym);
+    _sym.mulVec(dir, _ang);
+    _r.subVectors(b.com, _pivot);
+    _lin.crossVectors(dir, _r);
+    return dir.dot(_ang) + b.mass * _lin.lengthSq();
   }
 
   /** Момент инерции поддерева относительно оси dir через стык. */
@@ -298,8 +333,9 @@ export class Ragdoll {
       b.body.applyTorqueImpulse(_ang, true);
       b.body.applyImpulse(_lin, true);
     }
-    if (parent && this.tuning.reaction > 0) {
-      const k = -scale * this.tuning.reaction;
+    const react = this.reactionFor(id);
+    if (parent && react > 0) {
+      const k = -scale * react;
       _P.multiplyScalar(k);
       _L.multiplyScalar(k);
       parent.cache.body.applyImpulseAtPoint(_P, _pivot, true);

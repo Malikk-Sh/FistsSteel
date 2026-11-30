@@ -232,7 +232,7 @@ export class AIBrain {
     if (f.motor.mode === 'fallen' || f.motor.mode === 'getup') {
       this.armed = false;
       this.pendingAttack = null;
-      if (f.motor.mode === 'fallen' && f.caps.kick === 'low' && dist < 1.05 && this.allowAttack && t >= this.attackEnd) {
+      if (f.motor.mode === 'fallen' && f.caps.kick === 'low' && dist < 1.2 && this.allowAttack && t >= this.attackEnd) {
         f.intent.attack = 'center';
         this.attackEnd = t + 1.0;
       }
