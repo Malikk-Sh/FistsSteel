@@ -354,6 +354,8 @@ export class Arms {
       this.clearBuffer();
       if (this.wState !== 'guard' && this.wState !== 'recover') this.setW('guard', 0.3);
       this.fState = 'guard';
+      // при подъёме оружие держится у бедра остриём вниз: тяжёлая головка не раскачивает корпус
+      if (mode === 'getup' && f.status === 'active') this.carryWeapon();
       return;
     }
     const caps = f.caps;
@@ -953,6 +955,26 @@ export class Arms {
       rag.seg[fa].muscleScale = Math.max(0.35, g.strength) * armK;
       rag.seg[hd].muscleScale = g.strength * wristK;
     }
+  }
+
+  private carryWeapon(): void {
+    const f = this.f;
+    const h = f.caps.weaponHand;
+    if (!h || !f.hands[h]) return;
+    const g = this.goals[h];
+    const sh = f.rag.jointWorld(ARM_CHAIN[h][0], _v1);
+    const yaw = f.motor.heading;
+    const R = quatFromYaw(yaw, _q1);
+    _v2.set(sideSign(h) * 0.12, 0, 0.12).applyQuaternion(R);
+    g.pos.set(sh.x + _v2.x, Math.max(0.15, sh.y - 0.45), sh.z + _v2.z);
+    _d.set(0, -1, 0);
+    _n.set(1, 0, 0).applyQuaternion(R);
+    _e.crossVectors(_n, _d).normalize();
+    quatFromBasis(_n, _d, _e, _qw);
+    g.rot.copy(_qw).multiply(GRIP_FRAME_INV);
+    g.strength = 0.4;
+    g.set = true;
+    this.applyGoals();
   }
 
   private limpArms(tone: number): void {
