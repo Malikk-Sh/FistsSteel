@@ -198,47 +198,102 @@ describe('Три результата контакта: реальный кон�
   });
 });
 
-describe('Правый стик: ручное ведение и правила контакта', () => {
+describe('Правый стик: кончик клинка по экрану, ручное ведение и правила контакта', () => {
   function stick(f: Fighter, x: number, y: number): void {
     f.intent.aimActive = true;
     f.intent.aimX = x;
     f.intent.aimY = y;
   }
+  /** Экранные оси камеры игры (смотрит вдоль −Z, наклон 32°): вправо = +X, вверх = (0, cos, −sin). */
+  const P = (32 * Math.PI) / 180;
+  const screen = (d: Vector3) => ({ x: d.x, y: d.y * Math.cos(P) - d.z * Math.sin(P) });
 
-  it('центр стика: поза держится, инерция гасится, касание без наклона не запускает дугу', () => {
+  it('при любом развороте бойца: вправо — вправо, вверх — вверх, диагональ — косо по экрану', () => {
+    for (const yaw of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
+      const sim = newSim(1);
+      const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(), yaw, 0, true);
+      run(sim, 1);
+      const tip = hero.hands.R!.tip;
+      const move = (x: number, y: number, dur: number) => {
+        const p0 = tip.clone();
+        run(sim, dur, () => stick(hero, x, y));
+        const d = screen(tip.clone().sub(p0));
+        run(sim, 0.3, () => stick(hero, 0, 0));
+        return d;
+      };
+      move(0, -0.6, 0.45);
+      // по дуге предела руки ход может слегка изгибаться, но остаётся в основном в направлении команды
+      const r = move(1, 0, 0.35);
+      expect(r.x).toBeGreaterThan(0.6);
+      expect(Math.abs(r.y)).toBeLessThan(r.x);
+      const u = move(0, 1, 0.35);
+      expect(u.y).toBeGreaterThan(0.2);
+      expect(Math.abs(u.x)).toBeLessThan(u.y);
+      const dg = move(0.7, -0.7, 0.35);
+      expect(dg.x).toBeGreaterThan(0.3);
+      expect(dg.y).toBeLessThan(-0.3);
+      const l = move(-1, 0, 0.35);
+      expect(l.x).toBeLessThan(-0.5);
+      sim.dispose();
+    }
+  });
+
+  it('две обратные дуги одним касанием — два эпизода, на месте и на ходу; малый наклон прицеливает без дуги', () => {
+    for (const walk of [false, true]) {
+      const sim = newSim(2);
+      const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(), 0, 0, true);
+      run(sim, 0.8);
+      const each = (x: number, y: number) => () => {
+        if (walk) setMove(hero, 0, -1, 0.6);
+        stick(hero, x, y);
+      };
+      // прицеливание малым наклоном: кончик идёт, дуги нет
+      const a0 = hero.arms.arcsStarted;
+      run(sim, 0.5, each(0, -0.3));
+      run(sim, 0.5, each(0.3, 0));
+      expect(hero.arms.arcsStarted - a0).toBe(0);
+      // одним касанием: вправо, сразу обратно влево
+      const a1 = hero.arms.arcsStarted;
+      run(sim, 0.3, each(1, 0));
+      run(sim, 0.35, each(-1, -0.2));
+      expect(hero.arms.arcsStarted - a1).toBe(2);
+      sim.dispose();
+    }
+  });
+
+  it('удар с первого движения: касание и сразу сильный наклон начинают дугу без ожидания', () => {
     const sim = newSim(2);
     const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(), 0, 0, true);
-    run(sim, 0.6);
-    stick(hero, 0, -0.8);
-    run(sim, 0.3);
-    stick(hero, 0, 0);
-    const u0 = hero.arms.manualU, v0 = hero.arms.manualV;
-    const arcs0 = hero.arms.arcsStarted;
-    run(sim, 1.0);
-    expect(hero.arms.manualU).toBeCloseTo(u0, 5);
-    expect(hero.arms.manualV).toBeCloseTo(v0, 5);
-    expect(hero.hands.R!.tipSpeed).toBeLessThan(1.2);
-    expect(hero.arms.arcsStarted).toBe(arcs0);
+    run(sim, 0.8);
+    const a0 = hero.arms.arcsStarted;
+    let first = -1;
+    const t0 = sim.time;
+    run(sim, 0.3, () => {
+      stick(hero, 1, -0.3);
+      if (first < 0 && hero.arms.arcsStarted > a0) first = sim.time - t0;
+    });
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThan(0.15);
     sim.dispose();
   });
 
-  it('при ходьбе: медленное подведение кромки без дуги, затем две сильные дуги одним касанием — два эпизода', () => {
+  it('отпускание: цель кончика привязывается к текущей позе, остаточное движение гаснет, дуг нет', () => {
     const sim = newSim(2);
     const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(), 0, 0, true);
     run(sim, 0.6);
+    stick(hero, 1, 0);
+    run(sim, 0.25);
+    hero.intent.aimActive = false;
+    hero.intent.aimX = 0;
+    run(sim, 1 / 60);
+    const T = hero.arms.tipTargetWorld();
+    // цель — у фактического кончика в момент отпускания, а не у далёкой командной точки
+    expect(T.distanceTo(hero.hands.R!.tip)).toBeLessThan(0.45);
     const arcs0 = hero.arms.arcsStarted;
-    const seq: [number, number, number][] = [[0, -0.3, 0.8], [0.3, 0, 0.6], [0, 0, 0.3], [1, 0, 0.4], [0, 0, 0.25], [-1, -0.4, 0.4], [0, 0, 0.3]];
-    const after: number[] = [];
-    for (const [x, y, dur] of seq) {
-      run(sim, dur, () => {
-        setMove(hero, 0, -1, 0.6);
-        stick(hero, x, y);
-      });
-      after.push(hero.arms.arcsStarted - arcs0);
-    }
-    // подведение малым наклоном дуг не создаёт
-    expect(after[1]).toBe(0);
-    expect(hero.arms.arcsStarted - arcs0).toBe(2);
+    run(sim, 0.8);
+    expect(hero.hands.R!.tipSpeed).toBeLessThan(1.2);
+    expect(hero.hands.R!.tip.distanceTo(T)).toBeLessThan(0.35);
+    expect(hero.arms.arcsStarted).toBe(arcs0);
     sim.dispose();
   });
 
@@ -256,7 +311,7 @@ describe('Правый стик: ручное ведение и правила �
     sim.dispose();
   });
 
-  it('после отбива ручное управление продолжается из фактической позы клинка', () => {
+  it('после отбива цель кончика привязывается к тому месту, куда клинок ушёл, и стик ведёт его дальше', () => {
     const sim = newSim(2);
     const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(), 0, 0, true);
     run(sim, 0.6);
@@ -265,23 +320,19 @@ describe('Правый стик: ручное ведение и правила �
     hero.arms.onParried(sim.time);
     hero.intent.aimActive = false;
     run(sim, 0.8);
-    // снова касание: точка управления привязывается к фактическому клинку, а не к старой цели
     stick(hero, 0, 0);
     run(sim, 0.1);
-    const it = hero.hands.R!;
-    const actual = new Vector3(0, 1, 0).applyQuaternion(it.cache.rot);
-    const want = (hero.arms as unknown as { poseBladeDir(p: unknown, o: Vector3): Vector3 }).poseBladeDir(hero.arms.manualPose(hero.arms.manualU, hero.arms.manualV, 1), new Vector3());
-    expect(Math.acos(Math.max(-1, Math.min(1, actual.dot(want))))).toBeLessThan(0.6);
-    // и стик продолжает вести клинок
-    const u0 = hero.arms.manualU;
-    stick(hero, -1, 0);
-    run(sim, 0.2);
-    expect(Math.abs(hero.arms.manualU - u0)).toBeGreaterThan(0.2);
+    const tip = hero.hands.R!.tip;
+    expect(hero.arms.tipTargetWorld().distanceTo(tip)).toBeLessThan(0.3);
+    const x0 = tip.x;
+    stick(hero, 1, 0);
+    run(sim, 0.25);
+    expect(hero.hands.R!.tip.x - x0).toBeGreaterThan(0.3);
     sim.dispose();
   });
 
-  it('одна и та же запись стика: молот заметно медленнее меча, кисть откликается рано', () => {
-    const res: Record<string, { hand: number; half: number }> = {};
+  it('одна и та же запись стика: кончик молота разгоняется медленнее, чем у меча, кисть откликается рано', () => {
+    const res: Record<string, { hand: number; peak: number; path: number }> = {};
     for (const w of ['long_sword', 'hammer'] as const) {
       const sim = newSim(1);
       const hero = sim.addFighter(heroSpec(w), new Vector3(), 0, 0, true);
@@ -291,22 +342,28 @@ describe('Правый стик: ручное ведение и правила �
       const it = hero.hands.R!;
       const hand = hero.rag.seg.handR.cache;
       const hand0 = hand.pos.clone();
-      const dir0 = new Vector3(0, 1, 0).applyQuaternion(it.cache.rot);
-      let tHand = -1, tHalf = -1;
+      const x0 = it.tip.x;
+      let tHand = -1, peak = 0;
+      const win: number[] = [];
       const t0 = sim.time;
-      run(sim, 0.6, () => {
-        stick(hero, -1, 0);
+      run(sim, 0.45, () => {
+        stick(hero, 1, 0);
         if (tHand < 0 && hand.pos.distanceTo(hand0) >= 0.03) tHand = sim.time - t0;
-        const d = new Vector3(0, 1, 0).applyQuaternion(it.cache.rot);
-        if (tHalf < 0 && Math.acos(Math.max(-1, Math.min(1, d.dot(dir0)))) >= Math.PI / 4) tHalf = sim.time - t0;
+        win.push(it.tipSpeed);
+        if (win.length > 3) win.shift();
+        if (win.length === 3) peak = Math.max(peak, (win[0] + win[1] + win[2]) / 3);
       });
-      res[w] = { hand: tHand, half: tHalf };
+      res[w] = { hand: tHand, peak, path: it.tip.x - x0 };
       sim.dispose();
     }
-    expect(res.long_sword.half).toBeGreaterThan(0);
-    expect(res.hammer.half).toBeGreaterThan(res.long_sword.half * 1.25);
+    // та же команда «вправо»: оба кончика идут вправо по экрану, молот разгоняется заметно медленнее
+    expect(res.long_sword.path).toBeGreaterThan(0.5);
+    expect(res.hammer.path).toBeGreaterThan(0.3);
+    expect(res.hammer.peak).toBeLessThan(res.long_sword.peak * 0.85);
     expect(res.hammer.hand).toBeGreaterThan(0);
     expect(res.hammer.hand).toBeLessThan(0.15);
     expect(res.long_sword.hand).toBeLessThan(0.15);
   });
+
+
 });

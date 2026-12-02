@@ -15,6 +15,8 @@ export interface EncounterSetup {
   seed: number;
   /** Стенд: без ИИ у противников. */
   passiveEnemies?: boolean;
+  /** Пустая тренировка: без соперника и без исхода боя. */
+  practice?: boolean;
 }
 
 /**
@@ -125,6 +127,8 @@ export class Encounter {
       if (!this.outcomeReady && t - this.outcomeAt >= this.outcomeDelay) this.outcomeReady = true;
       return;
     }
+    // пустая тренировка: исхода нет
+    if (this.setup.practice) return;
     const heroAlive = this.hero.status === 'active';
     const enemiesAlive = this.enemies.filter((e) => e.status === 'active').length;
     const lastWave = this.waveIndex >= this.setup.waves.length - 1;
@@ -205,6 +209,7 @@ export class Encounter {
 
   /** Состав без режущего оружия: на арене лежит запасной клинок, иначе бой зайдёт в тупик. */
   private ensureSpareBlade(): void {
+    if (this.setup.practice) return;
     const specs = [this.setup.hero, ...this.setup.waves.flatMap((w) => w.enemies)];
     const blade = (k: unknown) => k === 'long_sword' || k === 'short_sword';
     if (specs.some((sp) => blade(sp.equipment.left) || blade(sp.equipment.right))) return;

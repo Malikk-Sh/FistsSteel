@@ -164,6 +164,11 @@ export class Battle {
     it.aimActive = armed && a.active;
     it.aimX = it.aimActive ? a.dx * a.mag : 0;
     it.aimY = it.aimActive ? -a.dy * a.mag : 0;
+    // экранное «вправо» — правая ось камеры на полу: кончик идёт вправо по экрану при любом развороте бойца
+    const cm = this.renderer.rig.camera.matrixWorld.elements;
+    const crl = Math.hypot(cm[0], cm[2]);
+    it.aimRX = crl > 1e-6 ? cm[0] / crl : 1;
+    it.aimRZ = crl > 1e-6 ? cm[2] / crl : 0;
     it.armed = !armed && this.input.armed;
     // одноразовые команды: по одной каждого вида за тик, быстрый тап между тиками не теряется
     for (const c of this.input.drain(this.cmdBuf)) {

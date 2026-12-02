@@ -238,6 +238,23 @@ describe('Правый стик оружия: непрерывный векто�
     expect(r.drain().filter((c) => c.kind === 'attack' || c.kind === 'parry').length).toBe(0);
   });
 
+  it('центр команды под пальцем и у края экрана: касание вектора не даёт', () => {
+    const r = recStick();
+    // правый стик у самого края
+    r.down({ id: 5, x: 840, y: 386, t: 0 });
+    expect(r.aim.cx).toBe(840);
+    expect(r.aim.cy).toBe(386);
+    expect(r.aim.mag).toBe(0);
+    r.move({ id: 5, x: 840, y: 386, t: 16 });
+    expect(r.aim.mag).toBe(0);
+    r.move({ id: 5, x: 830, y: 386, t: 32 });
+    expect(r.aim.dx).toBeLessThan(-0.99);
+    // левый стик у края — тоже без мгновенного хода
+    r.down({ id: 6, x: 3, y: 388, t: 40 });
+    expect(r.stick.cx).toBe(3);
+    expect(r.stick.mag).toBe(0);
+  });
+
   it('мёртвая зона и подтягивание центра за далёким пальцем', () => {
     const r = recStick();
     r.down({ id: 5, x: 650, y: 220, t: 0 });
