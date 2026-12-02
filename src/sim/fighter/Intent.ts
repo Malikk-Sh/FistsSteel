@@ -33,6 +33,9 @@ export interface Intent {
   aimY: number;
   /** Палец лежит на правом стике (ручное управление включено). */
   aimActive: boolean;
+  /** Правая ось экрана (камеры) на полу, мир: экранное «вправо» ведёт кончик сюда. */
+  aimRX: number;
+  aimRZ: number;
   /** Импульсный запрос подбора (тап «Взять»). */
   pickup: boolean;
   /** Удержание «Бросить» завершено (400 мс). */
@@ -40,7 +43,7 @@ export interface Intent {
 }
 
 export function makeIntent(): Intent {
-  return { active: false, dir: new Vector3(0, 0, 1), mag: 0, attack: null, parry: false, armed: false, aimX: 0, aimY: 0, aimActive: false, pickup: false, drop: false };
+  return { active: false, dir: new Vector3(0, 0, 1), mag: 0, attack: null, parry: false, armed: false, aimX: 0, aimY: 0, aimActive: false, aimRX: 1, aimRZ: 0, pickup: false, drop: false };
 }
 
 export function copyIntent(dst: Intent, src: Intent): Intent {
@@ -53,6 +56,8 @@ export function copyIntent(dst: Intent, src: Intent): Intent {
   dst.aimX = src.aimX;
   dst.aimY = src.aimY;
   dst.aimActive = src.aimActive;
+  dst.aimRX = src.aimRX;
+  dst.aimRZ = src.aimRZ;
   dst.pickup = src.pickup;
   dst.drop = src.drop;
   return dst;
@@ -76,9 +81,11 @@ export interface IntentFrame {
   k?: AttackDir;
   p?: 1;
   r?: 1;
-  /** Правый стик (если палец на стике). */
+  /** Правый стик (если палец на стике) и правая ось экрана на полу (если не +X). */
   ax?: number;
   ay?: number;
+  rx?: number;
+  rz?: number;
   u?: 1;
   d?: 1;
 }
@@ -95,6 +102,10 @@ export function intentToFrame(i: Intent): IntentFrame {
   if (i.aimActive) {
     fr.ax = Math.round(i.aimX * 1000) / 1000;
     fr.ay = Math.round(i.aimY * 1000) / 1000;
+    if (Math.abs(i.aimRX - 1) > 1e-3 || Math.abs(i.aimRZ) > 1e-3) {
+      fr.rx = Math.round(i.aimRX * 1000) / 1000;
+      fr.rz = Math.round(i.aimRZ * 1000) / 1000;
+    }
   }
   if (i.pickup) fr.u = 1;
   if (i.drop) fr.d = 1;
@@ -121,6 +132,8 @@ export function frameToIntent(fr: IntentFrame | undefined, i: Intent): Intent {
   i.aimActive = fr.ax !== undefined;
   i.aimX = fr.ax ?? 0;
   i.aimY = fr.ay ?? 0;
+  i.aimRX = fr.rx ?? 1;
+  i.aimRZ = fr.rz ?? 0;
   i.pickup = fr.u === 1;
   i.drop = fr.d === 1;
   return i;

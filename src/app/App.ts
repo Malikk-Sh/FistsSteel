@@ -37,6 +37,8 @@ export interface TrainingConfig {
   heroDominant: 'left' | 'right';
   passive: boolean;
   arena: ArenaId;
+  /** Пустая тренировка: без соперника, проверка управления. */
+  empty: boolean;
 }
 
 export class App {
@@ -59,7 +61,7 @@ export class App {
   private menuAcc = 0;
   private trainingCfg: TrainingConfig = {
     behavior: 'swordsman', resilience: 0, left: '', right: 'long_sword', armorChest: false, armorPauldronL: false,
-    armorPauldronR: false, dominant: 'right', heroDominant: 'right', passive: false, arena: 'yard',
+    armorPauldronR: false, dominant: 'right', heroDominant: 'right', passive: false, arena: 'yard', empty: false,
   };
   private benchEl: HTMLElement | null = null;
   /** Неудачи подряд по боям в текущей сессии. */
@@ -109,8 +111,9 @@ export class App {
     const tr = this.params.get('training');
     if (m) this.startMission(Number(m));
     else if (tr !== null) {
-      // ?training[=боец]&arena=…&passive=1 — сразу тренировочная дуэль (проверки и запись)
+      // ?training[=боец|none]&arena=…&passive=1 — сразу тренировочная дуэль или пустая тренировка
       const c = this.trainingCfg;
+      c.empty = tr === 'none';
       if (tr && tr in BEHAVIORS && tr !== 'hero') c.behavior = tr as Behavior;
       const ar = this.params.get('arena');
       if (ar === 'yard' || ar === 'foundry' || ar === 'terrace') c.arena = ar;
@@ -275,7 +278,7 @@ export class App {
     const el = h('div', { class: 'screen menu' },
       h('div', { class: 'brand' },
         h('div', { class: 'title' }, 'FistsSteel'),
-        h('div', { class: 'subtitle' }, 'Левый стик — ходьба. Правый стик ведёт клинок: наклон задаёт скорость и направление. «Отбив» — защита.'),
+        h('div', { class: 'subtitle' }, 'Левый стик — ходьба. Правый стик ведёт кончик клинка по экрану: слабый наклон целит, сильный разгоняет. «Отбив» — защита.'),
       ),
       h('div', { class: 'menu-buttons' },
         button(started ? `Продолжить · бой ${String(next).padStart(2, '0')}` : 'Начать', 'btn accent', () => this.startMission(next)),
@@ -419,7 +422,7 @@ export class App {
       h('div', { class: 'keys' },
         h('b', {}, 'Клавиатура и мышь'),
         h('div', {}, 'WASD / стрелки — ходьба, Shift — медленно'),
-        h('div', {}, 'I / J / K / L — правый стик: вести клинок (с Shift — медленно, подвести кромку)'),
+        h('div', {}, 'I / J / K / L — правый стик: вести кончик клинка по экрану (с Shift — медленно, прицелиться)'),
         h('div', {}, 'F — удар по шаблону, R / V — высокий / низкий, Q / T — слева / справа'),
         h('div', {}, 'Пробел или правая кнопка мыши — отбив, E — взять (удержать — бросить), Esc — пауза'),
         h('div', {}, 'Мышь в правой половине: протяжка — стик клинка; без оружия щелчок — удар, протяжка — направление')),
@@ -457,6 +460,7 @@ export class App {
           h('div', { class: 'row between', style: 'margin-top:6px' }, 'Правая рука', sel(items, () => c.right, (v) => (c.right = v))),
           h('div', { class: 'row between', style: 'margin-top:6px' }, 'Ведущая рука', sel([['right', 'правая'], ['left', 'левая']] as ['left' | 'right', string][], () => c.dominant, (v) => (c.dominant = v))),
           chk('Пассивный (без ИИ)', () => c.passive, (v) => (c.passive = v)),
+          chk('Пустая тренировка (без соперника)', () => c.empty, (v) => (c.empty = v)),
         ),
         h('div', {},
           h('h3', {}, 'Броня по зонам'),
@@ -494,7 +498,10 @@ export class App {
     const c = this.trainingCfg;
     const cfg: BattleConfig = {
       arena: c.arena, label: 'Тренировка', training: true,
-      setup: { hero: this.heroSpec(c.heroDominant), waves: [{ enemies: [this.trainingSpec()] }], maxAttackers: 1, seed: 7, passiveEnemies: c.passive },
+      setup: {
+        hero: this.heroSpec(c.heroDominant), waves: [{ enemies: c.empty ? [] : [this.trainingSpec()] }], maxAttackers: 1, seed: 7,
+        passiveEnemies: c.passive, practice: c.empty,
+      },
     };
     this.beginBattle(cfg);
     this.buildBench();

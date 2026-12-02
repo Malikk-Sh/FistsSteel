@@ -36,8 +36,13 @@ export interface HudCallbacks {
 
 const ARROW: Record<AttackDir, string> = { center: '•', high: '↑', low: '↓', left: '←', right: '→' };
 
+/** Нарисованный круг стика не выходит за край экрана (центр команды при этом остаётся под пальцем). */
+function clampDraw(v: number, r: number, max: number): number {
+  return Math.min(Math.max(v, r), max - r);
+}
+
 /**
- * HUD альбомного боя: слева — плавающий джойстик, справа — зона удара (тап / свайп),
+ * HUD альбомного боя: слева — плавающий джойстик, справа — стик клинка (без оружия — зона жестов),
  * кнопка отбива у правого большого пальца и контекстное действие «Взять / Бросить».
  * Режим для левшей зеркально меняет размещение.
  */
@@ -154,7 +159,7 @@ export class Hud {
     this.aimDir = h('div', { class: 'dir' });
     this.aimBase = h('div', { class: 'base' }, this.aimDir);
     this.aimKnob = h('div', { class: 'knob' });
-    this.aim = h('div', { id: 'aimstick', class: 'idle hidden' }, this.aimBase, this.aimKnob, h('div', { class: 'cap' }, 'наклон — вести клинок · сильнее — быстрее дуга'));
+    this.aim = h('div', { id: 'aimstick', class: 'idle hidden' }, this.aimBase, this.aimKnob, h('div', { class: 'cap' }, 'наклон ведёт кончик по экрану · сильнее — быстрее'));
     parent.append(this.root, this.stick, this.atk, this.aim);
   }
 
@@ -236,12 +241,14 @@ export class Hud {
     // джойстик
     if (stick.active && rec.moveId !== null) {
       this.stick.classList.remove('idle');
-      this.stickBase.style.left = `${stick.cx}px`;
-      this.stickBase.style.top = `${stick.cy}px`;
+      // центр команды под пальцем; нарисованный круг сдвигается внутрь экрана
+      const bx = clampDraw(stick.cx, 60, W), by = clampDraw(stick.cy, 60, Hh);
+      this.stickBase.style.left = `${bx}px`;
+      this.stickBase.style.top = `${by}px`;
       const R = 42;
       const dx = stick.dx * stick.mag * R, dy = stick.dy * stick.mag * R;
-      this.stickKnob.style.left = `${stick.cx + dx}px`;
-      this.stickKnob.style.top = `${stick.cy + dy}px`;
+      this.stickKnob.style.left = `${bx + dx}px`;
+      this.stickKnob.style.top = `${by + dy}px`;
     } else {
       this.stick.classList.add('idle');
       const x = this.mirror ? W - 104 : 104;
@@ -260,10 +267,11 @@ export class Hud {
       const R = 44;
       if (s.active) {
         this.aim.classList.remove('idle');
-        this.aimBase.style.left = `${s.cx}px`;
-        this.aimBase.style.top = `${s.cy}px`;
-        this.aimKnob.style.left = `${s.cx + s.dx * s.mag * R}px`;
-        this.aimKnob.style.top = `${s.cy + s.dy * s.mag * R}px`;
+        const bx = clampDraw(s.cx, 62, W), by = clampDraw(s.cy, 62, Hh);
+        this.aimBase.style.left = `${bx}px`;
+        this.aimBase.style.top = `${by}px`;
+        this.aimKnob.style.left = `${bx + s.dx * s.mag * R}px`;
+        this.aimKnob.style.top = `${by + s.dy * s.mag * R}px`;
         // стрелка направления растёт с наклоном: видно, разгоняется ли дуга
         this.aimDir.style.opacity = s.mag > 0.05 ? `${0.35 + 0.65 * s.mag}` : '0';
         this.aimDir.style.transform = `rotate(${Math.atan2(s.dy, s.dx)}rad) scaleX(${0.4 + 0.6 * s.mag})`;

@@ -106,10 +106,9 @@ export class TwoThumb {
       if (this.moveId !== null) return null; // второй палец в зоне движения не перехватывает джойстик
       this.moveId = p.id;
       const s = this.stick;
-      const R = this.stickRadius();
-      // база не уходит за край экрана
-      s.cx = Math.min(Math.max(p.x, R * 0.8), this.width - R * 0.8);
-      s.cy = Math.min(Math.max(p.y, R * 0.8), this.height - R * 0.8);
+      // центр команды — под пальцем (нарисованный круг HUD может быть сдвинут внутрь экрана)
+      s.cx = p.x;
+      s.cy = p.y;
       s.x = p.x;
       s.y = p.y;
       s.active = true;
@@ -122,9 +121,9 @@ export class TwoThumb {
     if (this.rightMode === 'stick') {
       // новое касание само по себе удар не запускает: только ставит центр стика
       const a = this.aim;
-      const R = this.aimRadius;
-      a.cx = Math.min(Math.max(p.x, R * 0.8), this.width - R * 0.8);
-      a.cy = Math.min(Math.max(p.y, R * 0.8), this.height - R * 0.8);
+      // центр команды — под пальцем: касание само по себе вектора не даёт
+      a.cx = p.x;
+      a.cy = p.y;
       a.x = p.x;
       a.y = p.y;
       a.active = true;
