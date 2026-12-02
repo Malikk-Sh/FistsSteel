@@ -1,8 +1,11 @@
 // Замеры правого стика по сценариям ТЗ в Chromium с эмуляцией касаний (экран 844×390, ровный шаг кадров).
 // Требуется Playwright с Chromium и запущенная сборка: `npm run preview -- --port 4173`
 // (прежнюю сборку для сравнения можно отдать любым статическим сервером, например на 4174).
-// Запуск: BASE=http://localhost:4173 FPS=60 W=long_sword node scripts/browser/probe.cjs [stance] [down] [reverse] [duel] [duel2]
+// Запуск: BASE=http://localhost:4173 FPS=60 W=long_sword node scripts/browser/probe.cjs [stance] [down] [reverse] [duel] [duel2] [fight]
 // Палец ведётся по кадрам (у каждого кадра одно событие pointermove), как у живого касания.
+// fight — бой первой миссии двумя указателями «как игрок»: правый палец по видимому кончику медленно подводит клинок
+// к руке мечника и бьёт быстрым ходом 36 px, иногда сразу ведёт обратно (обратный удар); левый держит дистанцию;
+// на замах соперника — касание кнопки отбива. Ни ИИ героя, ни принудительного выбивания. VIDEO=папка — кадры для ролика.
 const { chromium } = require('playwright');
 const BASE = process.env.BASE || 'http://localhost:4173';
 const FPS = Number(process.env.FPS || 60);
@@ -225,6 +228,200 @@ async function duel(browser, keepDistance) {
   return r;
 }
 
+/**
+ * Бой первой миссии «как игрок» двумя указателями. Логика пальцев работает в странице по видимой картинке:
+ * экранные положения кончика героя, руки соперника с мечом, дистанция и фаза удара соперника.
+ */
+async function fight(browser) {
+  const FIGHT_S = Number(process.env.FIGHT_S || 75);
+  const VIDEO = process.env.VIDEO || '';
+  const { ctx, page, step } = await open(browser, 'mission=1');
+  await page.evaluate(([fps, TARGET]) => {
+    const b = () => window.__app.battle;
+    const dt = 1 / fps;
+    const R0 = [640, 225];
+    // подпись событий и точки касаний поверх кадра (только для записи, не часть игры)
+    const ov = document.createElement('div');
+    ov.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:99999;font:600 15px system-ui,sans-serif';
+    const cap = document.createElement('div');
+    cap.style.cssText = 'position:absolute;left:50%;top:64px;transform:translateX(-50%);padding:4px 12px;border-radius:12px;background:rgba(20,16,12,.72);color:#ffe7b8;opacity:0;transition:none';
+    ov.appendChild(cap);
+    const dots = [0, 1].map(() => { const d = document.createElement('div'); d.style.cssText = 'position:absolute;width:26px;height:26px;margin:-13px 0 0 -13px;border-radius:50%;border:2px solid rgba(255,255,255,.85);background:rgba(255,190,90,.35);display:none'; ov.appendChild(d); return d; });
+    document.body.appendChild(ov);
+    let capUntil = 0;
+    const say = (text) => { cap.textContent = text; cap.style.opacity = '1'; capUntil = b().sim.time + 1.1; };
+    const ev = window.__ev;
+    const S = {
+      phase: 'aim', fx: R0[0], fy: R0[1], down: false, lx: 120, ly: 300, ldown: false, n: 0, k: 0, dir: [0.6, 0.8], aimT: 0,
+      strikes: 0, holdT: 0, reverse: false, parryCd: 0, foeState: 'guard', retouch: 0, lastArcs: b().hero.arms.arcsStarted,
+      arcs: [], parries: 0, parryHits: 0, t0: b().sim.time, firstHit: null, events: [],
+    };
+    window.__fightS = S;
+    const px = window.__px;
+    const foeOf = () => b().enc.enemies.find((x) => x.status === 'active') || null;
+    const sim = b().sim;
+    // классификация дуг героя: попадание по телу, встреча с оружием (блок) или промах
+    const origTick = sim.tick.bind(sim);
+    const hid = () => b().hero.id;
+    sim.tick = () => {
+      origTick();
+      const t = sim.time;
+      for (const e of sim.events) {
+        const cur = S.arcs[S.arcs.length - 1];
+        const fo = b().enc.enemies[0];
+        const gripNow = fo && fo.caps.weaponHand ? Math.round(fo.grip[fo.caps.weaponHand]) : 0;
+        if (e.type === 'hit' && e.by === hid() && e.source === 'weapon') {
+          if (cur && t - cur.t < 0.6) { cur.hit = true; cur.cut = e.cut || 'blunt'; cur.seg = e.seg; }
+          if (S.firstHit === null) S.firstHit = t - S.t0;
+          S.events.push({ t: t - S.t0, kind: cur && cur.rev ? 'обратный удар — попадание' : 'попадание', seg: e.seg, cut: e.cut || 'blunt', grip: gripNow, I: e.intensity });
+          say(`${cur && cur.rev ? 'обратный удар — ' : ''}попадание: ${e.seg} (${e.cut === 'mark' ? 'след' : e.cut === 'deep' ? 'проруб' : e.cut === 'sever' ? 'отсечение' : 'удар'})`);
+        }
+        if (e.type === 'clash' && (e.attacker === hid() || e.defender === hid())) {
+          if (e.kind === 'parry') {
+            if (e.defender === hid()) { S.parryHits++; S.events.push({ t: t - S.t0, kind: 'отбив' }); say('отбив'); }
+          } else {
+            if (cur && t - cur.t < 0.6 && !cur.hit) cur.clash = true;
+            S.events.push({ t: t - S.t0, kind: e.attacker === hid() ? 'блок: удар героя встретил меч' : 'блок: удар мечника встретил клинок героя', grip: gripNow, I: e.intensity });
+            say(e.attacker === hid() ? 'блок: удар встретил меч соперника' : 'блок: клинок героя принял удар');
+          }
+        }
+        if (e.type === 'disarm') { S.events.push({ t: t - S.t0, kind: 'выбивание', by: e.by === hid() ? 'герой' : e.by }); if (e.by === hid()) say('меч выбит'); }
+        if (e.type === 'sever' && e.by === hid()) S.events.push({ t: t - S.t0, kind: 'отсечение', seg: e.seg });
+      }
+    };
+    const finger = (x, y) => {
+      // палец не уходит под кнопки и за край: отрыв и новое касание в центре площадки
+      if (x < 470 || x > 785 || y < 70 || y > 335) {
+        ev('pointerup', 102, S.fx, S.fy);
+        S.down = false;
+        S.retouch++;
+        return;
+      }
+      S.fx = x; S.fy = y;
+      ev('pointermove', 102, x, y);
+    };
+    window.__fightFrame = () => {
+      const bb = b(), h = bb.hero;
+      if (bb.enc.outcome) { if (S.down) { ev('pointerup', 102, S.fx, S.fy); S.down = false; } if (S.ldown) { ev('pointerup', 101, S.lx, S.ly); S.ldown = false; } return true; }
+      const foe = foeOf();
+      const it = window.__heroItem();
+      // левый палец: дистанция 1.5–1.85 м по экранному направлению на соперника
+      if (foe) {
+        const dist = h.distTo(foe);
+        let mag = 0;
+        if (dist > 1.85) mag = 0.6; else if (dist < 1.5) mag = -0.45;
+        const p0 = px(h.pelvisPos()), p1 = px(foe.pelvisPos());
+        let sx = p1.x - p0.x, sy = p1.y - p0.y; const sl = Math.hypot(sx, sy) || 1; sx /= sl; sy /= sl;
+        if (!S.ldown) { ev('pointerdown', 101, 120, 300); S.ldown = true; }
+        S.lx = 120 + sx * 56 * mag; S.ly = 300 + sy * 56 * mag;
+        ev('pointermove', 101, S.lx, S.ly);
+        // отбив: соперник начал удар рядом — касание кнопки
+        const fs = foe.arms.wState;
+        if (fs !== S.foeState && (fs === 'strike' || fs === 'side') && dist < 2.4 && bb.sim.time > S.parryCd) {
+          const btn = document.querySelector('#hud .parry');
+          if (btn) { const r = btn.getBoundingClientRect(); btn.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 103, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, pointerType: 'touch', bubbles: true, cancelable: true })); btn.dispatchEvent(new PointerEvent('pointerup', { pointerId: 103, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, pointerType: 'touch', bubbles: true, cancelable: true })); }
+          S.parries++;
+          S.parryCd = bb.sim.time + 0.6;
+        }
+        S.foeState = fs;
+      }
+      // новые дуги героя
+      const arcsNow = h.arms.arcsStarted;
+      if (arcsNow > S.lastArcs) { S.arcs.push({ t: bb.sim.time, rev: S.phase === 'reverse', hit: false, clash: false }); S.lastArcs = arcsNow; }
+      // промах — дуга без контакта за 0.6 с
+      for (const a of S.arcs) if (!a.done && bb.sim.time - a.t > 0.6) { a.done = true; if (!a.hit && !a.clash) { S.events.push({ t: a.t - S.t0, kind: a.rev ? 'обратный ход — промах' : 'промах' }); say(a.rev ? 'обратный ход мимо — промах' : 'промах'); } }
+      if (bb.sim.time > capUntil) cap.style.opacity = '0';
+      if (!it || !foe) return false;
+      if (!S.down) { ev('pointerdown', 102, R0[0], R0[1]); S.down = true; S.fx = R0[0]; S.fy = R0[1]; return false; }
+      const tip = px(it.tip);
+      // цель: сначала корпус и ноги (знакомство с ударом), затем кисть и предплечье с мечом (выбить меч); без меча — грудь
+      const wh = foe.caps.weaponHand;
+      const bodyHits = S.arcs.filter((a) => a.hit).length;
+      const mode = TARGET === 'mixed' ? (bodyHits >= 2 || bb.sim.time - S.t0 > 12 ? 'sword' : 'body') : TARGET;
+      const bodySeg = ['chest', 'thighL', 'upperArmL', 'pelvis'][S.strikes % 4];
+      const P = wh && mode === 'sword'
+        ? px(foe.rag.seg[wh === 'R' ? 'handR' : 'handL'].cache.pos.clone().lerp(foe.rag.seg[wh === 'R' ? 'foreArmR' : 'foreArmL'].cache.pos, 0.4))
+        : px((foe.rag.seg[bodySeg].attached ? foe.rag.seg[bodySeg] : foe.rag.seg.chest).cache.pos);
+      const ph = px(h.pelvisPos()), pf = px(foe.pelvisPos());
+      const side = Math.sign(pf.x - ph.x) || 1;
+      if (S.phase === 'aim') {
+        S.aimT += dt;
+        // точка начала хода — с противоположной стороны цели по направлению удара
+        const A = [P.x - S.dir[0] * 75, P.y - S.dir[1] * 75];
+        const vx = A[0] - tip.x, vy = A[1] - tip.y, vl = Math.hypot(vx, vy);
+        // медленный ход пальца: до 85 px/с (прицел, без дуги)
+        const sp = Math.min(85 * dt, vl * 0.25);
+        if (vl > 1) finger(S.fx + (vx / vl) * sp, S.fy + (vy / vl) * sp);
+        if ((vl < 30 && S.aimT > 0.25) || S.aimT > 1.0) { S.phase = 'strike'; S.n = Math.max(2, Math.round(0.067 * fps)); S.k = 0; S.aimT = 0; }
+      } else if (S.phase === 'strike' || S.phase === 'reverse') {
+        const len = S.phase === 'strike' ? 36 : 30;
+        const d = S.phase === 'strike' ? S.dir : [-S.dir[0], -S.dir[1]];
+        finger(S.fx + (d[0] * len) / S.n, S.fy + (d[1] * len) / S.n);
+        S.k++;
+        if (S.k >= S.n) {
+          if (S.phase === 'strike' && S.reverse) { S.phase = 'reverse'; S.k = 0; }
+          else { S.phase = 'settle'; S.holdT = 0; }
+        }
+      } else if (S.phase === 'settle') {
+        S.holdT += dt;
+        if (S.holdT > 0.22) {
+          S.strikes++;
+          // следующий удар: сверху наискось к сопернику, горизонтально к нему, снизу вверх; каждый второй — с обратным ходом
+          const opts = [[0.45 * side, 0.89], [side, 0.15], [0.55 * side, -0.83], [-0.3 * side, 0.95]];
+          S.dir = opts[S.strikes % opts.length];
+          S.reverse = S.strikes % 2 === 1;
+          S.phase = 'aim';
+        }
+      }
+      dots[0].style.display = S.down ? 'block' : 'none'; dots[0].style.left = S.fx + 'px'; dots[0].style.top = S.fy + 'px';
+      dots[1].style.display = S.ldown ? 'block' : 'none'; dots[1].style.left = S.lx + 'px'; dots[1].style.top = S.ly + 'px';
+      return false;
+    };
+  }, [FPS, process.env.TARGET || 'mixed']);
+  const total = frames(FIGHT_S);
+  const every = Math.max(1, Math.round(FPS / 30));
+  let fr = 0, shot = 0;
+  if (VIDEO) require('fs').mkdirSync(VIDEO, { recursive: true });
+  while (fr < total) {
+    const batch = VIDEO ? every : 10;
+    const done = await page.evaluate(([n, dtt]) => {
+      for (let i = 0; i < n; i++) {
+        if (window.__fightFrame()) return true;
+        window.__app.stepFrame(dtt);
+      }
+      return false;
+    }, [batch, 1 / FPS]);
+    fr += batch;
+    if (VIDEO) await page.screenshot({ path: `${VIDEO}/f${String(shot++).padStart(5, '0')}.jpg`, type: 'jpeg', quality: 80 });
+    if (done) {
+      // итоговый экран ~1.5 с
+      for (let i = 0; i < (VIDEO ? 45 : 0); i++) {
+        await page.evaluate(([n, dtt]) => { for (let j = 0; j < n; j++) window.__app.stepFrame(dtt); }, [every, 1 / FPS]);
+        await page.screenshot({ path: `${VIDEO}/f${String(shot++).padStart(5, '0')}.jpg`, type: 'jpeg', quality: 80 });
+      }
+      break;
+    }
+  }
+  const r = await page.evaluate(() => {
+    const b = window.__app.battle, S = window.__fightS;
+    const arcs = S.arcs;
+    return {
+      dur: b.sim.time - S.t0, outcome: b.enc.outcome, outcomeAt: b.enc.outcome ? b.enc.outcomeAt - S.t0 : null, decisive: b.enc.decisive || '',
+      objective: !!b.enc.objectiveDone, arcs: arcs.length, revArcs: arcs.filter((a) => a.rev).length,
+      bodyHits: arcs.filter((a) => a.hit).length, revHits: arcs.filter((a) => a.rev && a.hit).length,
+      blocks: arcs.filter((a) => a.clash && !a.hit).length, misses: arcs.filter((a) => a.done && !a.hit && !a.clash).length,
+      allClashes: S.events.filter((e) => e.kind.startsWith('блок')).length, parryPresses: S.parries, parries: S.parryHits,
+      firstHit: S.firstHit, retouch: S.retouch, strikes: S.strikes, events: S.events,
+    };
+  });
+  console.log(`бой «как игрок» (${FPS} кадров/с): ${r.dur.toFixed(1)} с, исход ${r.outcome || '—'}${r.outcomeAt !== null ? ' через ' + r.outcomeAt.toFixed(1) + ' с' : ''}${r.decisive ? ' · ' + r.decisive : ''}; ` +
+    `дуг ${r.arcs} (обратных ${r.revArcs}), попаданий по телу ${r.bodyHits} (обратным ходом ${r.revHits}), блоков ${r.blocks} (встреч оружия всего ${r.allClashes}), промахов ${r.misses}, ` +
+    `отбивов ${r.parries} из ${r.parryPresses} нажатий, первое попадание ${r.firstHit === null ? '—' : r.firstHit.toFixed(1) + ' с'}, новых касаний у края ${r.retouch}`);
+  for (const e of r.events) console.log(`  ${e.t.toFixed(2)} с  ${e.kind}${e.seg ? ' ' + e.seg : ''}${e.cut ? ' (' + e.cut + ')' : ''}${e.by !== undefined ? ' · ' + e.by : ''}${e.I !== undefined ? ' · сила ' + e.I.toFixed(2) : ''}${e.grip !== undefined ? ' · хват мечника ' + e.grip : ''}`);
+  await ctx.close();
+  return r;
+}
+
 (async () => {
   const browser = await chromium.launch({ args });
   const res = { base: BASE, fps: FPS, weapon: W };
@@ -234,6 +431,7 @@ async function duel(browser, keepDistance) {
   if (runAll || want.includes('reverse')) res.reverse = await reverse(browser);
   if (runAll || want.includes('duel')) res.duel = await duel(browser, false);
   if (runAll || want.includes('duel2')) res.duel2 = await duel(browser, true);
+  if (want.includes('fight')) res.fight = await fight(browser);
   if (process.env.JSON) console.log('JSON ' + JSON.stringify(res));
   await browser.close();
 })();

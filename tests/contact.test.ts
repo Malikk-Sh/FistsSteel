@@ -540,6 +540,34 @@ describe('Правый стик: ход пальца ведёт цель кон�
     sim.dispose();
   });
 
+  it('реакция тела — в тике первого контакта: событие попадания и толчок звена приходят вместе', () => {
+    const { sim, hero, foe } = duel('long_sword', spec('swordsman', 0, {}), 1.3);
+    touch(hero);
+    stroke(sim, hero, 30, -18, 25);
+    hold(sim, hero, 0.3);
+    let before = new Vector3();
+    let checked = false, dv = 0;
+    // без отклика в тике контакта звено сохраняло бы свою скорость
+    // живая скорость тела сразу после тика: импульс контакта уже в ней (кэш шага обновится на следующем шаге)
+    const segVel = (id: SegId) => { const v = foe.rag.seg[id].cache.body.linvel(); return new Vector3(v.x, v.y, v.z); };
+    const prev = new Map<SegId, Vector3>();
+    const snap = () => { for (const id of ['chest', 'pelvis', 'thighL', 'thighR', 'upperArmL', 'upperArmR', 'foreArmL', 'foreArmR', 'head', 'shinL', 'shinR'] as SegId[]) prev.set(id, segVel(id)); };
+    snap();
+    stroke(sim, hero, -45, -6, 6, () => {
+      for (const e of sim.events) {
+        if (checked || e.type !== 'hit' || e.fighter !== foe.id || e.by !== hero.id) continue;
+        before = prev.get(e.seg) ?? new Vector3();
+        dv = segVel(e.seg).sub(before).length();
+        checked = true;
+      }
+      snap();
+    });
+    expect(checked).toBe(true);
+    // звено получило отклик в том же тике, в котором вышло событие (звук и эффект — от этого события)
+    expect(dv).toBeGreaterThan(0.3);
+    sim.dispose();
+  });
+
   it('упор в пол: недостижимая часть хода не копится, ход обратно действует сразу', () => {
     const sim = newSim(2);
     const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(), 0, 0, true);

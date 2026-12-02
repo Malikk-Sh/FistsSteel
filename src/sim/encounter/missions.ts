@@ -32,7 +32,7 @@ export const MISSIONS: MissionDef[] = [
   {
     id: 1, arena: 'yard', title: 'Первая дуэль', maxAttackers: 1, objective: 'disarm',
     lesson: 'Обезоружить мечника: медленный ход пальца прицеливает, быстрый бьёт — по руке и мечу соперника.',
-    waves: [{ enemies: [E({ behavior: 'swordsman', resilience: 0, equipment: { right: 'long_sword' }, prep: 2.2, speed: 0.75, power: 0.5, grip: 50, name: 'Медленный мечник' })] }],
+    waves: [{ enemies: [E({ behavior: 'swordsman', resilience: 0, equipment: { right: 'long_sword' }, prep: 2.2, speed: 0.75, power: 0.5, grip: 65, name: 'Медленный мечник' })] }],
   },
   {
     id: 2, arena: 'yard', title: 'Быстрые кулаки', maxAttackers: 1,
