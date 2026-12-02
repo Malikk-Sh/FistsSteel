@@ -11,7 +11,9 @@ export class Segment {
   readonly id: SegId;
   readonly def: SegDef;
   readonly cache: BodyCache;
-  readonly collider: RAPIER.Collider;
+  collider: RAPIER.Collider;
+  /** Разрез внутри звена: плоскость y = cutY в системе звена (звено укорочено до неё), иначе null. */
+  cutY: number | null = null;
   joint: RAPIER.ImpulseJoint | null = null;
   /** Связан ли сегмент с тазом своего бойца. */
   attached = true;
@@ -22,7 +24,11 @@ export class Segment {
   muscleScale = 1;
   actuator: ActuatorState = 'ok';
   weakTimer = 0;
-  integrity = 100;
+  /** Временное дробящее отключение до этого времени. */
+  offUntil = Infinity;
+  /** Поверхностные следы и глубокие прорубы на звене (без счёта здоровья — для подсказок и HUD). */
+  scratches = 0;
+  deepCuts = 0;
   load = 0;
   loadPause = 0;
   readonly anchorParent = new Vector3();
@@ -55,6 +61,7 @@ const _L = new Vector3();
 const _P = new Vector3();
 const _pivot = new Vector3();
 const _axis = new Vector3();
+const _axis2 = new Vector3();
 const _q = new Quaternion();
 const _qd = new Quaternion();
 const _sym = new Sym3();
@@ -62,8 +69,25 @@ const _sym = new Sym3();
 export interface MuscleTuning {
   /** Доля реактивного момента, передаваемая родителю (1 — полностью внутренняя мышца). */
   reaction: number;
+  /** Приведённая инерция для стыков с реакцией (пассивное лежание, подъём): гасит раскачку лёгкого таза. */
+  reducedInertia?: boolean;
+  /** Отдельная доля реакции для ног (если задана). */
+  reactionLegs?: number;
   /** Скорость отслеживания желаемой угловой скорости, 1/с. */
   damping?: number;
+}
+
+/** Обломок после разреза внутри длинного звена: дальняя часть звена вместе с дочерней ветвью. */
+export interface Piece {
+  /** Звено, от которого отрезан обломок. */
+  readonly seg: SegId;
+  readonly cache: BodyCache;
+  /** Начало системы обломка в системе звена в момент разреза (повороты совпадают). */
+  readonly offset: Vector3;
+  /** Плоскость разреза в системе звена. */
+  readonly cutY: number;
+  /** Радиус сечения капсулы в месте разреза. */
+  readonly r: number;
 }
 
 /**
@@ -80,6 +104,8 @@ export class Ragdoll {
   /** Учитывать ли предметы кисти в приводах руки (false — предмет ведёт собственный сервопривод). */
   readonly extraDriven: Record<SegId, boolean> = {} as Record<SegId, boolean>;
   readonly tuning: MuscleTuning = { reaction: 0.0 };
+  /** Обломки разрезов внутри звеньев (отображаются отдельно, в бою не участвуют). */
+  readonly pieces: Piece[] = [];
   private removed = false;
 
   constructor(pw: PhysicsWorld, sk: Skeleton, slot: number, pos: Vector3, yaw: number) {
@@ -160,14 +186,17 @@ export class Ragdoll {
       s.cache.read();
       for (const e of this.extra[id]) e.read();
     }
+    for (const p of this.pieces) p.cache.read();
   }
 
   markStep(): void {
     for (const id of SEG_IDS) this.seg[id].cache.markStep();
+    for (const p of this.pieces) p.cache.markStep();
   }
 
   markRender(): void {
     for (const id of SEG_IDS) this.seg[id].cache.markRender();
+    for (const p of this.pieces) p.cache.markRender();
   }
 
   isAttached(id: SegId): boolean {
@@ -222,7 +251,12 @@ export class Ragdoll {
     _q.copy(s.cache.rot).invert();
     _qd.multiply(_q);
     rotVecFromQuat(_qd, _e);
-    _w.subVectors(s.cache.ang, p.cache.ang);
+    // С реакцией на родителя берём живые скорости: импульсы предыдущих стыков в этом же проходе
+    // уже изменили их (последовательный решатель). Без реакции — кэш шага, как прежде.
+    if (this.reactionFor(s.id) > 0) {
+      const wa = s.cache.body.angvel(), wb = p.cache.body.angvel();
+      _w.set(wa.x - wb.x, wa.y - wb.y, wa.z - wb.z);
+    } else _w.subVectors(s.cache.ang, p.cache.ang);
     if (s.def.jointType === 'hinge') {
       _axis.copy(s.hingeAxis).applyQuaternion(p.cache.rot);
       const ea = _e.dot(_axis);
@@ -247,7 +281,32 @@ export class Ragdoll {
     const gain = 1 - Math.exp(-(this.tuning.damping ?? 48) * dt);
     if (eMag > 1e-6) _dw.copy(_e).multiplyScalar(wd / eMag).sub(_w).multiplyScalar(gain);
     else _dw.copy(_w).multiplyScalar(-gain);
+    // С реакцией на родителя относительная скорость меняется и за счёт родителя:
+    // берём приведённую инерцию, иначе лёгкий таз под тяжёлым поддеревом раскачивается (рывки лёжа).
+    const react = this.reactionFor(s.id);
+    if (p && react > 0 && this.tuning.reducedInertia && _dw.lengthSq() > 1e-12) {
+      _axis2.copy(_dw).normalize();
+      const Ip = Math.max(this.bodyInertiaAbout(p.cache, _axis2, s.id), 1e-4);
+      const Is = Math.max(this.subtreeInertiaAlong(s.id, _axis2), 1e-4);
+      _dw.multiplyScalar(Ip / (Ip + Is * react));
+    }
     this.rotateSubtree(s.id, p, _dw, strength * dt);
+  }
+
+  reactionFor(id: SegId): number {
+    if (this.tuning.reactionLegs !== undefined && (id.startsWith('thigh') || id.startsWith('shin') || id.startsWith('foot'))) return this.tuning.reactionLegs;
+    return this.tuning.reaction;
+  }
+
+  /** Момент инерции одного тела относительно оси dir через стык сегмента id. */
+  bodyInertiaAbout(b: BodyCache, dir: Vector3, id: SegId): number {
+    this.jointWorld(id, _pivot);
+    _sym.reset();
+    b.addWorldInertia(_sym);
+    _sym.mulVec(dir, _ang);
+    _r.subVectors(b.com, _pivot);
+    _lin.crossVectors(dir, _r);
+    return dir.dot(_ang) + b.mass * _lin.lengthSq();
   }
 
   /** Момент инерции поддерева относительно оси dir через стык. */
@@ -298,8 +357,9 @@ export class Ragdoll {
       b.body.applyTorqueImpulse(_ang, true);
       b.body.applyImpulse(_lin, true);
     }
-    if (parent && this.tuning.reaction > 0) {
-      const k = -scale * this.tuning.reaction;
+    const react = this.reactionFor(id);
+    if (parent && react > 0) {
+      const k = -scale * react;
       _P.multiplyScalar(k);
       _L.multiplyScalar(k);
       parent.cache.body.applyImpulseAtPoint(_P, _pivot, true);
@@ -360,6 +420,79 @@ export class Ragdoll {
     return list;
   }
 
+  /**
+   * Разрез внутри длинного звена (плечо, предплечье, бедро, голень) на доле t от ближнего стыка:
+   * звено укорачивается до плоскости разреза, дальняя часть становится отдельным телом вместе
+   * с дочерней ветвью. Возвращает отделённые сегменты (дочернюю ветвь) или null, если разрез невозможен.
+   */
+  severMid(id: SegId, t: number): SegId[] | null {
+    const s = this.seg[id];
+    const sh = s.def.shape;
+    if (!s.attached || sh.kind !== 'capsule' || s.cutY !== null) return null;
+    const kids = this.sk.children[id].filter((c) => this.seg[c].attached && this.seg[c].joint);
+    if (kids.length === 0) return null;
+    const world = this.pw.world;
+    const body = s.cache.body;
+    const yTop = s.def.hitA.y;
+    const yBot = s.def.hitB.y;
+    if (yTop - yBot < 0.04) return null;
+    const yc = yTop + (yBot - yTop) * Math.min(0.88, Math.max(0.12, t));
+    const r = sh.r;
+    const m = s.cache.mass;
+    const frac = (yTop - yc) / (yTop - yBot);
+    // культя: укороченная капсула от ближнего стыка до разреза
+    const groups = s.collider.collisionGroups();
+    const friction = s.collider.friction();
+    world.removeCollider(s.collider, true);
+    const h1 = Math.max((yTop - yc) / 2, 0.001);
+    s.collider = world.createCollider(
+      RAPIER.ColliderDesc.capsule(h1, r).setTranslation(0, (yTop + yc) / 2, 0).setMass(m * frac).setFriction(friction).setRestitution(0).setCollisionGroups(groups),
+      body,
+    );
+    s.cache.refreshMass();
+    // обломок: дальняя часть звена, та же ориентация, скорость точки звена
+    const cp = new Vector3(0, (yc + yBot) / 2, 0);
+    const wp = cp.clone().applyQuaternion(s.cache.rot).add(s.cache.pos);
+    const v = s.cache.velocityAt(wp, new Vector3());
+    const pb = world.createRigidBody(
+      RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(wp.x, wp.y, wp.z)
+        .setRotation(s.cache.rot)
+        .setLinvel(v.x, v.y, v.z)
+        .setAngvel(s.cache.ang)
+        .setLinearDamping(0.25)
+        .setAngularDamping(1.2),
+    );
+    world.createCollider(
+      RAPIER.ColliderDesc.capsule(Math.max((yc - yBot) / 2, 0.001), r).setMass(m * (1 - frac)).setFriction(0.7).setRestitution(0).setCollisionGroups(DEBRIS_GROUPS),
+      pb,
+    );
+    const pc = new BodyCache(pb);
+    // дочерняя ветвь переходит на обломок (свободный шарнир)
+    const list: SegId[] = [];
+    for (const c of kids) {
+      const cs = this.seg[c];
+      world.removeImpulseJoint(cs.joint!, true);
+      cs.joint = null;
+      const jd = RAPIER.JointData.spherical(cs.anchorParent.clone().sub(cp), cs.anchorSelf);
+      const j = world.createImpulseJoint(jd, pb, cs.cache.body, true);
+      j.setContactsEnabled(false);
+      for (const x of subtreeOf(this.sk, c).filter((y) => this.seg[y].attached)) {
+        const sx = this.seg[x];
+        sx.attached = false;
+        sx.collider.setCollisionGroups(DEBRIS_GROUPS);
+        sx.cache.body.setAngularDamping(1.2);
+        sx.cache.body.setLinearDamping(0.25);
+        list.push(x);
+      }
+    }
+    // попадания по культе — только по оставшейся части
+    s.def.hitB.set(0, yc, 0);
+    s.cutY = yc;
+    this.pieces.push({ seg: id, cache: pc, offset: cp, cutY: yc, r });
+    return list;
+  }
+
   /** Сделать все сегменты обломками (для удаления бойца без пересоздания мира). */
   totalMass(): number {
     let m = 0;
@@ -382,5 +515,6 @@ export class Ragdoll {
       }
     }
     for (const id of SEG_IDS) world.removeRigidBody(this.seg[id].cache.body);
+    for (const p of this.pieces) world.removeRigidBody(p.cache.body);
   }
 }

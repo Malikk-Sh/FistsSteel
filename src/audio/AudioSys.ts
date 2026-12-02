@@ -143,30 +143,46 @@ export class AudioSys {
     }
   }
 
-  /** Клинок по броне: короткий металлический лязг без режущего шороха. */
-  armorHit(intensity: number): void {
+  /** Клинок по броне: царапина — короткий скрежет, вмятина — металлический лязг с глухим толчком. */
+  armorHit(intensity: number, dent = false): void {
     if (!this.ok('armor', 0.05)) return;
     const t = this.ctx!.currentTime;
     const k = Math.min(1, 0.35 + intensity * 0.5);
     const f0 = 380 * (0.94 + Math.random() * 0.12);
-    for (const [m, a] of [[1, 0.5], [2.4, 0.3], [4.1, 0.16]] as [number, number][]) this.tone(t, f0 * m, 0.2, a * k * 0.45, 'sine');
-    this.noiseBurst(t, 0.05, 'bandpass', 2600, 1.2, 0.6 * k);
+    for (const [m, a] of [[1, 0.5], [2.4, 0.3], [4.1, 0.16]] as [number, number][]) this.tone(t, f0 * m, dent ? 0.26 : 0.14, a * k * 0.45, 'sine');
+    this.noiseBurst(t, dent ? 0.05 : 0.08, 'bandpass', dent ? 2600 : 4200, 1.2, 0.6 * k, dent ? undefined : 2400);
+    if (dent) this.tone(t, 130, 0.12, 0.35 * k, 'sine', 80);
   }
 
-  /** Рубящий контакт по ткани и телу. */
-  cut(intensity: number): void {
-    if (!this.ok('cut', 0.04)) return;
+  /** Поверхностный след: короткий светлый шорох кромки, без удара. */
+  slice(intensity: number): void {
+    if (!this.ok('slice', 0.04)) return;
     const t = this.ctx!.currentTime;
-    const k = Math.min(1, 0.35 + intensity * 0.55);
-    this.noiseBurst(t, 0.09, 'bandpass', 2200, 1.2, 0.7 * k, 900);
-    this.tone(t, 110, 0.08, 0.5 * k, 'sine', 70);
+    const k = Math.min(1, 0.25 + intensity * 0.6);
+    this.noiseBurst(t, 0.06, 'highpass', 3600, 0.9, 0.42 * k, 6200);
   }
 
+  /** Глубокий проруб: тяжёлый рубящий удар — плотный шум с низким толчком. */
+  chop(intensity: number): void {
+    if (!this.ok('chop', 0.04)) return;
+    const t = this.ctx!.currentTime;
+    const k = Math.min(1, 0.45 + intensity * 0.45);
+    this.noiseBurst(t, 0.12, 'bandpass', 1800, 1.1, 0.8 * k, 600);
+    this.tone(t, 105, 0.13, 0.65 * k, 'sine', 55);
+  }
+
+  /** Совместимость: рубящий контакт без классификации. */
+  cut(intensity: number): void {
+    this.chop(intensity);
+  }
+
+  /** Отделение: резкий сквозной «вжик» с длинным хвостом и глухим толчком падающей части. */
   sever(): void {
     if (!this.ok('sever', 0.05)) return;
     const t = this.ctx!.currentTime;
-    this.noiseBurst(t, 0.16, 'bandpass', 1500, 1.0, 0.8, 500);
-    this.tone(t, 80, 0.22, 0.65, 'sine', 42);
+    this.noiseBurst(t, 0.05, 'highpass', 4800, 0.8, 0.55, 2600);
+    this.noiseBurst(t + 0.015, 0.22, 'bandpass', 1500, 1.0, 0.85, 420);
+    this.tone(t + 0.01, 78, 0.3, 0.75, 'sine', 38);
   }
 
   /** Кулак: короткий приглушённый звук. */

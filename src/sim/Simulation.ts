@@ -7,7 +7,7 @@ import { FighterSpec } from './fighter/profiles';
 import { Item } from './items/Item';
 import { ITEM_PROFILES, ItemKind } from './items/profiles';
 import { ARM_CHAIN, LimbSide, SegId } from './body/skeleton';
-import { Combat } from './combat/Combat';
+import { Combat, type CutKind } from './combat/Combat';
 import { Rng } from './math';
 import { reachableItem } from './ai/AIBrain';
 
@@ -23,8 +23,18 @@ export type SimEvent =
   | {
     type: 'hit'; pos: Vector3; dir: Vector3; fighter: number; seg: SegId; intensity: number; dmg: 'cut' | 'blunt'; armored: boolean;
     by: number; source: 'weapon' | 'fist' | 'kick'; heavy: boolean; material: 'cloth' | 'armor';
+    /** Результат контакта кромки: поверхностный след, глубокий проруб или отделение (для дробящих — нет). */
+    cut?: CutKind;
+    /** Наружная нормаль поверхности в точке встречи и ход кромки относительно неё (мир). */
+    normal: Vector3;
+    pass: Vector3;
+    /** Время встречи внутри шага. */
+    at: number;
+    /** След в системе звена: точка на оси, наружная нормаль, направление разреза и длина. */
+    mark?: { lp: Vector3; ln: Vector3; lt: Vector3; len: number };
   }
-  | { type: 'sever'; pos: Vector3; dir: Vector3; fighter: number; seg: SegId; segs: SegId[]; by: number; intensity: number }
+  /** Отделение: по стыку звена seg или (mid) по сечению внутри него — тогда seg остаётся культёй. */
+  | { type: 'sever'; pos: Vector3; dir: Vector3; fighter: number; seg: SegId; segs: SegId[]; by: number; intensity: number; mid?: boolean }
   | { type: 'disarm'; fighter: number; item: number; pos: Vector3; dir: Vector3; by: number }
   | { type: 'disable'; fighter: number; seg: SegId }
   | { type: 'armorBreak'; fighter: number; seg: SegId; pos: Vector3 }

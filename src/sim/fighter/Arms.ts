@@ -47,6 +47,7 @@ const FIST_PREP = 0.15, FIST_ACT = 0.12, FIST_REC = 0.3;
 const _v1 = new Vector3();
 const _v2 = new Vector3();
 const _v3 = new Vector3();
+const _v4 = new Vector3();
 const _d = new Vector3();
 const _n = new Vector3();
 const _e = new Vector3();
@@ -64,6 +65,28 @@ export interface HandGoal {
   strength: number;
   set: boolean;
 }
+
+/** Параметры ручного ведения правым стиком. */
+export const MANUAL = {
+  /** Скорость управляющей точки: линейная часть (точное подведение кромки) и кубическая (разгон дуги), ед/с. */
+  slow: 1.5,
+  fast: 8.0,
+  /** Предел опережения цели над фактическим клинком, рад: базовый и добавка при полном наклоне. */
+  lead: 0.7,
+  leadFull: 0.8,
+  /** Эталон предельной угловой скорости (длинный меч) и нижняя граница ловкости. */
+  refAngVel: 11,
+  minAgility: 0.5,
+  /** Режущий эпизод: начинается разгоном конца выше arcSpeed (м/с) после спада ниже rearmSpeed. */
+  arcSpeed: 3.0,
+  rearmSpeed: 1.8,
+  /** После захвата стика или возврата в стойку эпизод не начинается это время, с. */
+  engageDelay: 0.25,
+  /** Разворот корпуса быстрее этого (рад/с) — смена курса, а не замах. */
+  turnRate: 1.6,
+  /** Наименьшая скорость команды (ед/с), с которой разгон считается режущим эпизодом. */
+  arcCmd: 1.0,
+};
 
 export class Arms {
   readonly f: Fighter;
@@ -94,6 +117,30 @@ export class Arms {
   swingsStarted = 0;
   /** Начато активных дуг. */
   arcsStarted = 0;
+  // --- ручное управление оружием правым стиком ---
+  /** Управляющая точка позы: u — поперёк корпуса (+ к левому боку), v — высота (−1 низ … +1 верх). */
+  manualU = 0;
+  manualV = 0.55;
+  manualEnabled = false;
+  private manualAnchor = true;
+  /** Плоскость кромки: 0 — вертикальная дуга, 1 — горизонтальная. */
+  manualHoriz = 0;
+  lastAimAt = -10;
+  /** Управляемый разгон (эпизод режущего движения): новая дуга требует сброса скорости и нового разгона. */
+  private episodeArmed = true;
+  inEpisode = false;
+  /** Ручная дуга сейчас может резать (управляемое движение, боец на ногах). */
+  manualCut = false;
+  /** Скорость конца клинка относительно корпуса (м/с) — по ней определяется режущий эпизод. */
+  localTipSpeed = 0;
+  private readonly prevLocalTip = new Vector3();
+  private prevLocalTipOk = false;
+  private prevFrameYaw = 0;
+  private turnUntil = -10;
+  /** Момент захвата стика (или возврата в стойку): первое время эпизод не начинается. */
+  private manualEngagedAt = -10;
+  /** Точка управления сдвинулась в последнем тике по команде стика. */
+  private manualMoved = false;
   /** Принято и отброшено команд (для стенда). */
   readonly cmdStats = { accepted: 0, buffered: 0, dropped: 0, parries: 0 };
   // кулаки
@@ -186,8 +233,19 @@ export class Arms {
    * Подготовка: короткий видимый замах кистью и плечом. Клинок поворачивается немного —
    * основная дуга идёт в активной фазе без разворота назад (тяжёлому клинку разворот дорог).
    */
+  /** Соперник лежит или ползёт: высокий удар превращается в рубящий до пола поперёк его конечностей. */
+  private groundTarget(): boolean {
+    const foe = this.f.focus;
+    if (!foe || foe.status !== 'active') return false;
+    const m = foe.motor.mode;
+    return m === 'crawl' || m === 'fallen' || m === 'down';
+  }
+
   prepPose(dir: AttackDir, out: number): WPose {
     const hammer = this.f.weaponProfile()?.kind === 'hammer';
+    // рубящий до пола: клинок над головой, дуга идёт вниз по линии атаки и кончается у пола впереди —
+    // поперёк руки или ноги, лежащей поперёк этой линии
+    if ((dir === 'high' || dir === 'center') && this.groundTarget()) return mk(out * 0.12, 1.85, 0.06, out * -0.06, hammer ? 2.15 : 2.0, 0);
     switch (dir) {
       case 'high':
         return hammer ? mk(out * 0.08, 1.7, 0.04, out * -0.05, 2.15, 0) : mk(out * 0.08, 1.85, 0.04, out * -0.05, 2.05, 0);
@@ -211,6 +269,7 @@ export class Arms {
     const H = STRIKE_HEIGHTS;
     // тяжёлая головка молота проскакивает цель вниз: конец дуги задаётся выше
     const lift = this.f.weaponProfile()?.kind === 'hammer' ? 0.4 : 0;
+    if ((dir === 'high' || dir === 'center') && this.groundTarget()) return mk(out * 0.04, 0.62 + lift * 0.4, 0.55, 0, -0.8 + lift * 0.5, 0);
     switch (dir) {
       case 'high':
         return mk(out * 0.04, H[2] + 0.02, 0.48, -out * 0.02, 0.02 + lift, 0);
@@ -269,7 +328,7 @@ export class Arms {
   /** Активная дуга предмета: только оружие в рабочей руке во время strike/side. */
   weaponActive(it: Item): boolean {
     const h = this.f.caps.weaponHand;
-    return !!h && this.f.hands[h] === it && (this.wState === 'strike' || this.wState === 'side');
+    return !!h && this.f.hands[h] === it && (this.wState === 'strike' || this.wState === 'side' || this.manualCut);
   }
   allowSoftAim(): boolean {
     return this.wState !== 'prep' && this.wState !== 'strike' && this.wState !== 'side';
@@ -299,6 +358,7 @@ export class Arms {
   }
 
   private setW(s: WState, dur: number): void {
+    if (s !== 'guard') this.manualAnchor = true;
     this.wState = s;
     this.wT = 0;
     this.wDur = Math.max(dur, 1e-3);
@@ -354,6 +414,8 @@ export class Arms {
       this.clearBuffer();
       if (this.wState !== 'guard' && this.wState !== 'recover') this.setW('guard', 0.3);
       this.fState = 'guard';
+      // при подъёме оружие держится у бедра остриём вниз: тяжёлая головка не раскачивает корпус
+      if (mode === 'getup' && f.status === 'active') this.carryWeapon();
       return;
     }
     const caps = f.caps;
@@ -422,9 +484,17 @@ export class Arms {
   }
 
   /** Курс атаки: текущий курс с мягким наведением на цель в секторе (не больше 25°). */
+  /** Точка наведения удара (ИИ добивает конкретную конечность лежащего); иначе — таз цели. */
+  aimPoint: Vector3 | null = null;
+
   private aimYaw(): number {
     const f = this.f;
     let yaw = f.motor.heading;
+    if (this.aimPoint) {
+      const p = f.pelvisPos();
+      const dy = wrapAngle(yawOf(this.aimPoint.x - p.x, this.aimPoint.z - p.z) - yaw);
+      if (Math.abs(dy) < (75 * Math.PI) / 180) return yaw + clamp(dy, -0.9, 0.9);
+    }
     const tgt = f.softAimTarget ?? f.focus;
     if (tgt) {
       const p = f.pelvisPos();
@@ -449,6 +519,13 @@ export class Arms {
     const out = this.outSign();
     const crawling = f.motor.mode === 'crawl';
     const it = f.intent;
+    if (it.aimActive && !this.manualEnabled) {
+      this.manualEnabled = true;
+      this.manualAnchor = true;
+    }
+    if (it.aimActive && Math.hypot(it.aimX, it.aimY) >= 0.15) this.lastAimAt = t;
+    // эпизод ручной дуги: управляемый разгон после спада скорости
+    this.updateEpisode(t, dt, f.hands[f.caps.weaponHand!]!);
     // отбив: из стойки или второй половины восстановления, не чаще раза в 0.4 с
     if (it.parry && t - this.lastParryAt >= 0.4 && t >= this.recoverUntil &&
       (this.wState === 'guard' || (this.wState === 'recover' && this.wT >= this.wDur * 0.4))) {
@@ -482,6 +559,10 @@ export class Arms {
     let strength = crawling ? 0.55 : 1;
     switch (this.wState) {
       case 'guard': {
+        if (this.manualEnabled && !crawling) {
+          this.updateManual(dt, t, out);
+          break;
+        }
         const g = crawling ? this.crawlReadyPose(out) : this.guardPose(out);
         if (it.armed && !crawling) {
           // палец в зоне атаки: кисть начинает подготовку к центральному удару, плечо уходит назад
@@ -563,11 +644,151 @@ export class Arms {
     if (prof.kind === 'hammer' && (this.wState === 'strike' || this.wState === 'side')) this.slowFactor = 0.75;
     const hand = f.caps.weaponHand!;
     const item = f.hands[hand];
-    if (item) item.activeArc = this.wState === 'strike' || this.wState === 'side';
+    if (item) item.activeArc = this.wState === 'strike' || this.wState === 'side' || this.manualCut;
     const g = this.goals[hand];
     this.poseToGoal(this.cur, hand, g);
     g.strength = strength;
     g.set = true;
+  }
+
+  /**
+   * Поза ручного управления: u ведёт клинок поперёк корпуса, v — по высоте.
+   * Кисть смещается вместе с клинком; плоскость кромки следует за направлением ведения.
+   */
+  manualPose(u: number, v: number, out: number, o: WPose = _pose): WPose {
+    const hammer = this.f.weaponProfile()?.kind === 'hammer';
+    const vHi = hammer ? 1.1 : 1.38;
+    o.lat = out * 0.12 + u * 0.26;
+    o.up = v >= 0 ? 1.25 + v * (hammer ? 0.3 : 0.42) : 1.25 + v * 0.5;
+    o.fwd = 0.36 + 0.14 * (1 - Math.abs(v)) - Math.abs(u) * 0.06;
+    o.yaw = u * 1.3;
+    o.pitch = v >= 0 ? 0.12 + v * vHi : 0.12 + v * 0.55;
+    o.horiz = this.manualHoriz;
+    return o;
+  }
+
+  /** Ловкость ручного ведения по весу оружия: длинный меч — 1, молот медленнее, короткий меч быстрее. */
+  manualAgility(): number {
+    const p = this.f.weaponProfile();
+    if (!p) return 1;
+    return clamp(Math.sqrt(p.maxAngVel / MANUAL.refAngVel), MANUAL.minAgility, 1.15);
+  }
+
+  /** Направление клинка для позы (мир). */
+  private poseBladeDir(p: WPose, out: Vector3): Vector3 {
+    const R = quatFromYaw(this.frameYaw(), _q2);
+    const cp = Math.cos(p.pitch);
+    return out.set(Math.sin(p.yaw) * cp, Math.sin(p.pitch), Math.cos(p.yaw) * cp).applyQuaternion(R).normalize();
+  }
+
+  /** Перенести управляющую точку к фактическому положению клинка (после отскока, отбива, упора). */
+  private anchorManual(out: number): void {
+    const f = this.f;
+    const it = f.hands[f.caps.weaponHand!];
+    if (!it) return;
+    const actual = _v3.set(0, 1, 0).applyQuaternion(it.cache.rot);
+    let best = -2, bu = this.manualU, bv = this.manualV;
+    const tmp = mk();
+    for (let i = 0; i <= 12; i++) {
+      for (let j = 0; j <= 12; j++) {
+        const u = -1 + i / 6, v = -1 + j / 6;
+        const d = this.poseBladeDir(this.manualPose(u, v, out, tmp), _e).dot(actual);
+        if (d > best) {
+          best = d;
+          bu = u;
+          bv = v;
+        }
+      }
+    }
+    this.manualU = bu;
+    this.manualV = bv;
+  }
+
+  /** Ручное ведение: наклон стика — скорость движения управляющей точки; в центре поза держится. */
+  private updateManual(dt: number, t: number, out: number): void {
+    const f = this.f;
+    const it = f.intent;
+    const item = f.hands[f.caps.weaponHand!]!;
+    if (this.manualAnchor) {
+      this.anchorManual(out);
+      this.manualAnchor = false;
+      this.manualEngagedAt = t;
+    }
+    this.manualMoved = false;
+    const actual = _v3.set(0, 1, 0).applyQuaternion(item.cache.rot);
+    const errNow = Math.acos(clamp(this.poseBladeDir(this.manualPose(this.manualU, this.manualV, out), _e).dot(actual), -1, 1));
+    // клинок отлетел или упёрся: команда ведёт его от доступного положения
+    if (errNow > 1.35) this.anchorManual(out);
+    const m = it.aimActive ? Math.min(1, Math.hypot(it.aimX, it.aimY)) : 0;
+    if (m > 0.02) {
+      // малый наклон — подвести кромку, большой — разогнать дугу
+      // вес оружия: тяжёлое медленнее разгоняется и сильнее отстаёт от команды
+      const agility = this.manualAgility();
+      const speed = (MANUAL.slow * m + MANUAL.fast * m * m * m) * agility;
+      const du = (-it.aimX / Math.max(m, 1e-3)) * speed * dt;
+      const dv = (it.aimY / Math.max(m, 1e-3)) * speed * dt;
+      const nu = clamp(this.manualU + du, -1, 1);
+      const nv = clamp(this.manualV + dv, -1, 1);
+      const errNew = Math.acos(clamp(this.poseBladeDir(this.manualPose(nu, nv, out), _e).dot(actual), -1, 1));
+      // ограничение расхождения цели с фактической позой (упор в предел, пол, препятствие);
+      // при полном наклоне цель может опережать клинок сильнее — так разгоняется дуга
+      if (errNew <= (MANUAL.lead + MANUAL.leadFull * m * m) * agility || errNew < errNow) {
+        this.manualMoved = Math.abs(nu - this.manualU) + Math.abs(nv - this.manualV) > 1e-5;
+        this.manualU = nu;
+        this.manualV = nv;
+      }
+      const ax = Math.abs(du), ay = Math.abs(dv);
+      if (ax + ay > 1e-5) this.manualHoriz += ((ax > ay * 1.2 ? 1 : ay > ax * 1.2 ? 0 : this.manualHoriz) - this.manualHoriz) * (1 - Math.exp(-8 * dt));
+    }
+    copyPose(this.to, this.manualPose(this.manualU, this.manualV, out));
+    // цель ведёт клинок; без команды остаточная инерция гасится сервоприводом
+    lerpPose(this.cur, this.cur, this.to, 1 - Math.exp(-30 * dt));
+    // плечо и корпус догоняют руку (ранний видимый отклик)
+    f.motor.twist = lerp(f.motor.twist, -this.manualU * 0.35, 1 - Math.exp(-8 * dt));
+    this.leanExtra = Math.max(0, -this.manualV) * 0.12;
+    if (this.manualV < -0.4) this.crouchWant = (-this.manualV - 0.4) * 0.3;
+    void t;
+  }
+
+  /** Эпизод режущего движения: разгон под управлением после спада скорости кромки. */
+  private updateEpisode(t: number, dt: number, item: Item): void {
+    const f = this.f;
+    const it = f.intent;
+    const m = it.aimActive ? Math.hypot(it.aimX, it.aimY) : 0;
+    // продолжать эпизод можно ~0.15 с после отпускания стика; начать новый — только при наклоне стика,
+    // который действительно ведёт точку управления, и не раньше чем через 0.25 с после захвата стика
+    const controlled = t - this.lastAimAt < 0.15 && this.wState === 'guard' && this.manualEnabled;
+    const settled = t - this.manualEngagedAt > MANUAL.engageDelay;
+    // скорость команды отделяет подведение кромки (малый наклон) от разгона дуги
+    const cmd = (MANUAL.slow * m + MANUAL.fast * m * m * m) * this.manualAgility();
+    const driving = cmd >= MANUAL.arcCmd && this.manualMoved && settled && this.wState === 'guard' && this.manualEnabled;
+    const onFeet = f.motor.mode === 'stand';
+    // скорость конца относительно корпуса: ходьба и поворот бойца замахом не считаются
+    const yaw = this.frameYaw();
+    _v4.subVectors(item.tip, this.frameOrigin).applyQuaternion(quatFromYaw(yaw, _q2).invert());
+    const sp = this.prevLocalTipOk ? _v4.distanceTo(this.prevLocalTip) / Math.max(dt, 1e-4) : 0;
+    let dy = yaw - this.prevFrameYaw;
+    dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+    const yawRate = this.prevLocalTipOk ? Math.abs(dy) / Math.max(dt, 1e-4) : 0;
+    this.prevFrameYaw = yaw;
+    this.prevLocalTip.copy(_v4);
+    this.prevLocalTipOk = true;
+    this.localTipSpeed = sp;
+    // быстрый разворот корпуса (смена курса) несёт клинок за собой — это не управляемый разгон
+    if (yawRate > MANUAL.turnRate) this.turnUntil = t + 0.15;
+    const turning = t < this.turnUntil;
+    if (sp < MANUAL.rearmSpeed) {
+      this.episodeArmed = true;
+      if (this.inEpisode) this.inEpisode = false;
+    }
+    if (!controlled || !onFeet) this.inEpisode = false;
+    else if (this.episodeArmed && driving && !turning && sp > MANUAL.arcSpeed) {
+      this.episodeArmed = false;
+      this.inEpisode = true;
+      this.arcsStarted++;
+      f.sim.newArc(f);
+    }
+    this.manualCut = this.inEpisode;
   }
 
   /** Перевод позы оружия в цель кисти (мировые позиция и ориентация). */
@@ -953,6 +1174,26 @@ export class Arms {
       rag.seg[fa].muscleScale = Math.max(0.35, g.strength) * armK;
       rag.seg[hd].muscleScale = g.strength * wristK;
     }
+  }
+
+  private carryWeapon(): void {
+    const f = this.f;
+    const h = f.caps.weaponHand;
+    if (!h || !f.hands[h]) return;
+    const g = this.goals[h];
+    const sh = f.rag.jointWorld(ARM_CHAIN[h][0], _v1);
+    const yaw = f.motor.heading;
+    const R = quatFromYaw(yaw, _q1);
+    _v2.set(sideSign(h) * 0.12, 0, 0.12).applyQuaternion(R);
+    g.pos.set(sh.x + _v2.x, Math.max(0.15, sh.y - 0.45), sh.z + _v2.z);
+    _d.set(0, -1, 0);
+    _n.set(1, 0, 0).applyQuaternion(R);
+    _e.crossVectors(_n, _d).normalize();
+    quatFromBasis(_n, _d, _e, _qw);
+    g.rot.copy(_qw).multiply(GRIP_FRAME_INV);
+    g.strength = 0.4;
+    g.set = true;
+    this.applyGoals();
   }
 
   private limpArms(tone: number): void {

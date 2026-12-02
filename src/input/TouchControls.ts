@@ -12,6 +12,7 @@ export class TouchControls {
   private readonly handlers: [EventTarget, string, EventListener, AddEventListenerOptions | undefined][] = [];
   private readonly keys = new Set<string>();
   private readonly keyStick: StickState = { active: false, cx: 0, cy: 0, x: 0, y: 0, dx: 0, dy: 1, mag: 0 };
+  private readonly keyAim: StickState = { active: false, cx: 0, cy: 0, x: 0, y: 0, dx: 0, dy: 0, mag: 0 };
   private eDownAt = -1;
   private eDropSent = false;
   /** Вызывается при Esc / P. */
@@ -72,6 +73,31 @@ export class TouchControls {
 
   get armed(): boolean {
     return this.rec.armed;
+  }
+
+  /** Правый стик оружия: касание имеет приоритет над клавишами I/J/K/L. */
+  get aimState(): StickState {
+    if (this.rec.aim.active) return this.rec.aim;
+    const k = this.keys;
+    let x = 0, y = 0;
+    if (k.has('KeyJ')) x -= 1;
+    if (k.has('KeyL')) x += 1;
+    if (k.has('KeyI')) y -= 1;
+    if (k.has('KeyK')) y += 1;
+    const s = this.keyAim;
+    const len = Math.hypot(x, y);
+    if (!this.rec.enabled || len < 1e-6) {
+      s.active = k.has('KeyJ') || k.has('KeyL') || k.has('KeyI') || k.has('KeyK');
+      s.mag = 0;
+      s.dx = 0;
+      s.dy = 0;
+      return s;
+    }
+    s.active = true;
+    s.dx = x / len;
+    s.dy = y / len;
+    s.mag = k.has('ShiftLeft') || k.has('ShiftRight') ? 0.45 : 1;
+    return s;
   }
 
   push(cmd: InputCommand): void {
@@ -139,8 +165,9 @@ export class TouchControls {
     this.rec.cancel(e.pointerId);
   }
 
+  /** Удары клавишами (для безоружного бойца и быстрых шаблонных дуг): F — центр, R/V — верх/низ, Q/T — бока. */
   private static readonly ATTACK_KEYS: Record<string, AttackDir> = {
-    Space: 'center', KeyJ: 'center', KeyI: 'high', KeyK: 'low', KeyU: 'left', KeyO: 'right',
+    KeyF: 'center', KeyR: 'high', KeyV: 'low', KeyQ: 'left', KeyT: 'right',
   };
 
   private keyDown(e: KeyboardEvent): void {
@@ -157,8 +184,9 @@ export class TouchControls {
       e.preventDefault();
       return;
     }
-    if (e.code === 'KeyL') {
+    if (e.code === 'Space') {
       if (!e.repeat) this.rec.push({ kind: 'parry', t: performance.now() });
+      e.preventDefault();
       return;
     }
     if (e.code === 'KeyE') {

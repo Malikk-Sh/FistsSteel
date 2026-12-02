@@ -74,6 +74,16 @@ export class Motor {
   crawlActive = false;
   /** Пройденный путь (для отладки и проверок). */
   distance = 0;
+  /** Журнал переходов режимов (стенд подъёма). */
+  readonly modeLog: { t: number; from: MotorMode; to: MotorMode }[] = [];
+  /** Бой окончен: боец не поднимается и не тянется в стойку. */
+  noGetup = false;
+  private getupPlanned = false;
+  private getupStable = 0;
+  private readonly getupPlant: Record<LimbSide, Vector3> = { L: new Vector3(), R: new Vector3() };
+  private readonly getupFrom: Record<LimbSide, Vector3> = { L: new Vector3(), R: new Vector3() };
+  private getupFromT: Record<LimbSide, number> = { L: 0, R: 0 };
+  private readonly getupCenter = new Vector3();
   /** Скорость отшага после сильного попадания: переставляет опорную стопу, затухает. */
   readonly knockVel = new Vector3();
   /** Последняя скорость мягкого разведения (для стенда). */
@@ -101,9 +111,16 @@ export class Motor {
 
   setMode(m: MotorMode): void {
     if (this.mode === m) return;
+    const prev = this.mode;
     this.mode = m;
     this.modeT = 0;
+    this.modeLog.push({ t: this.f.sim.time, from: prev, to: m });
+    if (this.modeLog.length > 40) this.modeLog.shift();
     if (m === 'fallen') this.fallCount++;
+    if (m === 'getup') {
+      this.getupPlanned = false;
+      this.getupStable = 0;
+    }
     if (m === 'stand') {
       // переставить ступни под текущую позу
       for (const s of ['L', 'R'] as LimbSide[]) {
@@ -114,7 +131,23 @@ export class Motor {
       }
       this.hopPhase = 'ground';
       this.hopT = 0;
+      // стойка начинается с той высоты, на которой боец поднялся: без рывка к полному росту
+      if (prev === 'getup') this.crouch = clamp(this.f.sk.standPelvisY - this.pelvis.pos.y, 0, 0.45);
     }
+  }
+
+  /** Резкое вращение и скольжение корпуса затухли. */
+  coreSettled(): boolean {
+    for (const b of this.f.coreBodies()) {
+      if (b.ang.lengthSq() > 2.5 * 2.5 || b.lin.lengthSq() > 0.9 * 0.9) return false;
+    }
+    return true;
+  }
+
+  /** Фактический контакт стопы с полом (по контактам физики, не по высоте). */
+  footContact(s: LimbSide): boolean {
+    const seg = this.f.rag.seg[LEG_CHAIN[s][2]];
+    return seg.attached && this.f.rag.pw.touchesGround(seg.collider);
   }
 
   /** Главный шаг мотора перед физикой. */
@@ -138,15 +171,15 @@ export class Motor {
       else if (move === 'none' && f.legCount() === 0) this.setMode('fallen');
       else if (this.checkFall(t)) this.setMode('fallen');
     } else if (this.mode === 'fallen') {
+      // подъём — только после того, как затухло резкое вращение и скольжение
+      const settled = this.coreSettled();
+      const wait = f.isHero ? 0.9 : f.spec.resilience >= 2 ? 1.0 : 1.4;
       if (move === 'crawl' && this.modeT > 0.7) this.setMode('crawl');
-      else if ((move === 'walk' || move === 'hop') && this.modeT > (f.isHero ? 0.9 : 1.2) && !f.arms.kickActive &&
-        !(f.caps.kick === 'low' && f.focus && f.distTo(f.focus) < 1.6 && !f.isHero)) this.setMode('getup');
+      else if ((move === 'walk' || move === 'hop') && this.modeT > wait && settled && !this.noGetup && !f.arms.kickActive &&
+        !(f.caps.kick === 'low' && f.focus && f.distTo(f.focus) < 1.2 && !f.isHero)) this.setMode('getup');
     } else if (this.mode === 'getup') {
       if (move !== 'walk' && move !== 'hop') this.setMode('fallen');
-      else if (this.modeT > 1.25) {
-        if (this.uprightness() > 0.75) this.setMode('stand');
-        else if (this.modeT > 2.2) this.setMode('fallen');
-      }
+      // переход в стойку и неудачная попытка решаются внутри updateGetup по фактической опоре
     } else if (this.mode === 'crawl') {
       if (move === 'walk' || move === 'hop') this.setMode('getup');
     }
@@ -159,7 +192,7 @@ export class Motor {
         this.updateFallen(dt);
         break;
       case 'getup':
-        this.updateGetup(dt);
+        this.updateGetup(dt, t);
         break;
       case 'crawl':
         this.updateCrawl(dt, t);
@@ -525,7 +558,7 @@ export class Motor {
   }
 
   /** Опорное управление корпусом: поза, вертикальная опора, горизонтальная тяга. */
-  applyRoot(dt: number, t: number, S: number, posture = S): void {
+  applyRoot(dt: number, t: number, S: number, posture = S, maxVy = Infinity, maxW = Infinity): void {
     if (S <= 0.001 && posture <= 0.001) return;
     const f = this.f;
     const rag = f.rag;
@@ -543,6 +576,11 @@ export class Motor {
     const kp = freq * freq, kd = 2 * freq;
     const denom = 1 + kp * dt * dt + kd * dt;
     const dw = _v2.copy(e).addScaledVector(w, -dt).multiplyScalar(kp).addScaledVector(w, -kd).multiplyScalar(dt / denom);
+    if (maxW < Infinity) {
+      // ограничение угловой скорости выравнивания (подъём: без рывка корпуса)
+      _v3.copy(w).add(dw);
+      if (_v3.length() > maxW) dw.copy(_v3.setLength(maxW)).sub(w);
+    }
     const core = f.coreBodies();
     // поворот вокруг таза: бёдра остаются над стопами
     rag.rotateGroup(core, pel.com, dw, 2600 * Math.max(S, posture) * stagger * f.sk.build.strength * dt);
@@ -558,6 +596,7 @@ export class Motor {
     const kpv = fv * fv, kdv = 2 * fv;
     let dvy = ((kpv * (yT - y - dt * vy) - kdv * vy) * dt) / (1 + kpv * dt * dt + kdv * dt);
     dvy = clamp(dvy, -6 * dt, 14 * dt);
+    if (vy + dvy > maxVy) dvy = Math.max(-6 * dt, maxVy - vy);
     if (this.airborne) dvy = 0;
     const g = this.airborne ? 0 : GRAVITY * dt;
     const totalDvY = (g + dvy) * S;
@@ -675,11 +714,11 @@ export class Motor {
         b.body.applyImpulse({ x: -b.lin.x * b.mass * kf, y: 0, z: -b.lin.z * b.mass * kf }, true);
       }
       if (dist > 0.03) {
-        const want = Math.min(7, dist * 14);
+        const want = Math.min(10, dist * 20);
         _v3.multiplyScalar(want / dist).sub(foot.lin).multiplyScalar(1 - Math.exp(-18 * dt));
         const mass = foot.mass + f.rag.seg[sn].cache.mass * 0.6;
         const imp = _v3.multiplyScalar(mass);
-        const maxImp = 260 * dt;
+        const maxImp = 420 * dt;
         if (imp.length() > maxImp) imp.setLength(maxImp);
         foot.body.applyImpulse(imp, true);
       }
@@ -701,34 +740,114 @@ export class Motor {
     }
   }
 
-  private updateGetup(dt: number): void {
+  /**
+   * Подъём: стопы ставятся в достижимые точки на полу и фиксируются; вес переносится только на
+   * стопы с фактическим контактом; таз поднимается с ограниченной скоростью. Стойка включается,
+   * когда несколько тиков подряд есть опора, таз над ней и скорости корпуса малы.
+   * Неудачная попытка возвращает бойца на землю, чтобы он осел перед следующей.
+   */
+  private updateGetup(dt: number, t: number): void {
     const f = this.f;
+    const pel = this.pelvis;
+    const p = pel.pos;
+    const sk = f.sk;
+    const hop = f.caps.move === 'hop';
+    const legs = (['L', 'R'] as LimbSide[]).filter((s) => f.legOk(s));
+    if (!this.getupPlanned) {
+      // курс — по направлению таза на земле (на спине — от таза к голове)
+      const chestF = _v1.set(0, 0, 1).applyQuaternion(pel.rot);
+      const chestU = _v2.set(0, 1, 0).applyQuaternion(pel.rot);
+      const dir = Math.abs(chestF.y) > 0.6 ? chestU : chestF;
+      if (dir.x * dir.x + dir.z * dir.z > 0.05) this.heading = yawOf(dir.x, dir.z);
+      this.planGetupFeet(legs, hop);
+      this.getupPlanned = true;
+    }
     const k = smoothstep(0.15, 1.1, this.modeT);
-    // ноги подтягиваем под таз
-    const p = this.pelvis.pos;
     const fwd = dirFromYaw(this.heading, _fwd);
-    const left = _v2.set(fwd.z, 0, -fwd.x);
-    let grounded = 0;
-    for (const s of ['L', 'R'] as LimbSide[]) {
-      if (!f.legOk(s)) continue;
+    let contacts = 0;
+    for (const s of legs) {
       const ft = this.feet[s];
       ft.swing = false;
-      ft.plant.set(p.x, 0, p.z).addScaledVector(left, sideSign(s) * f.sk.hipX * 1.2);
-      ft.target.copy(ft.plant);
-      const ank = f.rag.jointWorld(LEG_CHAIN[s][2], _v1);
-      if (ank.y < 0.3) grounded++;
+      const c = this.footContact(s);
+      ft.grounded = c;
+      if (c) contacts++;
+      // точка постановки зафиксирована; унесённую стопу без опоры перепланируем отдельным шагом
+      const ank = f.rag.jointWorld(LEG_CHAIN[s][2], _v2);
+      if (!c && this.modeT > 0.9 && Math.hypot(ank.x - this.getupPlant[s].x, ank.z - this.getupPlant[s].z) > 0.45) this.planGetupFeet([s], hop);
+      ft.plant.copy(this.getupPlant[s]);
+      const tk = smoothstep(0, 0.5, this.modeT - this.getupFromT[s]);
+      ft.target.lerpVectors(this.getupFrom[s], ft.plant, tk);
+      ft.target.y = this.getupFrom[s].y * (1 - tk);
     }
-    this.moveVel.set(0, 0, 0);
+    const need = hop ? 1 : Math.min(2, legs.length);
+    const sup = legs.length > 0 ? contacts / legs.length : 0;
+    this.support = sup * k * (hop ? 0.85 : 1);
+    // таз над центром опоры
+    _v3.set(this.getupCenter.x - p.x, 0, this.getupCenter.z - p.z).multiplyScalar(2);
+    if (_v3.length() > 0.5) _v3.setLength(0.5);
+    this.moveVel.copy(_v3);
     this.crouch = (1 - k) * 0.45;
     this.lean = (1 - k) * 0.5;
     this.twist = 0;
-    const hop = f.caps.move === 'hop';
-    // подъём только при контакте стоп с землёй
-    this.support = grounded > 0 ? k * (hop ? 0.85 : 1) : 0;
     this.solveLegs(fwd);
-    this.applyRoot(dt, 0, this.support);
+    // ноги подводятся мягко: сильный привод ног без опоры подбрасывает корпус
+    const legTone = 0.4 + 0.35 * sup;
+    for (const s of legs) for (const id of LEG_CHAIN[s]) f.rag.seg[id].muscleScale = legTone;
+    // вертикаль — только при фактической опоре и с ограничением скорости подъёма таза
+    this.applyRoot(dt, t, this.support, Math.max(this.support, 0.35 * k), 0.9, 2.4);
     this.applySpine();
     for (const id of ['lumbar', 'chest', 'head'] as SegId[]) f.rag.seg[id].muscleScale = 0.5 + 0.5 * k;
+    // стойка: опора, таз высоко и над опорой, скорости малы — несколько тиков подряд
+    const hv = Math.hypot(pel.lin.x, pel.lin.z);
+    const overSupport = Math.hypot(p.x - this.getupCenter.x, p.z - this.getupCenter.z) < (hop ? 0.22 : 0.3);
+    // опора: хотя бы одна стопа в контакте, вторая (если есть) у самого пола
+    let lowFeet = true;
+    for (const s of legs) if (f.rag.jointWorld(LEG_CHAIN[s][2], _v2).y > sk.ankleY + 0.1) lowFeet = false;
+    const supported = hop ? contacts >= 1 : contacts >= need || (contacts >= 1 && lowFeet);
+    const up = this.uprightness();
+    const ok = supported && up > 0.8 && p.y > sk.standPelvisY * 0.8 &&
+      Math.abs(pel.lin.y) < 0.5 && hv < 0.7 && pel.ang.length() < 2 && overSupport;
+    this.getupStable = ok ? this.getupStable + 1 : 0;
+    if (this.getupStable >= 6) this.setMode('stand');
+    // неудачная попытка: корпус так и не выпрямился — осесть и попробовать снова
+    else if ((this.modeT > 3.5 && (up < 0.6 || p.y < sk.standPelvisY * 0.5)) || this.modeT > 6) this.setMode('fallen');
+  }
+
+  /** Достижимые точки постановки стоп на полу у таза (внутри арены, в стороне от других тел). */
+  private planGetupFeet(legs: LimbSide[], hop: boolean): void {
+    const f = this.f;
+    const p = this.pelvis.pos;
+    const fwd = dirFromYaw(this.heading, _fwd);
+    const left = _v2.set(fwd.z, 0, -fwd.x);
+    const R = f.sim.arena.radius - 0.4;
+    for (const s of legs) {
+      const ank = f.rag.jointWorld(LEG_CHAIN[s][2], _v1);
+      this.getupFrom[s].set(ank.x, Math.max(0, ank.y - f.sk.ankleY), ank.z);
+      this.getupFromT[s] = this.modeT;
+      const w = hop ? 0.03 : f.sk.hipX * 1.15;
+      const pl = this.getupPlant[s].set(p.x, 0, p.z).addScaledVector(left, sideSign(s) * w).addScaledVector(fwd, 0.04);
+      const r = Math.hypot(pl.x, pl.z);
+      if (r > R) pl.multiplyScalar(R / r);
+      // не ставить стопу на чужое тело
+      for (const o of f.sim.fighters) {
+        if (o === f) continue;
+        for (const id of ['pelvis', 'chest'] as SegId[]) {
+          const q = o.rag.seg[id];
+          if (!q.attached) continue;
+          const dx = pl.x - q.cache.pos.x, dz = pl.z - q.cache.pos.z;
+          const d = Math.hypot(dx, dz);
+          if (d < 0.3 && d > 1e-4) pl.x += (dx / d) * (0.3 - d), pl.z += (dz / d) * (0.3 - d);
+        }
+      }
+    }
+    // центр опоры — середина поставленных стоп
+    this.getupCenter.set(0, 0, 0);
+    let n = 0;
+    for (const s of (['L', 'R'] as LimbSide[]).filter((x) => f.legOk(x))) {
+      this.getupCenter.add(this.getupPlant[s]);
+      n++;
+    }
+    if (n > 0) this.getupCenter.multiplyScalar(1 / n);
   }
 
   /** Ползание: свободная кисть цепляется за поверхность и подтягивает корпус. */

@@ -18,23 +18,26 @@ export interface ArenaTheme {
   floorOuter: number;
   line: number;
   rim: number;
+  /** Сила рабочего света над схваткой (0 — нет). */
+  pool: number;
 }
 
 export const ARENA_THEMES: Record<ArenaId, ArenaTheme> = {
   yard: {
     id: 'yard', name: 'Учебный двор', background: 0xe9dfca, fog: [0xe9dfca, 16, 42],
     hemiSky: 0xfff6e8, hemiGround: 0xa89b84, hemiIntensity: 1.25, sun: 0xfff1d6, sunIntensity: 2.4,
-    sunDir: [-0.45, 1, 0.55], floor: 0xd8c8a2, floorOuter: 0xc4b089, line: 0xf7f2e6, rim: 0x8a6a46,
+    sunDir: [-0.45, 1, 0.55], floor: 0xd8c8a2, floorOuter: 0xc4b089, line: 0xf7f2e6, rim: 0x8a6a46, pool: 0,
   },
   foundry: {
     id: 'foundry', name: 'Литейный зал', background: 0x1f1c1b, fog: [0x1f1c1b, 12, 30],
-    hemiSky: 0xaab0b8, hemiGround: 0x3a3330, hemiIntensity: 1.05, sun: 0xffc48a, sunIntensity: 2.9,
-    sunDir: [0.75, 0.85, 0.3], floor: 0x5a5d63, floorOuter: 0x34363a, line: 0x8a8f96, rim: 0x6a4b36,
+    hemiSky: 0xb4b9c0, hemiGround: 0x57504a, hemiIntensity: 1.3, sun: 0xffc48a, sunIntensity: 2.6,
+    // высокое солнце — короткие тени не закрывают стопы; рабочий свет над схваткой
+    sunDir: [0.5, 1.35, 0.35], floor: 0x6e7279, floorOuter: 0x3a3c40, line: 0x9aa0a8, rim: 0x6a4b36, pool: 52,
   },
   terrace: {
     id: 'terrace', name: 'Открытая терраса', background: 0xd6e6ee, fog: [0xe8eef0, 20, 60],
     hemiSky: 0xf2f7fb, hemiGround: 0x9a958c, hemiIntensity: 1.2, sun: 0xfff8ec, sunIntensity: 2.5,
-    sunDir: [0.35, 1, 0.65], floor: 0xcfc6b6, floorOuter: 0xb8ae9c, line: 0xe9e3d6, rim: 0x9b9184,
+    sunDir: [0.35, 1, 0.65], floor: 0xcfc6b6, floorOuter: 0xb8ae9c, line: 0xe9e3d6, rim: 0x9b9184, pool: 0,
   },
 };
 

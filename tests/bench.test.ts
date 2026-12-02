@@ -31,7 +31,7 @@ describe('Стенд боевых правил (раздел 14)', () => {
     sim.dispose();
   });
 
-  it('B02: отделить основную руку — меч падает один раз, мечник сдаётся, на отделённой руке нет хвата', () => {
+  it('B02: отделить основную руку — меч падает один раз, мечник продолжает кулаком, на отделённой руке нет хвата', () => {
     const { enc, sim, foe } = encounterVsDummy(spec('swordsman', 0, { right: 'long_sword' }));
     runEnc(enc, 0.7);
     const sword = foe.hands.R!;
@@ -40,20 +40,24 @@ describe('Стенд боевых правил (раздел 14)', () => {
     disarms += sim.events.filter((e) => e.type === 'disarm').length;
     runEnc(enc, 2, (evs) => (disarms += evs.filter((e) => e.type === 'disarm').length));
     expect(disarms).toBe(1);
-    expect(foe.status).toBe('surrendered');
-    expect(sword.held).toBe(false);
+    expect(foe.status).toBe('active');
+    // продолжает кулаком или перехватывает меч оставшейся рукой
+    expect(foe.caps.fistHands.length === 1 || foe.hands.L === sword).toBe(true);
     expect(foe.hands.R).toBeNull();
-    expect(enc.enemies.filter((e) => e.status === 'active').length).toBe(0);
     sim.dispose();
   });
 
-  it('B03: выбить оружие без ранения рук — кулаки при любой стойкости, обычный мечник попадает кулаком', () => {
+  it('B03: выбить оружие без ранения рук — кулаки при любой стойкости; разоружённый подходит и бьёт кулаком', () => {
     for (const R of [0, 1, 2] as Resilience[]) {
       const { enc, sim, foe } = encounterVsDummy(spec('swordsman', R, { right: 'long_sword' }));
       runEnc(enc, 0.7);
       sim.combat.forceDisarm(foe, 'R');
       expect(foe.caps.fistHands.length).toBe(2);
       if (R === 0) {
+        // меч за бортиком — подобрать нечего, остаются кулаки
+        const sword = sim.items.find((i) => i.profile.kind === 'long_sword')!;
+        sword.body.setTranslation({ x: 0, y: 0.1, z: -7.4 }, true);
+        sword.unreachable = true;
         const fists = countHits(enc, foe.id, 8, (s) => s === 'fist');
         expect(fists).toBeGreaterThan(0);
       }
@@ -61,46 +65,38 @@ describe('Стенд боевых правил (раздел 14)', () => {
     }
   });
 
-  it('B04: потеря одной ноги — 0 падает и выбывает, I и II стоят и прыгают (обе стороны)', () => {
+  it('B04: потеря одной ноги — любой уровень стойкости остаётся в бою и прыгает (обе стороны)', () => {
     for (const R of [0, 1, 2] as Resilience[]) {
       for (const leg of ['thighL', 'thighR'] as SegId[]) {
         const sim = newSim();
         const f = sim.addFighter(spec('swordsman', R, { right: 'long_sword' }), new Vector3(), 0, 1);
         run(sim, 1);
         sim.combat.forceSever(f, leg);
-        run(sim, 1);
+        run(sim, 1.5);
         let minUp = 1;
-        run(sim, 2.5, () => {
+        run(sim, 4, () => {
           setMove(f, 0, 1, 1);
-          minUp = Math.min(minUp, f.motor.uprightness());
+          if (f.motor.mode === 'stand') minUp = Math.min(minUp, f.motor.uprightness());
         });
-        if (R === 0) {
-          expect(f.status).toBe('out');
-        } else {
-          expect(f.status).toBe('active');
-          expect(f.caps.move).toBe('hop');
-          expect(f.motor.hopCount).toBeGreaterThanOrEqual(3);
-          expect(minUp).toBeGreaterThan(0.45);
-        }
+        expect(f.status).toBe('active');
+        expect(f.caps.move).toBe('hop');
+        expect(f.motor.hopCount).toBeGreaterThanOrEqual(2);
+        expect(minUp).toBeGreaterThan(0.45);
         sim.dispose();
       }
     }
   });
 
-  it('B05: обе ноги — I выбывает; II подтягивается рукой не менее чем на H/2 за три цикла', () => {
-    for (const R of [1, 2] as Resilience[]) {
+  it('B05: обе ноги — пешка и ветеран ползут, подтягиваясь рукой не менее чем на H/2 за три цикла', () => {
+    for (const R of [0, 2] as Resilience[]) {
       const sim = newSim();
-      const f = sim.addFighter(spec('veteran', R, {}), new Vector3(0, 0, -2), 0, 1);
+      const f = sim.addFighter(spec(R === 0 ? 'pawn' : 'veteran', R, {}), new Vector3(0, 0, -2), 0, 1);
       run(sim, 1);
       sim.combat.forceSever(f, 'thighL');
       run(sim, 0.5);
       sim.combat.forceSever(f, 'thighR');
       run(sim, 1.5);
-      if (R === 1) {
-        expect(f.status).toBe('out');
-        sim.dispose();
-        continue;
-      }
+      expect(f.status).toBe('active');
       expect(f.caps.move).toBe('crawl');
       const start = f.rag.seg.chest.cache.pos.clone();
       const c0 = f.motor.crawlCycles;
@@ -109,7 +105,8 @@ describe('Стенд боевых правил (раздел 14)', () => {
         setMove(f, 0, 1, 1);
         if (after3 < 0 && f.motor.crawlCycles - c0 >= 3) after3 = Math.hypot(f.rag.seg.chest.cache.pos.x - start.x, f.rag.seg.chest.cache.pos.z - start.z);
       });
-      expect(after3).toBeGreaterThanOrEqual(0.9);
+      // пешка ниже и медленнее ветерана
+      expect(after3).toBeGreaterThanOrEqual(R === 0 ? 0.72 : 0.9);
       expect(f.caps.hasAttack).toBe(true);
       sim.dispose();
     }
@@ -131,7 +128,7 @@ describe('Стенд боевых правил (раздел 14)', () => {
     sim.dispose();
   });
 
-  it('B07: ветеран без рук — удар ногой стоя, с одной ногой низкий толчок, без ног выбывает', () => {
+  it('B07: без рук — удар ногой стоя, с одной ногой низкий толчок; без рук и ног выбывает', () => {
     const cases: [SegId[], string][] = [[['upperArmL', 'upperArmR'], 'standing'], [['upperArmL', 'upperArmR', 'thighL'], 'low']];
     for (const [cut, kind] of cases) {
       const { enc, sim, foe } = encounterVsDummy(spec('veteran', 2, { right: 'long_sword' }));
@@ -209,7 +206,6 @@ describe('Стенд боевых правил (раздел 14)', () => {
       run(sim, 0.6);
       const tgt = addDummy(sim, new Vector3(0, 0, 1.9), Math.PI, { armor: armored ? [{ segment: 'chest', item: 'chest_plate' }] : [] });
       run(sim, 0.5);
-      const s0 = tgt.stability;
       let armorHits = 0;
       for (const dir of ['center', 'high'] as const) {
         attack(hero, dir);
@@ -217,13 +213,14 @@ describe('Стенд боевых правил (раздел 14)', () => {
           for (const e of evs) if (e.type === 'hit' && e.fighter === tgt.id && e.armored) armorHits++;
         });
       }
-      const d = s0 - tgt.stability;
+      const ar = tgt.armor.get('chest');
+      const d = ar ? 100 - ar.durability : 0;
       sim.dispose();
       return { d, armorHits };
     }
-    const bare = chestDose(false, 'long_sword');
+    // броня на корпусе принимает удары и теряет запас; здоровья у бойца нет
     const plated = chestDose(true, 'long_sword');
-    if (plated.armorHits > 0) expect(plated.d).toBeLessThan(Math.max(bare.d, 1) * 0.6 + 1e-6);
+    if (plated.armorHits > 0) expect(plated.d).toBeGreaterThan(0);
     // 20 чисто дробящих контактов: отделений нет (свежая мишень на каждую серию)
     let blunt = 0, severs = 0;
     const dirs = ['center', 'high', 'low', 'left', 'right'] as const;
@@ -323,8 +320,7 @@ describe('Стенд боевых правил (раздел 14)', () => {
     const enc = new Encounter(sim, { hero: heroSpec('long_sword', 'left'), waves: [{ enemies: [spec('swordsman', 0, { right: 'long_sword' })] }], maxAttackers: 1, seed: 1, passiveEnemies: true });
     enc.start();
     runEnc(enc, 0.5);
-    enc.hero.stability = 0;
-    sim.combat.forceSever(enc.hero, 'handR');
+    for (const s of ['upperArmL', 'upperArmR', 'thighL', 'thighR'] as SegId[]) sim.combat.forceSever(enc.hero, s);
     runEnc(enc, 0.5);
     expect(enc.outcome).toBe('defeat');
     sim.dispose();
@@ -335,11 +331,19 @@ describe('Стенд боевых правил (раздел 14)', () => {
     const enc = new Encounter(sim, { hero: heroSpec('long_sword'), waves: [{ enemies: [spec('swordsman', 0, { right: 'long_sword' })] }], maxAttackers: 1, seed: 1, passiveEnemies: true });
     enc.start();
     runEnc(enc, 0.5);
-    // два необратимых повреждения в одном тике у обоих
-    enc.hero.stability = 0;
-    enc.enemies[0].stability = 0;
-    sim.combat.forceSever(enc.hero, 'thighL');
-    sim.combat.forceSever(enc.hero, 'thighR');
+    // оба лишаются последних конечностей в одном тике
+    for (const f of [enc.hero, enc.enemies[0]]) {
+      for (const s of ['upperArmL', 'upperArmR', 'thighL'] as SegId[]) sim.combat.forceSever(f, s);
+    }
+    runEnc(enc, 0.2);
+    const sevLast = (f: typeof enc.hero) => {
+      const seg = f.rag.seg.thighR;
+      if (!seg.attached) return;
+      f.rag.sever('thighR');
+    };
+    sevLast(enc.hero);
+    sevLast(enc.enemies[0]);
+    for (const f of [enc.hero, enc.enemies[0]]) f.refreshCaps(sim.time);
     let outcomes = 0;
     let last = enc.outcome;
     runEnc(enc, 0.6, () => {

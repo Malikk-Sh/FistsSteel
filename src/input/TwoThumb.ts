@@ -68,6 +68,13 @@ export class TwoThumb {
   enabled = true;
 
   readonly stick: StickState = { active: false, cx: 0, cy: 0, x: 0, y: 0, dx: 0, dy: 1, mag: 0 };
+  /**
+   * Правый стик управления оружием: вектор от центра касания. В режиме 'stick' правая зона —
+   * аналоговый стик (без ударов по тапу), в режиме 'gesture' — тап и свайп (безоружный боец).
+   */
+  readonly aim: StickState = { active: false, cx: 0, cy: 0, x: 0, y: 0, dx: 0, dy: 0, mag: 0 };
+  rightMode: 'stick' | 'gesture' = 'stick';
+  aimRadius = 60;
   moveId: number | null = null;
   attackTouch: AttackTouch | null = null;
   private readonly queue: InputCommand[] = [];
@@ -112,6 +119,18 @@ export class TwoThumb {
     }
     if (this.attackTouch) return null;
     this.attackTouch = { id: p.id, sx: p.x, sy: p.y, x: p.x, y: p.y, t0: p.t, confirmed: false, dir: null };
+    if (this.rightMode === 'stick') {
+      // новое касание само по себе удар не запускает: только ставит центр стика
+      const a = this.aim;
+      const R = this.aimRadius;
+      a.cx = Math.min(Math.max(p.x, R * 0.8), this.width - R * 0.8);
+      a.cy = Math.min(Math.max(p.y, R * 0.8), this.height - R * 0.8);
+      a.x = p.x;
+      a.y = p.y;
+      a.active = true;
+      a.mag = 0;
+      this.recomputeAim();
+    }
     return 'attack';
   }
 
@@ -126,6 +145,12 @@ export class TwoThumb {
     if (!a || a.id !== p.id) return;
     a.x = p.x;
     a.y = p.y;
+    if (this.rightMode === 'stick') {
+      this.aim.x = p.x;
+      this.aim.y = p.y;
+      this.recomputeAim();
+      return;
+    }
     if (a.confirmed) return;
     const dx = p.x - a.sx;
     const dy = p.y - a.sy;
@@ -148,6 +173,11 @@ export class TwoThumb {
     const a = this.attackTouch;
     if (!a || a.id !== p.id) return;
     this.attackTouch = null;
+    if (this.rightMode === 'stick' || this.aim.active) {
+      // отпускание стика обнуляет команду движения оружия; удара нет
+      this.releaseAim();
+      return;
+    }
     if (a.confirmed) return; // свайп уже подтвердил удар
     if (p.t - a.t0 <= this.tapMaxMs) this.emitAttack('center', p.t);
     else this.stats.cancels++;
@@ -158,6 +188,7 @@ export class TwoThumb {
     if (id === this.moveId) this.releaseMove();
     if (this.attackTouch && this.attackTouch.id === id) {
       this.attackTouch = null;
+      this.releaseAim();
       this.stats.cancels++;
     }
   }
@@ -167,7 +198,43 @@ export class TwoThumb {
     this.releaseMove();
     if (this.attackTouch) this.stats.cancels++;
     this.attackTouch = null;
+    this.releaseAim();
     this.queue.length = 0;
+  }
+
+  private releaseAim(): void {
+    const a = this.aim;
+    a.active = false;
+    a.mag = 0;
+    a.dx = 0;
+    a.dy = 0;
+  }
+
+  /** Вектор правого стика: величина 0..1 с мёртвой зоной, центр подтягивается за далёким пальцем. */
+  private recomputeAim(): void {
+    const a = this.aim;
+    let vx = a.x - a.cx;
+    let vy = a.y - a.cy;
+    const R = this.aimRadius;
+    const len = Math.hypot(vx, vy);
+    const follow = R * 1.4;
+    if (len > follow) {
+      const k = (len - follow) / len;
+      a.cx += vx * k;
+      a.cy += vy * k;
+      vx = a.x - a.cx;
+      vy = a.y - a.cy;
+    }
+    const l2 = Math.hypot(vx, vy);
+    if (l2 <= this.deadzone * 0.75) {
+      a.mag = 0;
+      a.dx = 0;
+      a.dy = 0;
+      return;
+    }
+    a.dx = vx / l2;
+    a.dy = vy / l2;
+    a.mag = Math.min(1, (l2 - this.deadzone * 0.75) / Math.max(R - this.deadzone * 0.75, 1));
   }
 
   /** Команда от кнопки (отбив, подбор, сброс). */

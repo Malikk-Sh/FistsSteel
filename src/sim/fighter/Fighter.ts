@@ -48,7 +48,6 @@ export class Fighter {
   readonly arms: Arms;
   readonly hands: Record<LimbSide, Item | null> = { L: null, R: null };
   readonly armor = new Map<SegId, ArmorState>();
-  stability = 100;
   readonly grip: Record<LimbSide, number> = { L: 100, R: 100 };
   readonly gripPauseUntil: Record<LimbSide, number> = { L: 0, R: 0 };
   caps: CapResult;
@@ -116,6 +115,13 @@ export class Fighter {
     return (this.armOk('L') ? 1 : 0) + (this.armOk('R') ? 1 : 0);
   }
 
+  /** Конечность не отделена (может быть временно отключена дробящим ударом). */
+  limbAttached(kind: 'arm' | 'leg', s: LimbSide): boolean {
+    const chain = kind === 'arm' ? ARM_CHAIN[s] : LEG_CHAIN[s];
+    if (kind === 'arm' && !this.rag.seg.chest.attached) return false;
+    return chain.every((id) => this.rag.seg[id].attached);
+  }
+
   legChain(s: LimbSide): SegId[] {
     return LEG_CHAIN[s];
   }
@@ -134,6 +140,8 @@ export class Fighter {
     return { L: this.hands.L?.profile.kind ?? null, R: this.hands.R?.profile.kind ?? null };
   }
 
+  /** Бой окончен: новые атаки и отбивы не принимаются. */
+  combatOver = false;
   /** Стендовое обездвиживание (кнопка события): передвижение недоступно. */
   immobile = false;
   /** Стендовая мишень: устойчивость корпуса не расходуется, части не отделяются. */
@@ -153,8 +161,8 @@ export class Fighter {
       armOk: { L: this.armOk('L'), R: this.armOk('R') },
       legOk: { L: this.legOk('L'), R: this.legOk('R') },
       held: this.heldKinds(),
-      stability: this.stability,
-      mainArmLost: this.mainArmLost,
+      armAttached: { L: this.limbAttached('arm', 'L'), R: this.limbAttached('arm', 'R') },
+      legAttached: { L: this.limbAttached('leg', 'L'), R: this.limbAttached('leg', 'R') },
     });
   }
 
@@ -295,13 +303,22 @@ export class Fighter {
 
   /** Обновление перед физическим шагом. */
   prePhysics(dt: number, t: number): void {
+    if (this.combatOver) {
+      this.intent.attack = null;
+      this.intent.parry = false;
+      this.intent.pickup = false;
+    }
     this.motor.update(dt, t);
     this.arms.update(dt, t);
     this.holdArms(dt);
     servoItem(this, 'L', dt);
     servoItem(this, 'R', dt);
     // Лёжа мышцы только внутренние: они меняют позу, но не двигают тело как целое.
-    this.rag.tuning.reaction = this.motor.mode === 'stand' ? 0 : 1;
+    // стоя корпус держит опорное управление; при подъёме мышцы корпуса внутренние, ноги — опорные
+    this.rag.tuning.reaction = this.motor.mode === 'stand' || this.motor.mode === 'getup' ? 0 : 1;
+    this.rag.tuning.reactionLegs = this.motor.mode === 'getup' ? 0 : undefined;
+    const m = this.motor.mode;
+    this.rag.tuning.reducedInertia = m === 'getup' || m === 'down' || (m === 'fallen' && !this.arms.kickActive) || this.status !== 'active';
     this.rag.applyMuscles(dt);
     for (const s of ['L', 'R'] as LimbSide[]) {
       const it = this.hands[s];
@@ -311,6 +328,11 @@ export class Fighter {
     for (const id of SEG_IDS) {
       const g = this.rag.seg[id];
       if (g.actuator === 'weak' && t >= g.weakTimer) g.actuator = 'ok';
+      // дробящее отключение временное: привод возвращается сначала ослабленным
+      if (g.actuator === 'off' && g.attached && t >= g.offUntil) {
+        g.actuator = 'weak';
+        g.weakTimer = t + 1.0;
+      }
       if (g.load > 0 && t >= g.loadPause) g.load = Math.max(0, g.load - 15 * dt);
     }
   }

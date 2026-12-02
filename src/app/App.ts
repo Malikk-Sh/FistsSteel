@@ -106,8 +106,19 @@ export class App {
       document.body.append(this.perfEl);
     }
     const m = this.params.get('mission');
+    const tr = this.params.get('training');
     if (m) this.startMission(Number(m));
-    else this.showMenu();
+    else if (tr !== null) {
+      // ?training[=боец]&arena=…&passive=1 — сразу тренировочная дуэль (проверки и запись)
+      const c = this.trainingCfg;
+      if (tr && tr in BEHAVIORS && tr !== 'hero') c.behavior = tr as Behavior;
+      const ar = this.params.get('arena');
+      if (ar === 'yard' || ar === 'foundry' || ar === 'terrace') c.arena = ar;
+      c.passive = this.params.get('passive') === '1';
+      const foeW = this.params.get('foe');
+      if (foeW !== null) c.right = (foeW || '') as ItemKind | '';
+      this.startTraining();
+    } else this.showMenu();
     this.checkOrientation();
     requestAnimationFrame((t) => this.loop(t));
   }
@@ -264,7 +275,7 @@ export class App {
     const el = h('div', { class: 'screen menu' },
       h('div', { class: 'brand' },
         h('div', { class: 'title' }, 'FistsSteel'),
-        h('div', { class: 'subtitle' }, 'Левый палец — ходьба. Справа: тап — удар, свайп — направление, «Отбив» — защита.'),
+        h('div', { class: 'subtitle' }, 'Левый стик — ходьба. Правый стик ведёт клинок: наклон задаёт скорость и направление. «Отбив» — защита.'),
       ),
       h('div', { class: 'menu-buttons' },
         button(started ? `Продолжить · бой ${String(next).padStart(2, '0')}` : 'Начать', 'btn accent', () => this.startMission(next)),
@@ -403,14 +414,15 @@ export class App {
       rng('Тряска', 0, 1.5, 0.1, () => s.shake, (v) => (s.shake = v)),
       chk('Режим для левшей (зоны и HUD зеркально)', () => s.mirrorHud, (v) => (s.mirrorHud = v)),
       rng('Чувствительность джойстика', 0.75, 1.4, 0.05, () => s.sensitivity, (v) => (s.sensitivity = v)),
-      rng(`Порог свайпа`, 20, 28, 1, () => s.swipe, (v) => (s.swipe = v)),
+      rng(`Порог свайпа (без оружия)`, 20, 28, 1, () => s.swipe, (v) => (s.swipe = v)),
       h('div', { class: 'toggle' }, 'Качество', q),
       h('div', { class: 'keys' },
         h('b', {}, 'Клавиатура и мышь'),
         h('div', {}, 'WASD / стрелки — ходьба, Shift — медленно'),
-        h('div', {}, 'J или пробел — удар, I / K — высокий / низкий, U / O — слева / справа'),
-        h('div', {}, 'L или правая кнопка мыши — отбив, E — взять (удержать — бросить), Esc — пауза'),
-        h('div', {}, 'Мышь в правой половине: щелчок — удар, протяжка — направление')),
+        h('div', {}, 'I / J / K / L — правый стик: вести клинок (с Shift — медленно, подвести кромку)'),
+        h('div', {}, 'F — удар по шаблону, R / V — высокий / низкий, Q / T — слева / справа'),
+        h('div', {}, 'Пробел или правая кнопка мыши — отбив, E — взять (удержать — бросить), Esc — пауза'),
+        h('div', {}, 'Мышь в правой половине: протяжка — стик клинка; без оружия щелчок — удар, протяжка — направление')),
     ];
   }
 
