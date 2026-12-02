@@ -78,6 +78,8 @@ export class App {
     root.append(this.canvas, this.surface, this.ui);
     this.renderer = new GameRenderer(this.canvas);
     this.input = new TouchControls(this.surface);
+    // покадровая съёмка: время касаний идёт по ровному шагу кадров, а не по часам браузера
+    if (this.manual) this.input.clock = () => this.captureMs;
     this.input.onPauseKey = () => {
       if (this.battle && !this.battle.paused && !this.battle.enc.outcome) this.openPause();
     };
@@ -120,6 +122,7 @@ export class App {
       c.passive = this.params.get('passive') === '1';
       const foeW = this.params.get('foe');
       if (foeW !== null) c.right = (foeW || '') as ItemKind | '';
+      c.heroDominant = this.urlHeroHand();
       this.startTraining();
     } else this.showMenu();
     this.checkOrientation();
@@ -193,8 +196,12 @@ export class App {
   /** Покадровая съёмка (?capture): внутренний цикл не двигает время, кадры идут через stepFrame. */
   readonly manual = this.params.has('capture');
 
+  /** Игровые часы покадровой съёмки, мс: касания получают время по ровному шагу кадров. */
+  private captureMs = 0;
+
   /** Один кадр игры с заданным шагом (для записи ролика с ровной частотой). */
   stepFrame(dt: number): void {
+    this.captureMs += dt * 1000;
     this.tickFrame(dt);
   }
 
@@ -245,6 +252,11 @@ export class App {
     this.menuSim.dispose();
     this.menuSim = null;
     this.renderer.rig.menuMode = false;
+  }
+
+  /** Ведущая рука героя из адреса (?hero=left) — для проверки стойки обеими руками. */
+  private urlHeroHand(): 'left' | 'right' {
+    return this.params.get('hero') === 'left' ? 'left' : 'right';
   }
 
   heroSpec(dominant: 'left' | 'right' = 'right'): FighterSpec {
@@ -416,7 +428,8 @@ export class App {
       chk('Следы попаданий', () => s.hitMarks, (v) => (s.hitMarks = v)),
       rng('Тряска', 0, 1.5, 0.1, () => s.shake, (v) => (s.shake = v)),
       chk('Режим для левшей (зоны и HUD зеркально)', () => s.mirrorHud, (v) => (s.mirrorHud = v)),
-      rng('Чувствительность джойстика', 0.75, 1.4, 0.05, () => s.sensitivity, (v) => (s.sensitivity = v)),
+      rng('Чувствительность ходьбы', 0.75, 1.4, 0.05, () => s.sensitivity, (v) => (s.sensitivity = v)),
+      rng('Чувствительность клинка', 0.5, 1.8, 0.05, () => s.bladeSens, (v) => (s.bladeSens = v)),
       rng(`Порог свайпа (без оружия)`, 20, 28, 1, () => s.swipe, (v) => (s.swipe = v)),
       h('div', { class: 'toggle' }, 'Качество', q),
       h('div', { class: 'keys' },
@@ -515,7 +528,7 @@ export class App {
     const cfg: BattleConfig = {
       arena: m.arena, label: `Бой ${String(m.id).padStart(2, '0')}`, missionId: m.id,
       tutorial: m.id === 1 ? 'm1' : m.id === 3 ? 'm3' : m.id === 5 ? 'm5' : null,
-      setup: { hero: this.heroSpec(), waves: m.waves, maxAttackers: m.maxAttackers, seed: 100 + m.id },
+      setup: { hero: this.heroSpec(this.urlHeroHand()), waves: m.waves, maxAttackers: m.maxAttackers, seed: 100 + m.id, objective: m.objective },
     };
     this.beginBattle(cfg);
   }

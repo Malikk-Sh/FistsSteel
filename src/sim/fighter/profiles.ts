@@ -31,6 +31,8 @@ export interface FighterSpec {
   power?: number;
   /** Отображаемое имя. */
   name?: string;
+  /** Запас хвата оружия (по умолчанию 100): учебный соперник держит меч слабее. */
+  grip?: number;
 }
 
 export interface Palette {

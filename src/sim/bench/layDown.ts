@@ -29,6 +29,20 @@ export function layDown(f: Fighter, pose: LayPose, at: Vector3, yaw = 0, arenaRa
     placed.push({ b, p, r });
     minY = Math.min(minY, p.y);
   }
+  // предмет в руке не уходит в пол: оружие, смотревшее из стойки вниз после поворота, ложится горизонтально
+  // от хвата (так оно легло бы при падении), иначе клинок оказался бы под полом
+  for (const s of ['L', 'R'] as LimbSide[]) {
+    const it = f.hands[s];
+    if (!it) continue;
+    const pl = placed.find((x) => x.b === it.body)!;
+    const d = new Vector3(0, 1, 0).applyQuaternion(pl.r);
+    if (d.y >= -0.05) continue;
+    const hz = new Vector3(d.x, 0, d.z);
+    if (hz.lengthSq() < 1e-6) hz.set(0, 0, 1).applyQuaternion(q).setY(0);
+    if (hz.lengthSq() < 1e-6) hz.set(1, 0, 0);
+    hz.normalize();
+    pl.r.premultiply(new Quaternion().setFromUnitVectors(d, hz));
+  }
   // у бортика поза не должна входить в стену (в бою решатель этого не допускает):
   // если звено или клинок заходят за внутреннюю грань, вся поза сдвигается к центру на глубину захода
   let maxR = 0;

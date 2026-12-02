@@ -5,7 +5,10 @@ import type { AttackDir } from '../sim/fighter/Intent';
  *
  * - Левая зона: плавающий джойстик. Палец, начавший движение, управляет только ходьбой
  *   до конца своего касания, даже если пересёк границу зон.
- * - Правая зона: тап — центральный удар, свайп за порогом — высокий / низкий / боковой.
+ * - Правая зона у вооружённого бойца — плавающая площадка оружия: относительное позиционное управление.
+ *   Новые смещения пальца копятся между физическими тиками вместе со временем движения и потребляются
+ *   один раз; касание без смещения удерживает позу, остановка пальца останавливает цель.
+ * - Правая зона у безоружного: тап — центральный удар, свайп за порогом — высокий / низкий / боковой.
  *   Первый уверенный вектор фиксируется; отпускание после подтверждения не дублирует удар.
  * - Отбив, подбор и сброс приходят от кнопок через push().
  * Команды копятся в очереди и потребляются по одной за тик (быстрый тап между тиками сохраняется).
@@ -53,6 +56,39 @@ export interface AttackTouch {
 
 export type Zone = 'move' | 'attack';
 
+/** Ход пальца по площадке оружия между потреблениями. */
+export interface AimTrack {
+  /** Новый ход пальца с прошлого потребления, CSS px (x вправо, y вниз). */
+  dx: number;
+  dy: number;
+  /** Время движения, за которое набран этот ход, с: сумма интервалов событий, каждый не длиннее 33 мс. */
+  span: number;
+  /** Время последнего события с ходом пальца, мс. */
+  lastT: number;
+  /** Сглаженная скорость пальца, CSS px/с. */
+  vx: number;
+  vy: number;
+  /** Номер касания площадки: растёт с каждым новым касанием. */
+  seq: number;
+}
+
+/** Снимок хода пальца для одного физического тика. */
+export interface AimSample {
+  active: boolean;
+  dx: number;
+  dy: number;
+  span: number;
+  /** Сглаженная скорость пальца на момент потребления, CSS px/с (стоящий палец — 0). */
+  speed: number;
+  seq: number;
+}
+
+/** Сглаживание скорости пальца, мс; затухание скорости после последнего хода, мс. */
+const AIM_SMOOTH_MS = 35;
+const AIM_DECAY_MS = 30;
+/** Один интервал между событиями в сумме времени движения не длиннее этого, мс (палец мог стоять). */
+const AIM_GAP_MS = 33;
+
 export class TwoThumb {
   /** Размер области ввода, CSS px. */
   width = 844;
@@ -69,10 +105,13 @@ export class TwoThumb {
 
   readonly stick: StickState = { active: false, cx: 0, cy: 0, x: 0, y: 0, dx: 0, dy: 1, mag: 0 };
   /**
-   * Правый стик управления оружием: вектор от центра касания. В режиме 'stick' правая зона —
-   * аналоговый стик (без ударов по тапу), в режиме 'gesture' — тап и свайп (безоружный боец).
+   * Площадка оружия: cx, cy — нарисованное основание (плывёт за далёким пальцем), x, y — палец,
+   * dx, dy, mag — направление и доля скорости текущего хода (для HUD). В режиме 'stick' правая зона —
+   * относительное ведение клинка (без ударов по тапу), в режиме 'gesture' — тап и свайп (безоружный).
    */
   readonly aim: StickState = { active: false, cx: 0, cy: 0, x: 0, y: 0, dx: 0, dy: 0, mag: 0 };
+  /** Накопленный ход пальца по площадке оружия. */
+  readonly track: AimTrack = { dx: 0, dy: 0, span: 0, lastT: 0, vx: 0, vy: 0, seq: 0 };
   rightMode: 'stick' | 'gesture' = 'stick';
   aimRadius = 60;
   moveId: number | null = null;
@@ -119,16 +158,24 @@ export class TwoThumb {
     if (this.attackTouch) return null;
     this.attackTouch = { id: p.id, sx: p.x, sy: p.y, x: p.x, y: p.y, t0: p.t, confirmed: false, dir: null };
     if (this.rightMode === 'stick') {
-      // новое касание само по себе удар не запускает: только ставит центр стика
+      // новое касание само по себе удар не запускает: запоминается положение пальца, ход начинается с нуля
       const a = this.aim;
-      // центр команды — под пальцем: касание само по себе вектора не даёт
       a.cx = p.x;
       a.cy = p.y;
       a.x = p.x;
       a.y = p.y;
       a.active = true;
       a.mag = 0;
-      this.recomputeAim();
+      a.dx = 0;
+      a.dy = 0;
+      const tr = this.track;
+      tr.dx = 0;
+      tr.dy = 0;
+      tr.span = 0;
+      tr.vx = 0;
+      tr.vy = 0;
+      tr.lastT = p.t;
+      tr.seq++;
     }
     return 'attack';
   }
@@ -145,9 +192,7 @@ export class TwoThumb {
     a.x = p.x;
     a.y = p.y;
     if (this.rightMode === 'stick') {
-      this.aim.x = p.x;
-      this.aim.y = p.y;
-      this.recomputeAim();
+      this.trackAim(p);
       return;
     }
     if (a.confirmed) return;
@@ -173,8 +218,9 @@ export class TwoThumb {
     if (!a || a.id !== p.id) return;
     this.attackTouch = null;
     if (this.rightMode === 'stick' || this.aim.active) {
-      // отпускание стика обнуляет команду движения оружия; удара нет
-      this.releaseAim();
+      // отпускание: удара нет, уже проведённый ход клинок доводит и останавливается
+      if (this.aim.active) this.trackAim(p);
+      this.releaseAim(false);
       return;
     }
     if (a.confirmed) return; // свайп уже подтвердил удар
@@ -201,39 +247,93 @@ export class TwoThumb {
     this.queue.length = 0;
   }
 
-  private releaseAim(): void {
+  /**
+   * Отпускание или отмена площадки. Отменённый (pointercancel, пауза) ход сбрасывается: он не должен
+   * двигать клинок. Ход, набранный до обычного отпускания, остаётся — палец его уже провёл.
+   */
+  private releaseAim(drop = true): void {
     const a = this.aim;
     a.active = false;
     a.mag = 0;
     a.dx = 0;
     a.dy = 0;
+    const tr = this.track;
+    tr.vx = 0;
+    tr.vy = 0;
+    if (drop) {
+      // отмена, пауза, поворот: проведённый ход сброшен, клинок встаёт там, где он есть (новый номер касания)
+      tr.dx = 0;
+      tr.dy = 0;
+      tr.span = 0;
+      tr.seq++;
+    }
   }
 
-  /** Вектор правого стика: величина 0..1 с мёртвой зоной, центр подтягивается за далёким пальцем. */
-  private recomputeAim(): void {
+  /** Новое смещение пальца по площадке: копится с временем движения, скорость сглаживается по времени событий. */
+  private trackAim(p: PtrSample): void {
     const a = this.aim;
-    let vx = a.x - a.cx;
-    let vy = a.y - a.cy;
+    const ddx = p.x - a.x;
+    const ddy = p.y - a.y;
+    a.x = p.x;
+    a.y = p.y;
+    // нарисованное основание плывёт за далёким пальцем (на управление не влияет)
     const R = this.aimRadius;
-    const len = Math.hypot(vx, vy);
-    const follow = R * 1.4;
-    if (len > follow) {
-      const k = (len - follow) / len;
-      a.cx += vx * k;
-      a.cy += vy * k;
-      vx = a.x - a.cx;
-      vy = a.y - a.cy;
+    const ox = a.x - a.cx, oy = a.y - a.cy;
+    const ol = Math.hypot(ox, oy);
+    if (ol > R) {
+      const k = (ol - R) / ol;
+      a.cx += ox * k;
+      a.cy += oy * k;
     }
-    const l2 = Math.hypot(vx, vy);
-    if (l2 <= this.deadzone * 0.75) {
-      a.mag = 0;
-      a.dx = 0;
-      a.dy = 0;
-      return;
+    if (ddx === 0 && ddy === 0) return;
+    const tr = this.track;
+    const gap = p.t - tr.lastT;
+    // палец стоял: прежняя скорость затухла
+    const decay = Math.exp(-Math.max(0, gap - 12) / AIM_DECAY_MS);
+    tr.vx *= decay;
+    tr.vy *= decay;
+    // события с одной меткой времени (склеенные) не дают бесконечной скорости
+    const dtE = Math.min(Math.max(gap, 4), AIM_GAP_MS);
+    tr.dx += ddx;
+    tr.dy += ddy;
+    tr.span += dtE / 1000;
+    const k = 1 - Math.exp(-dtE / AIM_SMOOTH_MS);
+    tr.vx += ((ddx * 1000) / dtE - tr.vx) * k;
+    tr.vy += ((ddy * 1000) / dtE - tr.vy) * k;
+    tr.lastT = p.t;
+    const sp = Math.hypot(tr.vx, tr.vy);
+    a.mag = Math.min(1, sp / 700);
+    if (sp > 1e-3) {
+      a.dx = tr.vx / sp;
+      a.dy = tr.vy / sp;
     }
-    a.dx = vx / l2;
-    a.dy = vy / l2;
-    a.mag = Math.min(1, (l2 - this.deadzone * 0.75) / Math.max(R - this.deadzone * 0.75, 1));
+  }
+
+  /** Сглаженная скорость пальца к моменту now (мс): стоящий палец быстро даёт ноль. */
+  aimSpeedAt(now: number): number {
+    const tr = this.track;
+    const decay = Math.exp(-Math.max(0, now - tr.lastT - 12) / AIM_DECAY_MS);
+    return Math.hypot(tr.vx, tr.vy) * decay;
+  }
+
+  /**
+   * Забрать ход пальца по площадке оружия за прошедший тик (вызывается один раз за физический тик).
+   * Удержание без движения даёт нулевой ход; повторный вызов в том же кадре — тоже ноль.
+   */
+  consumeAim(now: number, out: AimSample = { active: false, dx: 0, dy: 0, span: 0, speed: 0, seq: 0 }): AimSample {
+    const tr = this.track;
+    out.active = this.aim.active;
+    out.dx = tr.dx;
+    out.dy = tr.dy;
+    out.span = tr.span;
+    out.speed = this.aim.active ? this.aimSpeedAt(now) : 0;
+    out.seq = tr.seq;
+    tr.dx = 0;
+    tr.dy = 0;
+    tr.span = 0;
+    // HUD: стрелка хода гаснет у стоящего пальца
+    if (this.aim.active) this.aim.mag = Math.min(1, out.speed / 700);
+    return out;
   }
 
   /** Команда от кнопки (отбив, подбор, сброс). */

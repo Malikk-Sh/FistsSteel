@@ -217,25 +217,70 @@ describe('Два пальца: зоны, тап, свайп, отмена (же�
 });
 
 describe('Правый стик оружия: непрерывный вектор вместо жестов', () => {
-  it('новое касание само по себе не бьёт: стик ставит центр, вектор растёт с наклоном, отпускание обнуляет', () => {
+  it('новое касание само по себе не бьёт: площадка встаёт под палец, ход копится до тика и забирается один раз', () => {
     const r = recStick();
     expect(r.rightMode).toBe('stick');
     r.down({ id: 5, x: 650, y: 220, t: 0 });
     expect(r.aim.active).toBe(true);
-    expect(r.aim.mag).toBe(0);
+    const seq0 = r.track.seq;
+    let a = r.consumeAim(0);
+    expect(a.active).toBe(true);
+    expect(a.dx).toBe(0);
+    expect(a.dy).toBe(0);
+    // ход между двумя тиками суммируется в экранных осях и забирается ровно один раз
     r.move({ id: 5, x: 680, y: 220, t: 16 });
-    expect(r.aim.dx).toBeGreaterThan(0.99);
-    expect(r.aim.mag).toBeGreaterThan(0.3);
-    expect(r.aim.mag).toBeLessThan(0.7);
-    r.move({ id: 5, x: 650, y: 150, t: 32 });
-    expect(r.aim.dy).toBeLessThan(-0.99);
-    expect(r.aim.mag).toBe(1);
-    // смена направления сколько угодно раз одним касанием
-    for (let k = 0; k < 6; k++) r.move({ id: 5, x: 650 + (k % 2 ? -40 : 40), y: 220 + (k % 3 - 1) * 30, t: 50 + k * 16 });
-    r.up({ id: 5, x: 650, y: 220, t: 200 });
+    r.move({ id: 5, x: 700, y: 210, t: 32 });
+    a = r.consumeAim(33);
+    expect(a.dx).toBe(50);
+    expect(a.dy).toBe(-10);
+    expect(a.span).toBeGreaterThan(0.025);
+    expect(a.speed).toBeGreaterThan(0);
+    expect(a.seq).toBe(seq0);
+    a = r.consumeAim(34);
+    expect(a.dx).toBe(0);
+    expect(a.dy).toBe(0);
+    // смена направления сколько угодно раз одним касанием: ход — алгебраическая сумма
+    for (let k = 0; k < 6; k++) r.move({ id: 5, x: 700 + (k % 2 ? -40 : 0), y: 210, t: 50 + k * 16 });
+    a = r.consumeAim(150);
+    expect(a.dx).toBe(-40);
+    // последний ход приходит вместе с отпусканием и не теряется; новое касание — новый номер
+    r.up({ id: 5, x: 672, y: 210, t: 200 });
     expect(r.aim.active).toBe(false);
-    expect(r.aim.mag).toBe(0);
+    a = r.consumeAim(201);
+    expect(a.active).toBe(false);
+    expect(a.dx).toBe(12);
+    expect(a.speed).toBe(0);
+    r.down({ id: 6, x: 600, y: 200, t: 300 });
+    expect(r.consumeAim(301).seq).toBe(seq0 + 1);
     expect(r.drain().filter((c) => c.kind === 'attack' || c.kind === 'parry').length).toBe(0);
+  });
+
+  it('скорость руки — по времени движения: один ход быстро и медленно; стоящий палец быстро даёт ноль', () => {
+    const speedOf = (n: number) => {
+      const r = recStick();
+      r.down({ id: 5, x: 650, y: 220, t: 0 });
+      let peak = 0;
+      for (let k = 1; k <= n; k++) {
+        r.move({ id: 5, x: 650 + (30 * k) / n, y: 220, t: k * 16 });
+        peak = Math.max(peak, r.aimSpeedAt(k * 16));
+      }
+      return { r, peak, end: n * 16 };
+    };
+    const fast = speedOf(5);
+    const slow = speedOf(30);
+    // 30 px за 80 мс против 30 px за 0.5 с
+    expect(fast.peak).toBeGreaterThan(220);
+    expect(slow.peak).toBeLessThan(80);
+    expect(fast.peak).toBeGreaterThan(slow.peak * 4);
+    // палец остановился: через 100 мс скорость почти ноль, ход не прибавляется
+    expect(fast.r.aimSpeedAt(fast.end + 100)).toBeLessThan(fast.peak * 0.1);
+    // склеенные события с одной меткой времени не дают бесконечной скорости
+    const r = recStick();
+    r.down({ id: 5, x: 650, y: 220, t: 0 });
+    r.move({ id: 5, x: 660, y: 220, t: 16 });
+    r.move({ id: 5, x: 670, y: 220, t: 16 });
+    expect(Number.isFinite(r.aimSpeedAt(16))).toBe(true);
+    expect(r.aimSpeedAt(16)).toBeLessThan(3000);
   });
 
   it('центр команды под пальцем и у края экрана: касание вектора не даёт', () => {
@@ -255,15 +300,13 @@ describe('Правый стик оружия: непрерывный векто�
     expect(r.stick.mag).toBe(0);
   });
 
-  it('мёртвая зона и подтягивание центра за далёким пальцем', () => {
+  it('основание площадки плывёт за далёким пальцем, ход при этом не теряется', () => {
     const r = recStick();
     r.down({ id: 5, x: 650, y: 220, t: 0 });
-    r.move({ id: 5, x: 654, y: 222, t: 16 });
-    expect(r.aim.mag).toBe(0);
     const cx = r.aim.cx;
     r.move({ id: 5, x: 650 + 160, y: 220, t: 32 });
-    expect(r.aim.mag).toBe(1);
     expect(r.aim.cx).toBeGreaterThan(cx);
+    expect(r.consumeAim(33).dx).toBe(160);
   });
 
   it('два указателя в любом порядке: стик и ходьба работают одновременно и независимо', () => {
@@ -295,9 +338,14 @@ describe('Правый стик оружия: непрерывный векто�
     const r = recStick();
     r.down({ id: 6, x: 650, y: 220, t: 0 });
     r.move({ id: 6, x: 700, y: 220, t: 16 });
+    const seq = r.track.seq;
     r.cancel(6);
     expect(r.aim.active).toBe(false);
     expect(r.aim.mag).toBe(0);
+    // проведённый, но не забранный ход отмена сбрасывает; номер касания меняется — клинок встаёт на месте
+    const a = r.consumeAim(20);
+    expect(a.dx).toBe(0);
+    expect(a.seq).toBe(seq + 1);
     r.down({ id: 7, x: 650, y: 220, t: 30 });
     r.move({ id: 7, x: 650, y: 170, t: 46 });
     r.cancelAll();

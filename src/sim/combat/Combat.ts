@@ -880,10 +880,12 @@ export class Combat {
     if (tg.kind === 'shield') {
       // пассивное касание щита клинком в стойке не даёт события
       if (s.passive && I < 0.35) return;
+      // ручное ведение: удар упёрся в щит — недостижимый остаток хода сброшен, дуга окончена
+      att.arms.onWeaponBlocked(t);
       // щит гасит удар по закрытой зоне, если кисть удержала предмет
       this.stats.shieldBlocks++;
       const side = def.hands.L === tg.item ? 'L' : 'R';
-      this.drainGrip(def, side, (s.load >= 80 ? 65 : 14) * I, c.point, t, vrel.clone().normalize(), att.id);
+      this.drainGrip(def, side, (s.load >= 80 ? 65 : 14) * I, c.point, t, vrel.clone().normalize(), s.passive ? -1 : att.id);
       const n = c.normal.clone();
       tg.cache.body.applyImpulseAtPoint(vrel.clone().multiplyScalar(0.35 * s.cache.mass * clamp(I, 0, 1.2)), c.point, true);
       // отскок атакующей поверхности
@@ -943,6 +945,14 @@ export class Combat {
     // оба клинка вне активной дуги: тихое касание без события
     if (!aAct && !bAct && I < 0.35) return;
     this.stats.clashes++;
+    // ручное ведение: удар встретил оружие — остаток хода сброшен у обоих, дуги окончены
+    att.arms.onWeaponBlocked(t);
+    def.arms.onWeaponBlocked(t);
+    // нападающий — тот, чьё оружие в активной дуге (оба или ни одного — у кого клинок быстрее в точке встречи);
+    // порядок пары в поиске контактов роли не задаёт
+    const aLead = aAct !== bAct ? aAct : vA >= vB;
+    const sa = aLead ? att : def, sd = aLead ? def : att;
+    const ia = aLead ? wa : wb, id = aLead ? wb : wa;
     // обычный контакт: решатель разводит тела, мелкий отскок обоих клинков
     if (I >= 0.12) {
       const n = c.normal.clone();
@@ -950,14 +960,19 @@ export class Combat {
       wa.body.applyImpulseAtPoint(n.clone().multiplyScalar(-k * wa.cache.mass), c.point, true);
       wb.body.applyImpulseAtPoint(n.clone().multiplyScalar(k * wb.cache.mass), c.point, true);
       // хват: эталон обычного столкновения мечей — 22, молота — 65
-      const ha = att.hands.L === wa ? 'L' : 'R';
-      const hb = def.hands.L === wb ? 'L' : 'R';
+      const hA = sa.hands.L === ia ? 'L' : 'R';
+      const hD = sd.hands.L === id ? 'L' : 'R';
       const rdir = vrel.clone().normalize();
-      this.drainGrip(def, hb, wa.profile.clashGrip * clamp(I, 0, 1.3) * (wa.profile.weight / Math.max(wb.profile.weight, 0.5)) ** 0.5, c.point, t, rdir, att.id);
-      this.drainGrip(att, ha, wb.profile.clashGrip * clamp(I, 0, 1.3) * 0.5, c.point, t, rdir.clone().negate(), def.id);
+      if (!aLead) rdir.negate();
+      // выбивание засчитывается сопернику только за его действие: удар активной дугой; упор в неподвижное
+      // оружие в стойке — потеря хвата по своей вине
+      const actA = aLead ? aAct : bAct, actD = aLead ? bAct : aAct;
+      this.drainGrip(sd, hD, ia.profile.clashGrip * clamp(I, 0, 1.3) * (ia.profile.weight / Math.max(id.profile.weight, 0.5)) ** 0.5, c.point, t, rdir, actA ? sa.id : -1);
+      this.drainGrip(sa, hA, id.profile.clashGrip * clamp(I, 0, 1.3) * 0.5, c.point, t, rdir.clone().negate(), actD ? sd.id : -1);
     }
-    if (wa.profile.kind === 'hammer' && I >= 0.7) this.requestHitstop(0.03);
-    this.sim.events.push({ type: 'clash', pos: c.point.clone(), dir: ndir, intensity: I, parry: false, attacker: att.id, defender: def.id, material: 'metal', kind: 'clash', heavy: wa.profile.kind === 'hammer' || wb.profile.kind === 'hammer' });
+    const heavy = wa.profile.kind === 'hammer' || wb.profile.kind === 'hammer';
+    if (ia.profile.kind === 'hammer' && I >= 0.7) this.requestHitstop(0.03);
+    this.sim.events.push({ type: 'clash', pos: c.point.clone(), dir: ndir, intensity: I, parry: false, attacker: sa.id, defender: sd.id, material: 'metal', kind: 'clash', heavy });
   }
 
   /**

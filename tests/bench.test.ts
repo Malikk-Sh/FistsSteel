@@ -172,7 +172,8 @@ describe('Стенд боевых правил (раздел 14)', () => {
     function trial(heroPos: Vector3, heroYaw: number) {
       const sim = newSim(1);
       sim.combat.graceUntil = 0.9;
-      const hero = sim.addFighter(heroSpec('long_sword'), heroPos, heroYaw, 0, true);
+      // правило щита проверяется шаблонным ударом из штатной высокой стойки (низкая стойка героя — отдельно)
+      const hero = sim.addFighter(heroSpec('long_sword'), heroPos, heroYaw, 0, false);
       run(sim, 0.6);
       const sb = sim.addFighter(spec('shieldbearer', 1, { left: 'round_shield' }), new Vector3(0, 0, 0), 0, 1);
       sb.invulnerable = true;

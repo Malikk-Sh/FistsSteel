@@ -97,6 +97,7 @@ export class Battle {
     this.updateCamera(0, true);
     this.hud.setLevel(this.cfg.label);
     this.hud.setWaves(this.enc.totalWaves, 0);
+    this.hud.setGoal(this.cfg.setup.objective === 'disarm' ? 'Цель: обезоружить мечника' : '');
     this.hud.setVisible(true);
     this.acc = 0;
     this.hitstop = 0;
@@ -151,19 +152,31 @@ export class Battle {
       it.aimActive = false;
       it.aimX = 0;
       it.aimY = 0;
+      it.aimDX = 0;
+      it.aimDY = 0;
+      it.aimSpan = 0;
+      it.aimSpeed = 0;
+      this.input.consumeAim();
       return;
     }
     const s = this.input.state;
     it.active = s.active;
     it.mag = s.active ? s.mag : 0;
     if (s.active && s.mag > 0) it.dir.set(s.dx, 0, s.dy).normalize();
-    // правая зона: у вооружённого — аналоговый стик оружия, у безоружного — тап и свайп кулаком/ногой
+    // правая зона: у вооружённого — площадка оружия (относительное ведение), у безоружного — тап и свайп
     const armed = !!this.enc.hero.caps.weaponHand;
     this.input.rec.rightMode = armed ? 'stick' : 'gesture';
-    const a = this.input.aimState;
-    it.aimActive = armed && a.active;
-    it.aimX = it.aimActive ? a.dx * a.mag : 0;
-    it.aimY = it.aimActive ? -a.dy * a.mag : 0;
+    // ход пальца за этот тик потребляется один раз; клавиши I/J/K/L — скоростной канал
+    const a = this.input.consumeAim();
+    const k = armed ? this.input.aimUnit() * (this.settings.bladeSens ?? 1) : 0;
+    it.aimActive = armed && (a.active || a.keyX !== 0 || a.keyY !== 0 || this.input.aimKeysHeld);
+    it.aimDX = a.dx * k;
+    it.aimDY = -a.dy * k;
+    it.aimSpan = a.span;
+    it.aimSpeed = armed && a.active ? a.speed * k : 0;
+    it.aimSeq = a.seq;
+    it.aimX = armed ? a.keyX : 0;
+    it.aimY = armed ? -a.keyY : 0;
     // экранное «вправо» — правая ось камеры на полу: кончик идёт вправо по экрану при любом развороте бойца
     const cm = this.renderer.rig.camera.matrixWorld.elements;
     const crl = Math.hypot(cm[0], cm[2]);
@@ -403,6 +416,7 @@ export class Battle {
     const hero = this.enc.hero;
     const enemy = this.enc.enemies.filter((e) => e.status === 'active').sort((a, b) => a.distTo(hero) - b.distTo(hero))[0] ?? null;
     this.hud.setWaves(this.enc.totalWaves, this.enc.waveIndex);
+    if (this.enc.objectiveDone) this.hud.setGoal('Мечник обезоружен', true);
     // контекстное действие: «Взять» при доступной рукояти, «Бросить» — удержанием
     let mode: 'take' | 'drop' | null = null;
     if (hero.status === 'active' && !this.enc.outcome) {
@@ -446,17 +460,20 @@ export class Battle {
           this.tutorialT = 0;
         }
       } else if (this.tutorialStage === 1) {
-        this.hud.showHint(hero.caps.weaponHand ? 'Правый стик ведёт клинок: сильный наклон — удар' : 'Тап справа — удар');
+        this.hud.showHint(hero.caps.weaponHand ? 'Правый палец ведёт клинок: медленно — прицел, быстро — удар' : 'Тап справа — удар');
         if (hero.arms.arcsStarted > 0) {
           this.tutorialStage = 2;
           this.tutorialT = 0;
         }
       } else if (this.tutorialStage === 2) {
-        this.hud.showHint(hero.caps.weaponHand ? 'Смени направление, не отпуская стик, — новая дуга' : 'Свайп вверх / вниз — высокий / низкий удар');
+        this.hud.showHint(hero.caps.weaponHand ? 'Не отрывая палец, веди обратно — новый удар' : 'Свайп вверх / вниз — высокий / низкий удар');
         if (this.tutorialT > 6 || hero.arms.arcsStarted > 1) {
           this.tutorialStage = 3;
           this.tutorialT = 0;
         }
+      } else if (this.tutorialStage === 3 && this.cfg.setup.objective === 'disarm' && hero.caps.weaponHand) {
+        // учебная цель: бить по руке и мечу соперника
+        this.hud.showHint(this.tutorialT < 5 ? 'Бей по руке и мечу мечника — выбей меч' : '');
       } else {
         this.hud.showHint('');
       }

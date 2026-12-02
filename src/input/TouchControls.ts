@@ -1,4 +1,4 @@
-import { InputCommand, StickState, TwoThumb } from './TwoThumb';
+import { AimSample, InputCommand, StickState, TwoThumb } from './TwoThumb';
 import type { AttackDir } from '../sim/fighter/Intent';
 
 /**
@@ -17,6 +17,12 @@ export class TouchControls {
   private eDropSent = false;
   /** Вызывается при Esc / P. */
   onPauseKey: (() => void) | null = null;
+  /**
+   * Часы касаний, мс. По умолчанию — время события (точнее времени обработки, когда события
+   * приходят пачкой перед кадром); покадровая съёмка подставляет игровые часы с ровным шагом.
+   */
+  clock: (() => number) | null = null;
+  private readonly aimOut: AimSample & { keyX: number; keyY: number } = { active: false, dx: 0, dy: 0, span: 0, speed: 0, seq: 0, keyX: 0, keyY: 0 };
 
   constructor(el: HTMLElement) {
     this.el = el;
@@ -73,6 +79,51 @@ export class TouchControls {
 
   get armed(): boolean {
     return this.rec.armed;
+  }
+
+  /** Время события ввода, мс (в той же шкале, что performance.now()). */
+  private now(e?: Event): number {
+    if (this.clock) return this.clock();
+    const pn = performance.now();
+    const ts = e?.timeStamp ?? 0;
+    return ts > 0 && Math.abs(ts - pn) < 1000 ? ts : pn;
+  }
+
+  /** Единица хода площадки оружия: доля меньшей стороны игровой области (чувствительность не зависит от экрана). */
+  aimUnit(): number {
+    return 1 / Math.max(1, Math.min(this.rec.width, this.rec.height));
+  }
+
+  /**
+   * Ход по площадке оружия за физический тик (касание) и наклон клавиш I/J/K/L (скоростной канал:
+   * удержание клавиши ведёт кончик с постоянной скоростью). Вызывается один раз за тик.
+   */
+  consumeAim(): AimSample & { keyX: number; keyY: number } {
+    const o = this.aimOut;
+    this.rec.consumeAim(this.clock ? this.clock() : performance.now(), o);
+    o.keyX = 0;
+    o.keyY = 0;
+    if (!o.active && this.rec.enabled) {
+      const k = this.keys;
+      let x = 0, y = 0;
+      if (k.has('KeyJ')) x -= 1;
+      if (k.has('KeyL')) x += 1;
+      if (k.has('KeyI')) y -= 1;
+      if (k.has('KeyK')) y += 1;
+      const len = Math.hypot(x, y);
+      if (len > 1e-6) {
+        const m = k.has('ShiftLeft') || k.has('ShiftRight') ? 0.45 : 1;
+        o.keyX = (x / len) * m;
+        o.keyY = (y / len) * m;
+      }
+    }
+    return o;
+  }
+
+  /** Клавиши I/J/K/L удерживаются (ручное ведение без касания). */
+  get aimKeysHeld(): boolean {
+    const k = this.keys;
+    return k.has('KeyJ') || k.has('KeyL') || k.has('KeyI') || k.has('KeyK');
   }
 
   /** Правый стик оружия: касание имеет приоритет над клавишами I/J/K/L. */
@@ -142,7 +193,7 @@ export class TouchControls {
       return;
     }
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    const z = this.rec.down({ id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() });
+    const z = this.rec.down({ id: e.pointerId, x: e.clientX, y: e.clientY, t: this.now(e) });
     if (!z) return;
     try {
       this.el.setPointerCapture(e.pointerId);
@@ -153,11 +204,11 @@ export class TouchControls {
   }
 
   private move(e: PointerEvent): void {
-    this.rec.move({ id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() });
+    this.rec.move({ id: e.pointerId, x: e.clientX, y: e.clientY, t: this.now(e) });
   }
 
   private up(e: PointerEvent): void {
-    this.rec.up({ id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() });
+    this.rec.up({ id: e.pointerId, x: e.clientX, y: e.clientY, t: this.now(e) });
   }
 
   private lost(e: PointerEvent): void {
