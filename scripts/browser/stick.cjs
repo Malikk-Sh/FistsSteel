@@ -48,11 +48,21 @@ const args = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swif
       if (!b) return;
       const h = b.hero, t = b.sim.time;
       if (!b.sim.combat.cutDebug) b.sim.combat.cutDebug = (w, I, seg) => ap.log.push(`${b.sim.time.toFixed(2)}   почему проруб: ${w} ${seg} I=${I.toFixed(2)}`);
-      for (const e of b.sim.events) {
-        if (e.type === 'hit' && e.by === h.id) ap.log.push(`${t.toFixed(2)} hit ${e.cut || e.dmg} ${e.seg} I=${e.intensity.toFixed(2)}`);
-        if (e.type === 'sever') ap.log.push(`${t.toFixed(2)} SEVER ${e.segs.join(',')}`);
-        if (e.type === 'clash') ap.log.push(`${t.toFixed(2)} clash ${e.kind}`);
-        if (e.type === 'hit' && e.fighter === h.id) ap.log.push(`${t.toFixed(2)} hero hit by foe ${e.cut || e.dmg} ${e.seg}`);
+      // события каждого тика (за кадр проходит два тика): обёртка шага симуляции
+      if (!b.sim.__wrapped) {
+        b.sim.__wrapped = true;
+        const orig = b.sim.tick.bind(b.sim);
+        b.sim.tick = () => {
+          orig();
+          const tt = b.sim.time;
+          for (const e of b.sim.events) {
+            if (e.type === 'hit' && e.by === h.id) ap.log.push(`${tt.toFixed(2)} hit ${e.cut || e.dmg} ${e.seg} I=${e.intensity.toFixed(2)}`);
+            if (e.type === 'sever') ap.log.push(`${tt.toFixed(2)} SEVER ${e.segs.join(',')}${e.mid ? ' (по сечению)' : ''}`);
+            if (e.type === 'clash') ap.log.push(`${tt.toFixed(2)} clash ${e.kind}`);
+            if (e.type === 'hit' && e.fighter === h.id) ap.log.push(`${tt.toFixed(2)} hero hit by foe ${e.cut || e.dmg} ${e.seg}`);
+            if (e.type === 'status') ap.log.push(`${tt.toFixed(2)} status ${e.fighter} ${e.status} ${e.reason}`);
+          }
+        };
       }
       const e = b.enc.enemies.find((x) => x.status === 'active');
       if (!e || b.enc.outcome) {

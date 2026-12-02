@@ -3,7 +3,7 @@ import type { Simulation } from '../Simulation';
 import type { Fighter } from '../fighter/Fighter';
 import type { Item } from '../items/Item';
 import type { AttackDir } from '../fighter/Intent';
-import { ARM_CHAIN, LimbSide } from '../body/skeleton';
+import { ARM_CHAIN, LEG_CHAIN, LimbSide } from '../body/skeleton';
 import { Rng, clamp, wrapAngle, yawOf } from '../math';
 
 type AIState = 'approach' | 'hold' | 'windup' | 'attack' | 'open' | 'retreat' | 'pickup' | 'wait';
@@ -31,6 +31,8 @@ export class AIBrain {
   private attackEnd = 0;
   private windupEnd = 0;
   private plannedDir: AttackDir = 'center';
+  /** Добивание лежащего: следующий удар — рубящий до пола. */
+  private groundChop = false;
   private pickupItem: Item | null = null;
   private pickupBestDist = Infinity;
   private pickupProgressAt = 0;
@@ -165,6 +167,64 @@ export class AIBrain {
     }
   }
 
+  /** Оставшаяся конечность лежащего соперника: середина её среднего звена и горизонтальная ось. */
+  private groundAim(tgt: Fighter): { pos: Vector3; axis: Vector3 } | null {
+    const m = tgt.motor.mode;
+    if (m !== 'crawl' && m !== 'fallen' && m !== 'down') return null;
+    const order: ['arm' | 'leg', LimbSide][] = [];
+    if (tgt.caps.weaponHand) order.push(['arm', tgt.caps.weaponHand]);
+    order.push(['arm', 'L'], ['arm', 'R'], ['leg', 'L'], ['leg', 'R']);
+    for (const [k, sd] of order) {
+      if (!tgt.limbAttached(k, sd)) continue;
+      const seg = tgt.rag.seg[(k === 'arm' ? ARM_CHAIN : LEG_CHAIN)[sd][1]];
+      const axis = new Vector3().subVectors(seg.def.hitB, seg.def.hitA).applyQuaternion(seg.cache.rot).setY(0);
+      if (axis.lengthSq() < 1e-6) axis.set(1, 0, 0);
+      return { pos: seg.cache.pos.clone().setY(0), axis: axis.normalize() };
+    }
+    return null;
+  }
+
+  /**
+   * Добивание лежащего: точка сбоку от оставшейся конечности (перпендикулярно её оси) на дистанции
+   * рубящего до пола; на месте — рубящий удар. true — поведение взяло управление на этот тик.
+   */
+  private finishLow(t: number, tgt: Fighter, p: Vector3): boolean {
+    const ga = this.groundAim(tgt);
+    if (!ga) {
+      this.groundChop = false;
+      this.f.arms.aimPoint = null;
+      return false;
+    }
+    const n = new Vector3(-ga.axis.z, 0, ga.axis.x);
+    if (n.dot(new Vector3(p.x - ga.pos.x, 0, p.z - ga.pos.z)) < 0) n.negate();
+    // рубящий до пола кладёт внешнюю часть клинка на пол примерно на этом удалении от таза
+    const reach = this.f.weaponProfile()?.reach ?? 1;
+    const spot = ga.pos.clone().addScaledVector(n, 0.55 + reach * 1.0);
+    this.f.arms.aimPoint = ga.pos;
+    const R = this.sim.arena.radius - 0.6;
+    const sr = Math.hypot(spot.x, spot.z);
+    if (sr > R) spot.multiplyScalar(R / sr);
+    const dx = spot.x - p.x, dz = spot.z - p.z;
+    const d = Math.hypot(dx, dz);
+    // рубить можно, когда конечность в полосе досягаемости рубящего и лежит заметно поперёк линии удара
+    const toAim = new Vector3(ga.pos.x - p.x, 0, ga.pos.z - p.z);
+    const dAim = toAim.length();
+    const crossing = dAim > 1e-3 ? Math.abs(toAim.multiplyScalar(1 / dAim).dot(ga.axis)) < 0.65 : false;
+    const inBand = Math.abs(dAim - (0.55 + reach)) < 0.4 && crossing;
+    if (!inBand && d > 0.3) {
+      this.press(new Vector3(dx, 0, dz), d > 1 ? 0.75 : 0.45);
+      if (this.state !== 'approach') this.setState('approach');
+      return true;
+    }
+    this.release();
+    if (this.state !== 'hold') this.setState('hold');
+    if (this.allowAttack && t >= this.attackEnd && this.stateT > 0.2) {
+      this.groundChop = true;
+      this.startWindup(t, tgt, 0.6);
+    }
+    return true;
+  }
+
   /**
    * Выбор дуги по оставшимся у соперника конечностям: ползущего и лежащего — рубящим сверху или низом,
    * безрукого — низом поперёк ног, однорукого — со стороны оставшейся руки. null — обычный выбор по стилю.
@@ -172,7 +232,7 @@ export class AIBrain {
    */
   private limbTarget(tgt: Fighter, r: number): AttackDir | null {
     const low = tgt.motor.mode === 'crawl' || tgt.motor.mode === 'fallen' || tgt.motor.mode === 'down';
-    if (low) return r < 0.6 ? 'high' : 'low';
+    if (low) return this.groundChop || r < 0.7 ? 'center' : 'low';
     const armL = tgt.limbAttached('arm', 'L'), armR = tgt.limbAttached('arm', 'R');
     const legs = (tgt.limbAttached('leg', 'L') ? 1 : 0) + (tgt.limbAttached('leg', 'R') ? 1 : 0);
     if (!armL && !armR && legs > 0) return r < 0.75 ? 'low' : 'center';
@@ -250,6 +310,9 @@ export class AIBrain {
     const dirTo = to.clone().normalize();
     const style = this.style();
     const canMove = f.caps.move !== 'none';
+
+    // добивание лежащего или ползущего: встать сбоку от оставшейся конечности и рубить до пола поперёк неё
+    if (f.caps.weaponHand && canMove && f.motor.mode === 'stand' && this.state !== 'windup' && this.state !== 'attack' && this.finishLow(t, tgt, p)) return;
 
     // 1) лёжа: толчок ногой, если соперник рядом; иначе ждём подъёма
     if (f.motor.mode === 'fallen' || f.motor.mode === 'getup') {

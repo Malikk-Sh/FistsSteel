@@ -233,8 +233,19 @@ export class Arms {
    * Подготовка: короткий видимый замах кистью и плечом. Клинок поворачивается немного —
    * основная дуга идёт в активной фазе без разворота назад (тяжёлому клинку разворот дорог).
    */
+  /** Соперник лежит или ползёт: высокий удар превращается в рубящий до пола поперёк его конечностей. */
+  private groundTarget(): boolean {
+    const foe = this.f.focus;
+    if (!foe || foe.status !== 'active') return false;
+    const m = foe.motor.mode;
+    return m === 'crawl' || m === 'fallen' || m === 'down';
+  }
+
   prepPose(dir: AttackDir, out: number): WPose {
     const hammer = this.f.weaponProfile()?.kind === 'hammer';
+    // рубящий до пола: клинок над головой, дуга идёт вниз по линии атаки и кончается у пола впереди —
+    // поперёк руки или ноги, лежащей поперёк этой линии
+    if ((dir === 'high' || dir === 'center') && this.groundTarget()) return mk(out * 0.12, 1.85, 0.06, out * -0.06, hammer ? 2.15 : 2.0, 0);
     switch (dir) {
       case 'high':
         return hammer ? mk(out * 0.08, 1.7, 0.04, out * -0.05, 2.15, 0) : mk(out * 0.08, 1.85, 0.04, out * -0.05, 2.05, 0);
@@ -258,6 +269,7 @@ export class Arms {
     const H = STRIKE_HEIGHTS;
     // тяжёлая головка молота проскакивает цель вниз: конец дуги задаётся выше
     const lift = this.f.weaponProfile()?.kind === 'hammer' ? 0.4 : 0;
+    if ((dir === 'high' || dir === 'center') && this.groundTarget()) return mk(out * 0.04, 0.62 + lift * 0.4, 0.55, 0, -0.8 + lift * 0.5, 0);
     switch (dir) {
       case 'high':
         return mk(out * 0.04, H[2] + 0.02, 0.48, -out * 0.02, 0.02 + lift, 0);
@@ -472,9 +484,17 @@ export class Arms {
   }
 
   /** Курс атаки: текущий курс с мягким наведением на цель в секторе (не больше 25°). */
+  /** Точка наведения удара (ИИ добивает конкретную конечность лежащего); иначе — таз цели. */
+  aimPoint: Vector3 | null = null;
+
   private aimYaw(): number {
     const f = this.f;
     let yaw = f.motor.heading;
+    if (this.aimPoint) {
+      const p = f.pelvisPos();
+      const dy = wrapAngle(yawOf(this.aimPoint.x - p.x, this.aimPoint.z - p.z) - yaw);
+      if (Math.abs(dy) < (75 * Math.PI) / 180) return yaw + clamp(dy, -0.9, 0.9);
+    }
     const tgt = f.softAimTarget ?? f.focus;
     if (tgt) {
       const p = f.pelvisPos();
