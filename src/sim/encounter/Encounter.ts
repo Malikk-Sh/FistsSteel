@@ -17,6 +17,8 @@ export interface EncounterSetup {
   passiveEnemies?: boolean;
   /** Пустая тренировка: без соперника и без исхода боя. */
   practice?: boolean;
+  /** Учебная цель: «обезоружить» — победа, когда соперник выронил оружие от действия героя (обычная победа остаётся). */
+  objective?: 'disarm';
 }
 
 /**
@@ -34,6 +36,8 @@ export class Encounter {
   /** Готовность показать экран исхода: сцена остаётся видимой ~1.3 с после решающего контакта. */
   outcomeReady = false;
   decisive = '';
+  /** Учебная цель выполнена (победа по цели, а не по выводу из боя). */
+  objectiveDone = false;
   /** Сколько секунд сцена остаётся без итогового экрана после решающего события. */
   outcomeDelay = 1.3;
   private waveClearedAt = -1;
@@ -47,7 +51,7 @@ export class Encounter {
   }
 
   static fromMission(sim: Simulation, m: MissionDef, hero: FighterSpec, seed = 1): Encounter {
-    return new Encounter(sim, { hero, waves: m.waves, maxAttackers: m.maxAttackers, seed });
+    return new Encounter(sim, { hero, waves: m.waves, maxAttackers: m.maxAttackers, seed, objective: m.objective });
   }
 
   start(): void {
@@ -129,6 +133,17 @@ export class Encounter {
     }
     // пустая тренировка: исхода нет
     if (this.setup.practice) return;
+    // учебная цель: соперник выронил оружие от удара, столкновения или отбива героя (стендовое выбивание не в счёт)
+    if (this.setup.objective === 'disarm' && this.hero.status === 'active') {
+      for (const e of this.sim.events) {
+        if (e.type !== 'disarm' || e.by !== this.hero.id) continue;
+        const foe = this.enemies.find((f) => f.id === e.fighter);
+        if (!foe) continue;
+        this.objectiveDone = true;
+        this.finish('victory', `${foe.name} обезоружен`);
+        return;
+      }
+    }
     const heroAlive = this.hero.status === 'active';
     const enemiesAlive = this.enemies.filter((e) => e.status === 'active').length;
     const lastWave = this.waveIndex >= this.setup.waves.length - 1;

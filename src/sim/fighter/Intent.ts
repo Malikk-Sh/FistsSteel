@@ -26,13 +26,26 @@ export interface Intent {
   /** Палец лежит в зоне атаки, удар ещё не подтверждён: кисть может начать подготовку. */
   armed: boolean;
   /**
-   * Правый стик управления оружием (экран): x — вправо, y — вверх, длина 0..1.
-   * Наклон задаёт скорость и направление движения оружия от текущей позы; в центре — поза держится.
+   * Скоростной канал ручного ведения (экран): x — вправо, y — вверх, длина 0..1. Клавиши I/J/K/L
+   * и прежние записи ввода: удержание ведёт рабочий конец оружия с постоянной скоростью.
    */
   aimX: number;
   aimY: number;
-  /** Палец лежит на правом стике (ручное управление включено). */
+  /** Палец лежит на площадке оружия или нажаты клавиши ведения (ручное управление включено). */
   aimActive: boolean;
+  /**
+   * Новый ход пальца по площадке оружия за этот тик (экран: x — вправо, y — вверх) в долях меньшей
+   * стороны игровой области, с учётом чувствительности клинка. Относительное позиционное управление:
+   * ход сдвигает цель рабочего конца, остановка пальца — останавливает её.
+   */
+  aimDX: number;
+  aimDY: number;
+  /** Время движения пальца, за которое набран этот ход, с (0 — хода нет). */
+  aimSpan: number;
+  /** Сглаженная скорость пальца, доли стороны области в секунду (стоящий палец — 0). */
+  aimSpeed: number;
+  /** Номер касания площадки: новое касание привязывает цель к фактическому рабочему концу. */
+  aimSeq: number;
   /** Правая ось экрана (камеры) на полу, мир: экранное «вправо» ведёт кончик сюда. */
   aimRX: number;
   aimRZ: number;
@@ -43,7 +56,10 @@ export interface Intent {
 }
 
 export function makeIntent(): Intent {
-  return { active: false, dir: new Vector3(0, 0, 1), mag: 0, attack: null, parry: false, armed: false, aimX: 0, aimY: 0, aimActive: false, aimRX: 1, aimRZ: 0, pickup: false, drop: false };
+  return {
+    active: false, dir: new Vector3(0, 0, 1), mag: 0, attack: null, parry: false, armed: false, aimX: 0, aimY: 0, aimActive: false,
+    aimDX: 0, aimDY: 0, aimSpan: 0, aimSpeed: 0, aimSeq: 0, aimRX: 1, aimRZ: 0, pickup: false, drop: false,
+  };
 }
 
 export function copyIntent(dst: Intent, src: Intent): Intent {
@@ -56,6 +72,11 @@ export function copyIntent(dst: Intent, src: Intent): Intent {
   dst.aimX = src.aimX;
   dst.aimY = src.aimY;
   dst.aimActive = src.aimActive;
+  dst.aimDX = src.aimDX;
+  dst.aimDY = src.aimDY;
+  dst.aimSpan = src.aimSpan;
+  dst.aimSpeed = src.aimSpeed;
+  dst.aimSeq = src.aimSeq;
   dst.aimRX = src.aimRX;
   dst.aimRZ = src.aimRZ;
   dst.pickup = src.pickup;
@@ -69,6 +90,10 @@ export function clearOneShots(i: Intent): void {
   i.parry = false;
   i.pickup = false;
   i.drop = false;
+  // ход пальца по площадке оружия потребляется один раз
+  i.aimDX = 0;
+  i.aimDY = 0;
+  i.aimSpan = 0;
 }
 
 /** Компактный кадр записи ввода (один тик). */
@@ -81,11 +106,17 @@ export interface IntentFrame {
   k?: AttackDir;
   p?: 1;
   r?: 1;
-  /** Правый стик (если палец на стике) и правая ось экрана на полу (если не +X). */
+  /** Скоростной канал (клавиши; в прежних записях — наклон стика) и правая ось экрана на полу (если не +X). */
   ax?: number;
   ay?: number;
   rx?: number;
   rz?: number;
+  /** Площадка оружия: ход пальца за тик, время движения, скорость пальца, номер касания. */
+  dx?: number;
+  dy?: number;
+  sn?: number;
+  sp?: number;
+  q?: number;
   u?: 1;
   d?: 1;
 }
@@ -106,7 +137,15 @@ export function intentToFrame(i: Intent): IntentFrame {
       fr.rx = Math.round(i.aimRX * 1000) / 1000;
       fr.rz = Math.round(i.aimRZ * 1000) / 1000;
     }
+    if (i.aimSpeed > 0) fr.sp = Math.round(i.aimSpeed * 1000) / 1000;
   }
+  // последний ход может прийти в тике отпускания: палец его уже провёл
+  if (i.aimDX !== 0 || i.aimDY !== 0) {
+    fr.dx = Math.round(i.aimDX * 1e5) / 1e5;
+    fr.dy = Math.round(i.aimDY * 1e5) / 1e5;
+    fr.sn = Math.round(i.aimSpan * 1e4) / 1e4;
+  }
+  if (i.aimSeq) fr.q = i.aimSeq;
   if (i.pickup) fr.u = 1;
   if (i.drop) fr.d = 1;
   return fr;
@@ -120,6 +159,10 @@ export function frameToIntent(fr: IntentFrame | undefined, i: Intent): Intent {
     i.aimActive = false;
     i.aimX = 0;
     i.aimY = 0;
+    i.aimDX = 0;
+    i.aimDY = 0;
+    i.aimSpan = 0;
+    i.aimSpeed = 0;
     clearOneShots(i);
     return i;
   }
@@ -129,9 +172,15 @@ export function frameToIntent(fr: IntentFrame | undefined, i: Intent): Intent {
   i.attack = fr.k ?? null;
   i.parry = fr.p === 1;
   i.armed = fr.r === 1;
+  // прежние записи (наклон стика скорости в ax, ay) воспроизводятся через скоростной канал
   i.aimActive = fr.ax !== undefined;
   i.aimX = fr.ax ?? 0;
   i.aimY = fr.ay ?? 0;
+  i.aimDX = fr.dx ?? 0;
+  i.aimDY = fr.dy ?? 0;
+  i.aimSpan = fr.sn ?? 0;
+  i.aimSpeed = fr.sp ?? 0;
+  if (fr.q !== undefined) i.aimSeq = fr.q;
   i.aimRX = fr.rx ?? 1;
   i.aimRZ = fr.rz ?? 0;
   i.pickup = fr.u === 1;

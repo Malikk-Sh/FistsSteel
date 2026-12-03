@@ -66,10 +66,12 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
     I += b.mass * _lin.lengthSq();
   }
   I = Math.max(I, 1e-3);
+  // ручное ведение: потолок скорости и торможение своего оружия (молот тормозит раньше и мягче, ход хвата медленнее)
+  const own = f.arms.manualDrive;
   const tau = prof.servoTorque * k * f.sk.build.strength;
   const alpha = tau / I;
   const kv = 13;
-  const wd = Math.min(kv * eMag, Math.sqrt(2 * alpha * 0.55 * eMag), prof.maxAngVel);
+  const wd = Math.min(kv * eMag, Math.sqrt(2 * alpha * (own ? (prof.servoBrake ?? 0.55) : 0.55) * eMag), prof.maxAngVel);
   const gain = 1 - Math.exp(-40 * dt);
   if (eMag > 1e-6) _dw.copy(_e).multiplyScalar(wd / eMag).sub(w).multiplyScalar(gain);
   else _dw.copy(w).multiplyScalar(-gain);
@@ -113,7 +115,7 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   const m = it.cache.mass + hand.mass + (fa.attached ? fa.cache.mass * 0.5 : 0);
   const F = prof.servoForce * k * f.sk.build.strength;
   const amax = F / m;
-  const vd = Math.min(16 * ep, Math.sqrt(2 * amax * 0.8 * ep), 9);
+  const vd = Math.min(16 * ep, Math.sqrt(2 * amax * (own ? (prof.servoBrakeLin ?? 0.8) : 0.8) * ep), own ? (prof.servoMaxLin ?? 9) : 9);
   const gp = 1 - Math.exp(-36 * dt);
   if (ep > 1e-6) _lin.copy(_ep).multiplyScalar(vd / ep).sub(_v).multiplyScalar(gp);
   else _lin.copy(_v).multiplyScalar(-gp);

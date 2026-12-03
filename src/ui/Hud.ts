@@ -75,6 +75,8 @@ export class Hud {
   private pickupMode: 'take' | 'drop' | null = null;
   private holdStart = -1;
   private hintText = '';
+  /** Учебная цель боя (видна с начала). */
+  private goal: HTMLElement;
   private parryKind = '';
   private parryFlashUntil = 0;
   private mirror = false;
@@ -82,7 +84,8 @@ export class Hud {
   constructor(parent: HTMLElement, private cb: HudCallbacks) {
     this.level = h('div', { class: 'level' }, 'Бой 01');
     this.waves = h('div', { class: 'waves hidden' }, '');
-    const top = h('div', { class: 'top' }, this.level, this.waves);
+    this.goal = h('div', { class: 'goal hidden' }, '');
+    const top = h('div', { class: 'top' }, this.level, this.waves, this.goal);
     const pause = button('', 'pause', () => cb.onPause());
     pause.setAttribute('aria-label', 'Пауза');
     pause.append(h('i'), h('i'));
@@ -156,10 +159,11 @@ export class Hud {
     this.atkRing = h('div', { class: 'ring' }, ...Object.values(this.atkArrows));
     this.atk = h('div', { id: 'atkzone', class: 'idle' }, this.atkRing, h('div', { class: 'cap' }, 'тап — удар · свайп — направление'));
     // правый стик: наклон — скорость и направление клинка, центр — поза держится
+    // площадка оружия: встаёт под палец, ход пальца ведёт клинок; стрелка у пальца — скорость хода
     this.aimDir = h('div', { class: 'dir' });
-    this.aimBase = h('div', { class: 'base' }, this.aimDir);
-    this.aimKnob = h('div', { class: 'knob' });
-    this.aim = h('div', { id: 'aimstick', class: 'idle hidden' }, this.aimBase, this.aimKnob, h('div', { class: 'cap' }, 'наклон ведёт кончик по экрану · сильнее — быстрее'));
+    this.aimBase = h('div', { class: 'base' });
+    this.aimKnob = h('div', { class: 'knob' }, this.aimDir);
+    this.aim = h('div', { id: 'aimstick', class: 'idle hidden' }, this.aimBase, this.aimKnob, h('div', { class: 'cap' }, 'веди пальцем: медленно — прицел, быстро — удар'));
     parent.append(this.root, this.stick, this.atk, this.aim);
   }
 
@@ -175,6 +179,13 @@ export class Hud {
     this.root.classList.toggle('mirror', m);
     this.atk.classList.toggle('mirror', m);
     this.aim.classList.toggle('mirror', m);
+  }
+
+  /** Учебная цель боя: видна с начала, отмечается при выполнении. */
+  setGoal(text: string, done = false): void {
+    this.goal.textContent = text;
+    this.goal.classList.toggle('hidden', !text);
+    this.goal.classList.toggle('done', done);
   }
 
   setLevel(text: string): void {
@@ -264,17 +275,17 @@ export class Hud {
     this.atk.classList.toggle('gone', stickMode);
     if (stickMode) {
       const s = rec.aim;
-      const R = 44;
       if (s.active) {
         this.aim.classList.remove('idle');
         const bx = clampDraw(s.cx, 62, W), by = clampDraw(s.cy, 62, Hh);
         this.aimBase.style.left = `${bx}px`;
         this.aimBase.style.top = `${by}px`;
-        this.aimKnob.style.left = `${bx + s.dx * s.mag * R}px`;
-        this.aimKnob.style.top = `${by + s.dy * s.mag * R}px`;
-        // стрелка направления растёт с наклоном: видно, разгоняется ли дуга
+        // точка — там, где палец: клинок ведёт ход пальца, а не наклон от центра
+        this.aimKnob.style.left = `${clampDraw(s.x, 26, W)}px`;
+        this.aimKnob.style.top = `${clampDraw(s.y, 26, Hh)}px`;
+        // стрелка хода: короткая и бледная — прицеливание, длинная и яркая — удар
         this.aimDir.style.opacity = s.mag > 0.05 ? `${0.35 + 0.65 * s.mag}` : '0';
-        this.aimDir.style.transform = `rotate(${Math.atan2(s.dy, s.dx)}rad) scaleX(${0.4 + 0.6 * s.mag})`;
+        this.aimDir.style.transform = `rotate(${Math.atan2(s.dy, s.dx)}rad) scaleX(${0.4 + 0.9 * s.mag})`;
       } else {
         this.aim.classList.add('idle');
         const x = this.mirror ? 150 : W - 196;

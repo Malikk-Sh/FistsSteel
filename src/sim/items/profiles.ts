@@ -58,6 +58,14 @@ export interface ItemProfile {
   servoTorque: number;
   servoForce: number;
   maxAngVel: number;
+  /**
+   * Ручное ведение правым стиком: доля предельного замедления, с которой привод гасит скорость у цели
+   * (поворот / положение хвата), и потолок скорости хвата, м/с (по умолчанию 0.55 / 0.8 / 9). Меньшая доля —
+   * раньше и мягче тормозит: тяжёлое оружие доходит до цели дольше и проходит дальше остановки пальца.
+   */
+  servoBrake?: number;
+  servoBrakeLin?: number;
+  servoMaxLin?: number;
   /** Длительности целевых траекторий. */
   strikeTime: number;
   sideTime: number;
@@ -145,6 +153,10 @@ export const ITEM_PROFILES: Record<ItemKind, ItemProfile> = {
     servoTorque: 30,
     servoForce: 480,
     maxAngVel: 14,
+    // лёгкий короткий клинок останавливается почти на месте
+    servoBrake: 0.62,
+    servoBrakeLin: 0.85,
+    servoMaxLin: 9.5,
     strikeTime: 0.22,
     sideTime: 0.2,
     raiseTime: 0.18,
@@ -182,6 +194,10 @@ export const ITEM_PROFILES: Record<ItemKind, ItemProfile> = {
     servoTorque: 110,
     servoForce: 600,
     maxAngVel: 3.7,
+    // тяжёлая головка: кисть разгоняет её медленнее и не может остановить сразу
+    servoBrake: 0.4,
+    servoBrakeLin: 0.7,
+    servoMaxLin: 7,
     strikeTime: 0.42,
     sideTime: 0.4,
     raiseTime: 0.42,

@@ -49,6 +49,8 @@ export class Fighter {
   readonly hands: Record<LimbSide, Item | null> = { L: null, R: null };
   readonly armor = new Map<SegId, ArmorState>();
   readonly grip: Record<LimbSide, number> = { L: 100, R: 100 };
+  /** Полный хват: до него восстанавливается хват после паузы. */
+  readonly gripMax: number;
   readonly gripPauseUntil: Record<LimbSide, number> = { L: 0, R: 0 };
   caps: CapResult;
   status: FighterStatus = 'active';
@@ -76,6 +78,8 @@ export class Fighter {
     this.spec = spec;
     this.info = BEHAVIORS[spec.behavior];
     this.isHero = isHero;
+    this.gripMax = spec.grip ?? 100;
+    this.grip.L = this.grip.R = this.gripMax;
     this.dominant = dominantSide(spec);
     this.sk = buildSkeleton(this.info.build);
     this.rag = new Ragdoll(pw, this.sk, slot, pos, yaw);
@@ -194,7 +198,7 @@ export class Fighter {
     item.attach(hd.cache.body, hd.cache.rot, hd.cache.pos, { fighterId: this.id, slot: this.slot, hand }, snap);
     this.hands[hand] = item;
     this.rag.extra[hd.id].push(item.cache);
-    this.grip[hand] = 100;
+    this.grip[hand] = this.gripMax;
   }
 
   releaseItem(hand: LimbSide, t: number): Item | null {
@@ -323,7 +327,7 @@ export class Fighter {
     for (const s of ['L', 'R'] as LimbSide[]) {
       const it = this.hands[s];
       if (it) it.updateGrip(dt);
-      if (t >= this.gripPauseUntil[s]) this.grip[s] = Math.min(100, this.grip[s] + 18 * dt);
+      if (t >= this.gripPauseUntil[s]) this.grip[s] = Math.min(this.gripMax, this.grip[s] + 18 * dt);
     }
     for (const id of SEG_IDS) {
       const g = this.rag.seg[id];
