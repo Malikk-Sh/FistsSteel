@@ -213,6 +213,8 @@ export class App {
   }
 
   private tickFrame(dt: number): void {
+    // частота кадров для оценки скорости пальца: события касания приходят раз в кадр
+    this.input.rec.noteFrame(dt * 1000);
     if (this.battle) {
       this.battle.frame(dt);
       if (this.perfEl) {

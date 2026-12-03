@@ -67,6 +67,9 @@ interface LimbArc {
   hitKeys: Set<string>;
 }
 
+/** Окно, в котором выпадение оружия засчитывается тому, кто перед этим ослабил хват активным действием, с. */
+const GRIP_CREDIT_S = 1.5;
+
 const _pa0 = new Vector3();
 const _pb0 = new Vector3();
 const _pa1 = new Vector3();
@@ -270,6 +273,11 @@ export class Combat {
   private lastDt = 1 / 60;
   private severQueue: { f: Fighter; seg: SegId; pos: Vector3; dir: Vector3; by: number; I: number; mid?: number | null }[] = [];
   private releaseQueue: { f: Fighter; hand: LimbSide; pos: Vector3; dir: Vector3; by: number }[] = [];
+  /**
+   * Кто последним ослабил хват руки активным действием: «боец+рука» → автор и время. Если меч выпал вскоре после
+   * этого (например, соперник сам ударил в неподвижный клинок), выбивание засчитывается ослабившему хват.
+   */
+  private readonly gripCredit = new Map<string, { by: number; t: number }>();
   /** Защита от повторного звука для одной пары предметов. */
   private clashCooldown = new Map<string, number>();
   /** Журнал последствий (для экранов исхода и тестов). */
@@ -855,6 +863,12 @@ export class Combat {
 
   private drainGrip(f: Fighter, hand: LimbSide, amount: number, pos: Vector3, t: number, dir?: Vector3, by = -1): void {
     if (!f.hands[hand]) return;
+    const key = `${f.id}${hand}`;
+    if (by >= 0) this.gripCredit.set(key, { by, t });
+    else {
+      const c = this.gripCredit.get(key);
+      if (c && t - c.t <= GRIP_CREDIT_S) by = c.by;
+    }
     f.grip[hand] -= amount;
     f.gripPauseUntil[hand] = t + 0.6;
     if (f.grip[hand] <= 0 && !this.releaseQueue.some((q) => q.f === f && q.hand === hand)) {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { TwoThumb, InputCommand } from '../src/input/TwoThumb';
 import { frameToIntent, intentToFrame, makeIntent } from '../src/sim/fighter/Intent';
+import { MANUAL } from '../src/sim/fighter/Arms';
 
 /** Ввод двумя большими пальцами: распознавание без DOM. Жесты правой зоны — режим безоружного бойца. */
 function rec(): TwoThumb {
@@ -281,6 +282,32 @@ describe('Правый стик оружия: непрерывный векто�
     r.move({ id: 5, x: 670, y: 220, t: 16 });
     expect(Number.isFinite(r.aimSpeedAt(16))).toBe(true);
     expect(r.aimSpeedAt(16)).toBeLessThan(3000);
+  });
+
+  it('скорость руки не зависит от частоты кадров: один и тот же ход при 30 и 60 кадрах/с', () => {
+    const at = (fps: number) => {
+      const r = recStick();
+      const fr = 1000 / fps;
+      for (let i = 0; i < 30; i++) r.noteFrame(fr);
+      r.down({ id: 5, x: 650, y: 220, t: 0 });
+      // 30 px за 100 мс: событие раз в кадр, тик забирает ход в следующем кадре (как в игре)
+      const n = Math.round(100 / fr);
+      let peak = 0;
+      for (let k = 1; k <= n; k++) {
+        r.move({ id: 5, x: 650 + (30 * k) / n, y: 220, t: k * fr });
+        peak = Math.max(peak, r.consumeAim(k * fr + fr).speed);
+      }
+      return { peak, still: r.aimSpeedAt(n * fr + 150) };
+    };
+    const a60 = at(60), a30 = at(30);
+    expect(a30.peak).toBeGreaterThan(a60.peak * 0.85);
+    expect(a30.peak).toBeLessThan(a60.peak * 1.2);
+    // 30 px за 100 мс — удар при обеих частотах (единица — меньшая сторона области, 390 px)
+    expect(a30.peak / 390).toBeGreaterThan(MANUAL.strikeHand);
+    expect(a60.peak / 390).toBeGreaterThan(MANUAL.strikeHand);
+    // стоящий палец гаснет при обеих частотах
+    expect(a30.still).toBeLessThan(a30.peak * 0.1);
+    expect(a60.still).toBeLessThan(a60.peak * 0.1);
   });
 
   it('центр команды под пальцем и у края экрана: касание вектора не даёт', () => {

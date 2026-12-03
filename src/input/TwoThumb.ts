@@ -88,6 +88,13 @@ const AIM_SMOOTH_MS = 35;
 const AIM_DECAY_MS = 30;
 /** Один интервал между событиями в сумме времени движения не длиннее этого, мс (палец мог стоять). */
 const AIM_GAP_MS = 33;
+/**
+ * Палец считается стоящим, когда хода нет дольше полутора кадров (не меньше 12 и не больше 50 мс): при 30 кадрах/с
+ * события идут раз в 33 мс, и ровный ход не должен гаснуть между ними — скорость руки не зависит от частоты кадров.
+ */
+const AIM_STILL_K = 1.5;
+const AIM_STILL_MIN_MS = 12;
+const AIM_STILL_MAX_MS = 50;
 
 export class TwoThumb {
   /** Размер области ввода, CSS px. */
@@ -114,6 +121,8 @@ export class TwoThumb {
   readonly track: AimTrack = { dx: 0, dy: 0, span: 0, lastT: 0, vx: 0, vy: 0, seq: 0 };
   rightMode: 'stick' | 'gesture' = 'stick';
   aimRadius = 60;
+  /** Сглаженный интервал кадров игры, мс (события касания приходят с частотой кадров). */
+  frameMs = 1000 / 60;
   moveId: number | null = null;
   attackTouch: AttackTouch | null = null;
   private readonly queue: InputCommand[] = [];
@@ -288,12 +297,13 @@ export class TwoThumb {
     if (ddx === 0 && ddy === 0) return;
     const tr = this.track;
     const gap = p.t - tr.lastT;
-    // палец стоял: прежняя скорость затухла
-    const decay = Math.exp(-Math.max(0, gap - 12) / AIM_DECAY_MS);
+    // палец стоял (пауза дольше обычного интервала событий): прежняя скорость затухла
+    const still = this.stillMs();
+    const decay = Math.exp(-Math.max(0, gap - still) / AIM_DECAY_MS);
     tr.vx *= decay;
     tr.vy *= decay;
     // события с одной меткой времени (склеенные) не дают бесконечной скорости
-    const dtE = Math.min(Math.max(gap, 4), AIM_GAP_MS);
+    const dtE = Math.min(Math.max(gap, 4), Math.max(AIM_GAP_MS, still));
     tr.dx += ddx;
     tr.dy += ddy;
     tr.span += dtE / 1000;
@@ -312,8 +322,19 @@ export class TwoThumb {
   /** Сглаженная скорость пальца к моменту now (мс): стоящий палец быстро даёт ноль. */
   aimSpeedAt(now: number): number {
     const tr = this.track;
-    const decay = Math.exp(-Math.max(0, now - tr.lastT - 12) / AIM_DECAY_MS);
+    const decay = Math.exp(-Math.max(0, now - tr.lastT - this.stillMs()) / AIM_DECAY_MS);
     return Math.hypot(tr.vx, tr.vy) * decay;
+  }
+
+  /** Сколько миллисекунд без хода палец ещё считается движущимся (полтора кадра, 12–50 мс). */
+  stillMs(): number {
+    return Math.min(AIM_STILL_MAX_MS, Math.max(AIM_STILL_MIN_MS, this.frameMs * AIM_STILL_K));
+  }
+
+  /** Отметить длительность кадра игры, мс (сглаживается; долгие провалы ограничены). */
+  noteFrame(ms: number): void {
+    if (!(ms > 0)) return;
+    this.frameMs += (Math.min(ms, 50) - this.frameMs) * 0.2;
   }
 
   /**

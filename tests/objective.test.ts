@@ -84,6 +84,28 @@ describe('Первая дуэль: учебная цель «обезоружи�
     }
   });
 
+  it('меч выпал вскоре после того, как герой активным ударом ослабил хват, — засчитывается; спустя 2 с — нет', () => {
+    type Drain = (f: unknown, hand: string, amount: number, pos: Vector3, t: number, dir?: Vector3, by?: number) => void;
+    for (const [wait, credit] of [[0.7, true], [2.2, false]] as const) {
+      const { sim, enc, foe } = mission(1);
+      runEnc(enc, 0.8);
+      const hand = foe.caps.weaponHand!;
+      const drain = ((sim.combat as unknown as { drainGrip: Drain }).drainGrip).bind(sim.combat);
+      // активный удар героя почти выбил меч
+      drain(foe, hand, foe.grip[hand] - 2, new Vector3(), sim.time, undefined, enc.hero.id);
+      runEnc(enc, wait);
+      // соперник сам ударил в неподвижный клинок: у этой встречи автора нет
+      drain(foe, hand, foe.grip[hand] + 1, new Vector3(), sim.time, undefined, -1);
+      let by = -2;
+      runEnc(enc, 0.1, (evs) => {
+        for (const e of evs) if (e.type === 'disarm' && e.fighter === foe.id) by = e.by;
+      });
+      expect(by).toBe(credit ? enc.hero.id : -1);
+      expect(enc.objectiveDone).toBe(credit);
+      sim.dispose();
+    }
+  });
+
   it('в других боях обезоруженный соперник продолжает бой: ни здоровья, ни скрытого счёта', () => {
     const { sim, enc, foe } = mission(3);
     expect(enc.setup.objective).toBeUndefined();
