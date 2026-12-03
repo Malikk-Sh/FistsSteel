@@ -276,6 +276,9 @@ async function fight(browser) {
     sim.tick = () => {
       origTick();
       const t = sim.time;
+      // новые дуги героя — по тикам: решающая дуга последнего кадра тоже в счёте
+      const arcsNow = b().hero.arms.arcsStarted;
+      if (arcsNow > S.lastArcs) { S.arcs.push({ t, rev: S.phase === 'reverse', hit: false, clash: false }); S.lastArcs = arcsNow; }
       for (const e of sim.events) {
         const cur = S.arcs[S.arcs.length - 1];
         const fo = b().enc.enemies[0];
@@ -335,9 +338,6 @@ async function fight(browser) {
         }
         S.foeState = fs;
       }
-      // новые дуги героя
-      const arcsNow = h.arms.arcsStarted;
-      if (arcsNow > S.lastArcs) { S.arcs.push({ t: bb.sim.time, rev: S.phase === 'reverse', hit: false, clash: false }); S.lastArcs = arcsNow; }
       // промах — дуга без контакта за 0.6 с
       for (const a of S.arcs) if (!a.done && bb.sim.time - a.t > 0.6) { a.done = true; if (!a.hit && !a.clash) { S.events.push({ t: a.t - S.t0, kind: a.rev ? 'обратный ход — промах' : 'промах' }); say(a.rev ? 'обратный ход мимо — промах' : 'промах'); } }
       if (bb.sim.time > capUntil) cap.style.opacity = '0';
