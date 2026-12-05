@@ -72,6 +72,9 @@ export interface AimTrack {
   seq: number;
 }
 
+/** Событие касания или команда кнопки, ждущие своего тика (время — в часах событий касания, мс). */
+type Posted = { kind: 'down' | 'move' | 'up' | 'cancel'; p: PtrSample } | { kind: 'cmd'; cmd: InputCommand };
+
 /** Снимок хода пальца для одного физического тика. */
 export interface AimSample {
   active: boolean;
@@ -119,6 +122,14 @@ export class TwoThumb {
   readonly aim: StickState = { active: false, cx: 0, cy: 0, x: 0, y: 0, dx: 0, dy: 0, mag: 0 };
   /** Накопленный ход пальца по площадке оружия. */
   readonly track: AimTrack = { dx: 0, dy: 0, span: 0, lastT: 0, vx: 0, vy: 0, seq: 0 };
+  /** События касания и команды кнопок до их тика: кадр с несколькими тиками отдаёт их по времени (advance). */
+  private readonly posted: Posted[] = [];
+  /** Последнее отданное распознавателю положение каждого указателя и время (для деления склеенного хода). */
+  private readonly given = new Map<number, { x: number; y: number; t: number }>();
+  /** Время последнего поставленного в очередь события каждого указателя, мс. */
+  private readonly postedT = new Map<number, number>();
+  /** Сглаженный промежуток между событиями непрерывного хода, мс (частота событий экрана; 0 — ещё не известен). */
+  private evMs = 0;
   rightMode: 'stick' | 'gesture' = 'stick';
   aimRadius = 60;
   /** Сглаженный интервал кадров игры, мс (события касания приходят с частотой кадров). */
@@ -254,6 +265,9 @@ export class TwoThumb {
     this.attackTouch = null;
     this.releaseAim();
     this.queue.length = 0;
+    this.posted.length = 0;
+    this.given.clear();
+    this.postedT.clear();
   }
 
   /**
@@ -340,6 +354,7 @@ export class TwoThumb {
   /**
    * Забрать ход пальца по площадке оружия за прошедший тик (вызывается один раз за физический тик).
    * Удержание без движения даёт нулевой ход; повторный вызов в том же кадре — тоже ноль.
+   * now — часы этого тика, мс (по ним гаснет скорость стоящего пальца).
    */
   consumeAim(now: number, out: AimSample = { active: false, dx: 0, dy: 0, span: 0, speed: 0, seq: 0 }): AimSample {
     const tr = this.track;
@@ -355,6 +370,92 @@ export class TwoThumb {
     // HUD: стрелка хода гаснет у стоящего пальца
     if (this.aim.active) this.aim.mag = Math.min(1, out.speed / 700);
     return out;
+  }
+
+  /**
+   * Поставить событие касания в очередь до тика (advance). Порядок событий сохраняется; прямые вызовы down/move/up
+   * обрабатывают событие сразу.
+   */
+  post(kind: 'down' | 'move' | 'up' | 'cancel', p: PtrSample): void {
+    if (kind === 'move') {
+      // частота событий экрана: промежутки непрерывного хода одного пальца
+      const prev = this.postedT.get(p.id);
+      const gap = prev === undefined ? -1 : p.t - prev;
+      if (gap >= 2 && gap <= this.stillMs()) this.evMs = this.evMs > 0 ? this.evMs + (gap - this.evMs) * 0.25 : gap;
+    }
+    if (kind === 'up' || kind === 'cancel') this.postedT.delete(p.id);
+    else this.postedT.set(p.id, p.t);
+    this.posted.push({ kind, p });
+  }
+
+  /** Команда кнопки HUD в очередь событий касания (t — в тех же часах, что и касания). */
+  postCommand(cmd: InputCommand): void {
+    this.posted.push({ kind: 'cmd', cmd });
+  }
+
+  /**
+   * Отдать распознавателю события очереди до отсечки этого тика. now — часы, мс; ticksAfter — сколько тиков кадра ещё
+   * впереди; tickMs — длина тика, мс. События кадра кончаются не раньше последнего из них и не раньше чем за кадр до
+   * часов (в покадровой съёмке касания идут до шага часов); отсечка тика — на ticksAfter тиков раньше. Склеенный ход
+   * длиннее тика (одно событие на кадр) делится на отсечке по времени. Тики кадра при 30 кадрах/с получают те же
+   * события, что и при 60, на тик позже (события второй половины кадра раньше кадра не видны); последний тик — все.
+   */
+  advance(now: number, ticksAfter = 0, tickMs = 1000 / 60): void {
+    const q = this.posted;
+    if (!q.length) return;
+    let cut = Infinity;
+    if (ticksAfter > 0) {
+      const last = q[q.length - 1];
+      cut = Math.max(last.kind === 'cmd' ? last.cmd.t : last.p.t, now - this.frameMs) - ticksAfter * tickMs;
+    }
+    let n = 0;
+    for (; n < q.length; n++) {
+      const e = q[n];
+      if ((e.kind === 'cmd' ? e.cmd.t : e.p.t) <= cut) {
+        this.give(e);
+        continue;
+      }
+      if (e.kind === 'move') {
+        const g = this.given.get(e.p.id);
+        if (g) {
+          // интервал хода события: у непрерывного хода — от прошлого события, после стоянки — обычный промежуток
+          // событий экрана (палец тронулся незадолго до события)
+          const gap = e.p.t - g.t;
+          const span = gap <= this.stillMs() ? gap : Math.min(gap, this.evMs > 0 ? this.evMs : this.frameMs);
+          const s = e.p.t - span;
+          if (span > tickMs && s < cut) {
+            const f = (cut - s) / span;
+            this.give({ kind: 'move', p: { id: e.p.id, x: g.x + (e.p.x - g.x) * f, y: g.y + (e.p.y - g.y) * f, t: cut } });
+          }
+        }
+      }
+      break;
+    }
+    if (n) q.splice(0, n);
+  }
+
+  private give(e: Posted): void {
+    if (e.kind === 'cmd') {
+      this.push(e.cmd);
+      return;
+    }
+    const p = e.p;
+    if (e.kind === 'down') {
+      this.down(p);
+      this.given.set(p.id, { x: p.x, y: p.y, t: p.t });
+    } else if (e.kind === 'move') {
+      this.move(p);
+      const g = this.given.get(p.id);
+      if (g) {
+        g.x = p.x;
+        g.y = p.y;
+        g.t = p.t;
+      }
+    } else {
+      if (e.kind === 'up') this.up(p);
+      else this.cancel(p.id);
+      this.given.delete(p.id);
+    }
   }
 
   /** Команда от кнопки (отбив, подбор, сброс). */

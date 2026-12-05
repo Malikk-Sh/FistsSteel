@@ -49,6 +49,14 @@ export interface Intent {
   /** Правая ось экрана (камеры) на полу, мир: экранное «вправо» ведёт кончик сюда. */
   aimRX: number;
   aimRZ: number;
+  /**
+   * Положение камеры игры (мир), если известно: экранный ход цели и собственное движение рабочей точки
+   * считаются в перспективе (невидимое направление — луч взгляда через точку). Без камеры — ось взгляда.
+   */
+  aimCam: boolean;
+  aimCX: number;
+  aimCY: number;
+  aimCZ: number;
   /** Импульсный запрос подбора (тап «Взять»). */
   pickup: boolean;
   /** Удержание «Бросить» завершено (400 мс). */
@@ -58,7 +66,8 @@ export interface Intent {
 export function makeIntent(): Intent {
   return {
     active: false, dir: new Vector3(0, 0, 1), mag: 0, attack: null, parry: false, armed: false, aimX: 0, aimY: 0, aimActive: false,
-    aimDX: 0, aimDY: 0, aimSpan: 0, aimSpeed: 0, aimSeq: 0, aimRX: 1, aimRZ: 0, pickup: false, drop: false,
+    aimDX: 0, aimDY: 0, aimSpan: 0, aimSpeed: 0, aimSeq: 0, aimRX: 1, aimRZ: 0, aimCam: false, aimCX: 0, aimCY: 0, aimCZ: 0,
+    pickup: false, drop: false,
   };
 }
 
@@ -79,6 +88,10 @@ export function copyIntent(dst: Intent, src: Intent): Intent {
   dst.aimSeq = src.aimSeq;
   dst.aimRX = src.aimRX;
   dst.aimRZ = src.aimRZ;
+  dst.aimCam = src.aimCam;
+  dst.aimCX = src.aimCX;
+  dst.aimCY = src.aimCY;
+  dst.aimCZ = src.aimCZ;
   dst.pickup = src.pickup;
   dst.drop = src.drop;
   return dst;
@@ -111,6 +124,8 @@ export interface IntentFrame {
   ay?: number;
   rx?: number;
   rz?: number;
+  /** Положение камеры (мир, мм) — перспектива экранного хода. */
+  c?: [number, number, number];
   /** Площадка оружия: ход пальца за тик, время движения, скорость пальца, номер касания. */
   dx?: number;
   dy?: number;
@@ -138,6 +153,7 @@ export function intentToFrame(i: Intent): IntentFrame {
       fr.rz = Math.round(i.aimRZ * 1000) / 1000;
     }
     if (i.aimSpeed > 0) fr.sp = Math.round(i.aimSpeed * 1000) / 1000;
+    if (i.aimCam) fr.c = [Math.round(i.aimCX * 1000) / 1000, Math.round(i.aimCY * 1000) / 1000, Math.round(i.aimCZ * 1000) / 1000];
   }
   // последний ход может прийти в тике отпускания: палец его уже провёл
   if (i.aimDX !== 0 || i.aimDY !== 0) {
@@ -183,6 +199,12 @@ export function frameToIntent(fr: IntentFrame | undefined, i: Intent): Intent {
   if (fr.q !== undefined) i.aimSeq = fr.q;
   i.aimRX = fr.rx ?? 1;
   i.aimRZ = fr.rz ?? 0;
+  i.aimCam = !!fr.c;
+  if (fr.c) {
+    i.aimCX = fr.c[0];
+    i.aimCY = fr.c[1];
+    i.aimCZ = fr.c[2];
+  }
   i.pickup = fr.u === 1;
   i.drop = fr.d === 1;
   return i;

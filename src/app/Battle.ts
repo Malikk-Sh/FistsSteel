@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { DT, MAX_CATCHUP_STEPS } from '../sim/constants';
 import { Simulation, SimEvent } from '../sim/Simulation';
 import { Encounter, EncounterSetup } from '../sim/encounter/Encounter';
-import { reachableItem } from '../sim/ai/AIBrain';
+import { PICKUP_HOLD, PICKUP_SHOW, reachableItem } from '../sim/ai/AIBrain';
 import { Fighter } from '../sim/fighter/Fighter';
 import { IntentFrame, frameToIntent, intentToFrame } from '../sim/fighter/Intent';
 import { GameRenderer } from '../render/GameRenderer';
@@ -42,6 +42,8 @@ export class Battle {
   sim!: Simulation;
   enc!: Encounter;
   private acc = 0;
+  /** Сколько тиков, включая текущий, ещё пройдёт в этом кадре (по нему ход пальца кадра делится между тиками). */
+  private ticksLeft = 1;
   paused = false;
   hitstop = 0;
   private outcomeNotified = false;
@@ -62,6 +64,8 @@ export class Battle {
   /** Применённые остановки (для стенда и проверок). */
   readonly hitstopLog: { t: number; s: number }[] = [];
   frameTimes: number[] = [];
+  /** Последнее контекстное действие на кнопке (для гистерезиса «Взять»). */
+  private hudPickup: 'take' | 'drop' | null = null;
   private readonly framePts: THREE.Vector3[] = [];
 
   constructor(
@@ -77,9 +81,9 @@ export class Battle {
     for (let i = 0; i < 20; i++) this.framePts.push(new THREE.Vector3());
     this.hud = new Hud(hudParent, {
       onPause: () => this.hooks.onPause(this),
-      onParry: (t) => this.input.push({ kind: 'parry', t }),
-      onPickup: (t) => this.input.push({ kind: 'pickup', t }),
-      onDrop: (t) => this.input.push({ kind: 'drop', t }),
+      onParry: (t) => this.input.pushTouch({ kind: 'parry', t }),
+      onPickup: (t) => this.input.pushTouch({ kind: 'pickup', t }),
+      onDrop: (t) => this.input.pushTouch({ kind: 'drop', t }),
       onReset: cfg.training ? () => (this.hooks.onResetExchange ? this.hooks.onResetExchange(this) : this.restart()) : null,
     });
     this.hud.setMirror(settings.mirrorHud);
@@ -143,6 +147,9 @@ export class Battle {
       this.replayIndex++;
       return;
     }
+    // события касания и кнопок до отсечки этого тика (кадр с несколькими тиками делит их по времени событий)
+    const after = Math.max(0, this.ticksLeft - 1);
+    this.input.beginTick(after, DT * 1000);
     if (this.enc.outcome) {
       // после исхода ввод героя не управляет боем
       this.input.drain(this.cmdBuf);
@@ -167,7 +174,7 @@ export class Battle {
     const armed = !!this.enc.hero.caps.weaponHand;
     this.input.rec.rightMode = armed ? 'stick' : 'gesture';
     // ход пальца за этот тик потребляется один раз; клавиши I/J/K/L — скоростной канал
-    const a = this.input.consumeAim();
+    const a = this.input.consumeAim(after, DT * 1000);
     const k = armed ? this.input.aimUnit() * (this.settings.bladeSens ?? 1) : 0;
     it.aimActive = armed && (a.active || a.keyX !== 0 || a.keyY !== 0 || this.input.aimKeysHeld);
     it.aimDX = a.dx * k;
@@ -182,6 +189,12 @@ export class Battle {
     const crl = Math.hypot(cm[0], cm[2]);
     it.aimRX = crl > 1e-6 ? cm[0] / crl : 1;
     it.aimRZ = crl > 1e-6 ? cm[2] / crl : 0;
+    // положение камеры: экранный ход цели и движение рабочей точки — в перспективе кадра
+    const cpos = this.renderer.rig.camera.position;
+    it.aimCam = true;
+    it.aimCX = cpos.x;
+    it.aimCY = cpos.y;
+    it.aimCZ = cpos.z;
     it.armed = !armed && this.input.armed;
     // одноразовые команды: по одной каждого вида за тик, быстрый тап между тиками не теряется
     for (const c of this.input.drain(this.cmdBuf)) {
@@ -387,15 +400,20 @@ export class Battle {
       } else {
         this.acc += realDt;
         let steps = 0;
+        const planned = Math.min(MAX_CATCHUP_STEPS, Math.floor(this.acc / DT + 1e-6));
         while (this.acc >= DT && steps < MAX_CATCHUP_STEPS) {
+          this.ticksLeft = Math.max(1, planned - steps);
           this.tick();
           this.acc -= DT;
           steps++;
           if (this.hitstop > 0) break;
         }
         if (steps >= MAX_CATCHUP_STEPS) this.acc = Math.min(this.acc, DT);
+        this.ticksLeft = 1;
       }
     }
+    // события, не доставшиеся тикам (кадр без тиков), — в распознаватель: HUD показывает пальцы сразу
+    this.input.flushAll();
     const alpha = this.paused || this.stepMode || this.hitstop > 0 ? 1 : Math.min(1, this.acc / DT);
     this.updateCamera(realDt);
     this.renderer.render(alpha, realDt, this.sim.time);
@@ -420,9 +438,12 @@ export class Battle {
     // контекстное действие: «Взять» при доступной рукояти, «Бросить» — удержанием
     let mode: 'take' | 'drop' | null = null;
     if (hero.status === 'active' && !this.enc.outcome) {
-      if (!hero.caps.weaponHand && hero.caps.freeHand && reachableItem(this.sim, hero)) mode = 'take';
+      // «Взять» появляется в досягаемости и держится чуть дальше: кнопка не мигает на краю, пока палец к ней идёт
+      // (тянущийся боец сам делает шаг к предмету)
+      if (!hero.caps.weaponHand && hero.caps.freeHand && reachableItem(this.sim, hero, this.hudPickup === 'take' ? PICKUP_HOLD : PICKUP_SHOW)) mode = 'take';
       else if (hero.caps.weaponHand || hero.caps.shieldHand) mode = 'drop';
     }
+    this.hudPickup = mode;
     this.hud.setPickup(mode);
     this.hud.setParryKind(hero.caps.weaponHand ? (hero.weaponProfile()?.parry ? 'parry' : 'block') : hero.caps.shieldHand ? 'shield' : 'block');
     // индикаторы внекадровой угрозы

@@ -9,7 +9,7 @@ import { ITEM_PROFILES, ItemKind } from './items/profiles';
 import { ARM_CHAIN, LimbSide, SegId } from './body/skeleton';
 import { Combat, type CutKind } from './combat/Combat';
 import { Rng } from './math';
-import { reachableItem } from './ai/AIBrain';
+import { PICKUP_HOLD, reachableItem } from './ai/AIBrain';
 
 /**
  * События симуляции. Каждый яркий эффект (звук, искры, остановка, вибрация) следует за
@@ -148,6 +148,7 @@ export class Simulation implements SimContext {
     if (item.held || f.hands[hand] || !f.armOk(hand)) return;
     f.equip(item, hand, false);
     f.refreshCaps(this.time);
+    if (f.caps.weaponHand === hand) f.arms.onWeaponTaken();
     this.events.push({ type: 'pickup', fighter: f.id, item: item.id });
   }
 
@@ -203,7 +204,8 @@ export class Simulation implements SimContext {
     for (const f of this.fighters) {
       if (f.status !== 'active') continue;
       if (f.intent.pickup && !f.arms.reachItem) {
-        const r = reachableItem(this, f);
+        // команда «Взять» принимается, пока кнопка видна (до PICKUP_HOLD): тянущийся боец делает шаг к предмету
+        const r = reachableItem(this, f, PICKUP_HOLD);
         if (r) f.arms.startPickup(r.item, r.hand);
       }
       if (f.intent.drop) {

@@ -310,6 +310,123 @@ describe('Правый стик оружия: непрерывный векто�
     expect(a60.still).toBeLessThan(a60.peak * 0.1);
   });
 
+  it('кадр с двумя тиками отдаёт события касания по времени: при 30 кадрах/с тики получают то же, что при 60, на тик позже', () => {
+    // запись событий 120 Гц (метки не совпадают с границами кадров): левый палец ведёт джойстик, правый — клинок
+    // (медленный ход вверх, быстрый вправо и сразу обратно, короткий ход с остановкой посреди кадра, быстрый вниз),
+    // посреди кадра — кнопка отбива
+    type Ev = { t: number; kind: 'down' | 'move' | 'up' | 'parry'; id: number; x: number; y: number };
+    const tl: Ev[] = [];
+    const pos: Record<number, { x: number; y: number }> = {};
+    const at = (t: number, kind: Ev['kind'], id: number, x = 0, y = 0) => {
+      tl.push({ t, kind, id, x, y });
+      if (kind !== 'parry') pos[id] = { x, y };
+    };
+    const stroke = (t0: number, ms: number, id: number, dx: number, dy: number) => {
+      const n = Math.max(1, Math.round(ms / (1000 / 120)));
+      const p0 = { ...pos[id] };
+      for (let k = 1; k <= n; k++) at(t0 + (ms * k) / n, 'move', id, p0.x + (dx * k) / n, p0.y + (dy * k) / n);
+    };
+    at(3, 'down', 5, 650, 220);
+    at(41, 'down', 4, 120, 300);
+    stroke(47, 90, 4, 50, -10);
+    at(613, 'up', 4, 170, 290);
+    stroke(105, 400, 5, 0, -40);
+    stroke(812, 70, 5, 37, 0);
+    stroke(882, 70, 5, -37, 0);
+    at(1107, 'parry', 0);
+    stroke(1230, 45, 5, 0, 10);
+    stroke(1508, 70, 5, 0, 36);
+    tl.sort((a, b) => a.t - b.t);
+    // по кадрам: события до кадра, тики кадра читают часы его конца (как покадровая съёмка игры)
+    const run = (fps: number, events: Ev[]) => {
+      const r = recStick();
+      const fr = 1000 / fps;
+      for (let i = 0; i < 200; i++) r.noteFrame(fr);
+      const ticks: { dx: number; dy: number; speed: number; mag: number; sx: number; parry: number }[] = [];
+      let k = 0;
+      const n = Math.round(fr / (1000 / 60));
+      for (let f = 0; f * fr < 1800; f++) {
+        const ms = f * fr;
+        while (k < events.length && events[k].t <= ms + 1e-6) {
+          const e = events[k++];
+          if (e.kind === 'parry') r.postCommand({ kind: 'parry', t: e.t });
+          else r.post(e.kind, { id: e.id, x: e.x, y: e.y, t: e.t });
+        }
+        for (let i = 0; i < n; i++) {
+          const after = n - 1 - i;
+          r.advance(ms + fr, after);
+          const a = r.consumeAim(ms + fr - after * (1000 / 60));
+          const parry = r.drain().filter((c) => c.kind === 'parry').length;
+          ticks.push({ dx: a.dx, dy: a.dy, speed: a.speed, mag: r.stick.mag, sx: r.stick.x, parry });
+        }
+      }
+      return ticks;
+    };
+    const a60 = run(60, tl), a30 = run(30, tl);
+    let moving = 0, secondHalf = 0, walk = 0;
+    for (let i = 0; i + 1 < a30.length && i < a60.length; i++) {
+      const p = a30[i + 1], q = a60[i];
+      expect(p.dx).toBeCloseTo(q.dx, 9);
+      expect(p.dy).toBeCloseTo(q.dy, 9);
+      expect(p.mag).toBeCloseTo(q.mag, 9);
+      expect(p.sx).toBeCloseTo(q.sx, 9);
+      expect(p.parry).toBe(q.parry);
+      if (q.mag > 0) walk++;
+      if (q.dx !== 0 || q.dy !== 0) {
+        moving++;
+        // в непрерывном ходе скорость близка (первое событие после остановки оценивается по порогу остановки, а он
+        // зависит от частоты кадров — так задумано)
+        if (i > 0 && (a60[i - 1].dx !== 0 || a60[i - 1].dy !== 0) && q.speed > 50) expect(Math.abs(p.speed / q.speed - 1)).toBeLessThan(0.35);
+      }
+      // ход начался во второй половине кадра 30 кадров/с: первый тик кадра его не получает (поровну дал бы половину)
+      if (i % 2 === 1 && a30[i].dx === 0 && a30[i].dy === 0 && (p.dx !== 0 || p.dy !== 0)) secondHalf++;
+    }
+    expect(moving).toBeGreaterThan(40);
+    expect(walk).toBeGreaterThan(20);
+    expect(secondHalf).toBeGreaterThan(0);
+    expect(a60.filter((q) => q.parry).length).toBe(1);
+    const sumY = (t: { dy: number }[]) => t.reduce((s, q) => s + q.dy, 0);
+    expect(sumY(a30)).toBeCloseTo(sumY(a60), 6);
+    expect(sumY(a60)).toBeCloseTo(6, 6);
+    // одно событие на кадр (склеенные события, как отдаёт браузер): ход кадра делится между тиками поровну
+    const F = 1000 / 30;
+    const right = tl.filter((e) => e.id === 5 && e.kind === 'move');
+    const perFrame = right.filter((e, i) => i === right.length - 1 || Math.ceil(right[i + 1].t / F - 1e-9) !== Math.ceil(e.t / F - 1e-9));
+    const glued: Ev[] = [{ t: 0, kind: 'down', id: 5, x: 650, y: 220 }, ...perFrame.map((e) => ({ ...e, t: Math.ceil(e.t / F - 1e-9) * F }))];
+    const g30 = run(30, glued);
+    let halves = 0;
+    for (let i = 0; i + 1 < g30.length; i += 2) {
+      expect(g30[i].dx).toBeCloseTo(g30[i + 1].dx, 9);
+      expect(g30[i].dy).toBeCloseTo(g30[i + 1].dy, 9);
+      if (g30[i].dx !== 0 || g30[i].dy !== 0) halves++;
+    }
+    expect(halves).toBeGreaterThan(10);
+    expect(sumY(g30)).toBeCloseTo(6, 6);
+  });
+
+  it('очередь касаний: прямые вызовы и очередь дают одно и то же, отмена очищает очередь', () => {
+    const a = recStick(), b = recStick();
+    const evs: ['down' | 'move' | 'up', number, number, number][] = [['down', 650, 220, 0], ['move', 680, 220, 16], ['move', 700, 210, 32], ['up', 700, 210, 48]];
+    for (const [k, x, y, t] of evs) {
+      a[k]({ id: 5, x, y, t });
+      b.post(k, { id: 5, x, y, t });
+    }
+    b.advance(50);
+    const sa = a.consumeAim(50), sb = b.consumeAim(50);
+    expect(sb.dx).toBe(sa.dx);
+    expect(sb.dy).toBe(sa.dy);
+    expect(sb.seq).toBe(sa.seq);
+    // пауза: события в очереди не доходят до распознавателя
+    b.post('down', { id: 6, x: 650, y: 220, t: 60 });
+    b.post('move', { id: 6, x: 700, y: 220, t: 76 });
+    b.postCommand({ kind: 'parry', t: 70 });
+    b.cancelAll();
+    b.advance(80);
+    expect(b.aim.active).toBe(false);
+    expect(b.consumeAim(80).dx).toBe(0);
+    expect(b.drain().length).toBe(0);
+  });
+
   it('центр команды под пальцем и у края экрана: касание вектора не даёт', () => {
     const r = recStick();
     // правый стик у самого края

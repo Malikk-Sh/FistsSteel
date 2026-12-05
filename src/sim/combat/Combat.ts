@@ -27,6 +27,10 @@ interface Surface {
   segId?: SegId;
   /** Пассивная поверхность (оружие вне активной дуги): только встречи предметов, без урона телу. */
   passive: boolean;
+  /** Намеренный слабый проход кромкой (палец ведёт клинок вне сильной дуги): не глубже поверхностного следа. */
+  weak?: boolean;
+  /** Для слабого прохода: пассивная поверхность того же предмета в этом тике (упор в щит или клинок — общий). */
+  base?: Surface;
 }
 
 /** Цель: сегмент тела или защитный предмет. */
@@ -157,6 +161,14 @@ export const CUT_RULES = {
   midCut: true,
   /** Бюджет следов на бойца. */
   marksPerFighter: 20,
+  /**
+   * Намеренный слабый проход (палец ведёт клинок вне сильной дуги): след при ходе кромки по поверхности от weakMin
+   * (доля эталона; медленная проводка 55 px за 0,9 с — около 0,15), из них собственный ход оружия — не меньше
+   * weakOwn, и чистом входе — зона свободна от этого клинка weakClear, с.
+   */
+  weakMin: 0.1,
+  weakOwn: 0.07,
+  weakClear: 0.25,
 };
 
 export type CutKind = 'mark' | 'deep' | 'sever';
@@ -262,6 +274,11 @@ export class Combat {
   readonly sim: Simulation;
   private limbArcs = new Map<number, LimbArc>();
   private readonly passiveKeys = new Set<string>();
+  /** Слабые проходы: ключи «ход:боец:зона» с временем результата и поверхности ходов (на предмет — текущий ход). */
+  private readonly weakKeys = new Set<string>();
+  private readonly weakSurfaces = new Map<number, Surface>();
+  /** Отладка слабого реза: почему пересечение кромки с телом вне сильной дуги не дало следа. */
+  weakDebug: ((why: string, info: { I: number; own: number; seg: SegId }) => void) | null = null;
   /** Решения по встречам с телом за тик: на одну встречу с зоной — один, самый весомый результат. */
   private readonly decisions = new Map<string, BodyDecision>();
   /** Касания поверхность↔зона тела: номер последнего тика с контактом (выход из контакта — условие новой дуги). */
@@ -389,6 +406,38 @@ export class Combat {
     return out;
   }
 
+  /**
+   * Поверхность намеренного слабого прохода: палец ведёт режущее оружие вне сильной дуги. Свой ключ на каждый ход
+   * пальца — один след на зону за ход; продолжающийся контакт (клинок лёг на тело, пила) нового следа не даёт.
+   */
+  private weakSurface(s: Surface, t: number): Surface | null {
+    if (s.kind !== 'weapon' || s.damage !== 'cut' || !s.item) return null;
+    const stroke = s.owner.arms.weakStrokeNow(t);
+    if (stroke < 0) return null;
+    const key = `q${s.item.id}.${stroke}`;
+    let ws = this.weakSurfaces.get(s.item.id);
+    if (!ws || ws.arcKey !== key) {
+      if (this.weakKeys.size > 128) this.weakKeys.clear();
+      ws = { ...s, arcKey: key, hitKeys: this.weakKeys, weak: true };
+      this.weakSurfaces.set(s.item.id, ws);
+    }
+    ws.cache = s.cache;
+    ws.base = s;
+    return ws;
+  }
+
+  /**
+   * Собственный ход кромки в точке встречи (м/с): скорость оружия за вычетом той, с которой точку нёс бы корпус
+   * владельца, поперёк оси клинка. Ходьба и поворот корпуса с клинком на теле цели собственного хода не дают.
+   */
+  private ownEdgeSpeed(c: Candidate): number {
+    const chest = c.s.owner.rag.seg.chest;
+    const va = c.s.cache.velocityAtStep(c.point, c.toi, new Vector3());
+    if (chest.attached) va.sub(chest.cache.velocityAtStep(c.point, c.toi, _v1));
+    const axis = _v2.set(0, 1, 0).applyQuaternion(c.s.cache.rot);
+    return va.addScaledVector(axis, -va.dot(axis)).length();
+  }
+
   private collectTargets(): Target[] {
     const out: Target[] = [];
     for (const f of this.sim.fighters) {
@@ -503,7 +552,12 @@ export class Combat {
         if (tg.kind === 'seg') {
           // касание учитывается всегда (и вне дуги): продолжающийся контакт новой отметки не даёт
           this.touchNow.add(this.touchKey(s, tg.owner, zoneOf(tg.seg!)));
-          if (s.passive) continue;
+          if (s.passive) {
+            // вне сильной дуги тело получает только намеренный слабый проход кромкой
+            const ws = this.weakSurface(s, t);
+            if (!ws) continue;
+            c.s = ws;
+          }
           // по выбывшим бить можно физически, но последствия не нужны
           if (tg.owner.status !== 'active' && tg.owner.status !== 'surrendered') continue;
         }
@@ -523,7 +577,7 @@ export class Combat {
     const blockedAt = new Map<Surface, number>();
     const clashedPairs = new Set<string>();
     for (const c of cands) {
-      const bt = blockedAt.get(c.s);
+      const bt = blockedAt.get(c.s.base ?? c.s);
       if (bt !== undefined && c.toi >= bt - 0.01 && c.t.kind === 'seg') continue;
       if (c.t.kind === 'seg') this.decideBodyHit(c, t);
       else {
@@ -541,7 +595,7 @@ export class Combat {
     for (const d of this.decisions.values()) this.applyDecision(d, t);
     this.decisions.clear();
     for (const k of this.touchNow) this.touch.set(k, this.tickNo);
-    if (this.touch.size > 256) for (const [k, v] of this.touch) if (v < this.tickNo - 2) this.touch.delete(k);
+    if (this.touch.size > 256) for (const [k, v] of this.touch) if (v < this.tickNo - 60) this.touch.delete(k);
     for (const [k, v] of this.shieldBlocks) if (t - v.t > 1.5) this.shieldBlocks.delete(k);
     // Изменение связей после обхода.
     for (const q of this.releaseQueue) {
@@ -645,6 +699,12 @@ export class Combat {
     return last !== undefined && last >= this.tickNo - 1;
   }
 
+  /** Поверхность касалась этой зоны за последние sec секунд (не считая текущего тика). */
+  private touchedWithin(s: Surface, f: Fighter, zone: string, sec: number): boolean {
+    const last = this.touch.get(this.touchKey(s, f, zone));
+    return last !== undefined && (this.tickNo - last) * this.lastDt < sec;
+  }
+
   /**
    * Встреча рабочей поверхности с телом: решение откладывается до конца тика, чтобы
    * одна встреча с зоной (конечностью или корпусом) дала один, самый весомый результат.
@@ -663,9 +723,18 @@ export class Combat {
     const raw = this.intensity(c);
     const { cutOk, vrel } = raw;
     const edge = s.damage === 'cut' && cutOk;
-    // покоящееся лезвие и касание без хода кромки последствий не дают
-    if (raw.I < (edge ? CUT_RULES.markMin : 0.25)) return;
-    const I = raw.I * (s.owner.spec.power ?? 1);
+    if (s.weak) {
+      // слабый проход: только кромкой, с ходом кромки по поверхности быстрее порога следа, и ход этот — собственный
+      // ход оружия (перенос корпусом при ходьбе и повороте не режет); вход в зону чистый — клинок перед этим не
+      // лежал на ней (пила туда-обратно по одному месту и дрожание на границе касания новых следов не дают)
+      const own = this.ownEdgeSpeed(c) / s.refSpeed;
+      const why = this.touchedWithin(s, f, zone, CUT_RULES.weakClear) ? 'saw' : !edge ? 'flat' : raw.I < CUT_RULES.weakMin ? 'slow'
+        : own < CUT_RULES.weakOwn ? 'carried' : '';
+      if (this.weakDebug) this.weakDebug(why || 'mark', { I: raw.I, own, seg });
+      if (why) return;
+    } else if (raw.I < (edge ? CUT_RULES.markMin : 0.25)) return; // покоящееся лезвие и касание без хода кромки последствий не дают
+    // слабый проход не глубже следа: глубокий проруб и отделение — только сильная дуга
+    const I = s.weak ? Math.min(raw.I * (s.owner.spec.power ?? 1), CUT_RULES.deepMin - 0.01) : raw.I * (s.owner.spec.power ?? 1);
     let dmg: 'cut' | 'blunt' = s.damage;
     let load = s.load;
     if (dmg === 'cut' && !cutOk) {
@@ -776,8 +845,9 @@ export class Combat {
     const heavy = cut
       ? cut === 'sever' || (cut === 'deep' && I >= 0.85)
       : (hammer && I >= 0.55) || (s.kind === 'weapon' && I >= 0.85) || (s.kind === 'kick' && I >= 0.8);
-    // сильное попадание — заметная перестановка опорной стопы
-    if (heavy && f.motor.mode === 'stand') f.motor.knock(kdir, hammer ? 1.6 + 0.6 * I : 0.9 + 0.4 * I);
+    // сильное попадание — заметная перестановка опорной стопы; молот вдобавок сразу сбивает шаг цели (перенос веса):
+    // его попадание отличается от удара мечом движением соперника, даже если оба пришлись по руке
+    if (heavy && f.motor.mode === 'stand') f.motor.knock(kdir, hammer ? 1.6 + 0.6 * I : 0.9 + 0.4 * I, hammer ? 0.8 * Math.min(I, 1.2) : 0);
     // остановка времени по уровням: след — без остановки, проруб — 25 мс, мощный молот — 45 мс
     if (cut === 'deep') this.requestHitstop(0.025);
     else if (cut === 'mark') { /* без остановки */ }

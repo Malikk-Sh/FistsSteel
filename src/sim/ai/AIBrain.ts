@@ -55,6 +55,11 @@ export class AIBrain {
     this.sim = sim;
     this.rng = new Rng(seed);
     this.strafeSign = this.rng.chance(0.5) ? 1 : -1;
+    // героем управляет ИИ (автоплей, стенды): шаблонные удары из общей стойки, под которую они рассчитаны
+    if (f.isHero && !f.arms.templateStance) {
+      f.arms.templateStance = true;
+      f.arms.alignHeldItems();
+    }
   }
 
   private setState(s: AIState): void {
@@ -516,7 +521,12 @@ export class AIBrain {
 }
 
 /** Ближайший свободный предмет в досягаемости кисти (для кнопки «Взять» и ИИ). */
-export function reachableItem(sim: Simulation, f: Fighter, maxDist = 1.25): { item: Item; hand: LimbSide } | null {
+/** Досягаемость подбора, м: кнопка «Взять» появляется ближе PICKUP_SHOW и держится до PICKUP_HOLD (тянущийся боец сам
+ * делает шаг к предмету), команда подбора принимается в пределах PICKUP_HOLD. */
+export const PICKUP_SHOW = 1.25;
+export const PICKUP_HOLD = 1.45;
+
+export function reachableItem(sim: Simulation, f: Fighter, maxDist = PICKUP_SHOW): { item: Item; hand: LimbSide } | null {
   const hand = f.caps.freeHand;
   if (!hand) return null;
   const hp = f.rag.seg[ARM_CHAIN[hand][2]].cache.pos;

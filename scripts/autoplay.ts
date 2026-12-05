@@ -16,7 +16,8 @@ for (const m of MISSIONS) {
   let wins = 0;
   for (let k = 0; k < tries; k++) {
     const sim = new Simulation({ arena: { radius: 6.5, curbHeight: 0.5 }, seed: 100 + m.id + k * 17 });
-    const enc = new Encounter(sim, { hero: { id: 'hero', behavior: 'hero', resilience: 2, dominantHand: 'right', equipment: { right: weapon } }, waves: m.waves, maxAttackers: m.maxAttackers, seed: 100 + m.id + k });
+    // как в игре: цель миссии (учебное обезоруживание) передаётся в бой вместе с волнами
+    const enc = Encounter.fromMission(sim, m, { id: 'hero', behavior: 'hero', resilience: 2, dominantHand: 'right', equipment: { right: weapon } }, 100 + m.id + k);
     enc.start();
     const brain = new AIBrain(enc.hero, sim, 999 + k);
     brain.startDelay = 0.5;
@@ -31,7 +32,7 @@ for (const m of MISSIONS) {
     }
     const ms = (performance.now() - t0) / ticks;
     if (enc.outcome === 'victory') wins++;
-    res.push(`${enc.outcome ?? 'timeout'}@${sim.time.toFixed(0)}s(${ms.toFixed(2)}ms/tick)`);
+    res.push(`${enc.outcome ?? 'timeout'}${enc.objectiveDone ? '(цель)' : ''}@${sim.time.toFixed(0)}s(${ms.toFixed(2)}ms/tick)`);
     sim.dispose();
   }
   console.log(`Бой ${String(m.id).padStart(2, '0')} ${m.title.padEnd(16)} побед ${wins}/${tries}: ${res.join(' ')}`);
