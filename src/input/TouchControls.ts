@@ -33,7 +33,7 @@ export class TouchControls {
     on(el, 'pointerdown', (e) => this.down(e as PointerEvent));
     on(window, 'pointermove', (e) => this.move(e as PointerEvent), { passive: true });
     on(window, 'pointerup', (e) => this.up(e as PointerEvent));
-    on(window, 'pointercancel', (e) => this.rec.cancel((e as PointerEvent).pointerId));
+    on(window, 'pointercancel', (e) => this.rec.post('cancel', this.sample(e as PointerEvent)));
     on(el, 'lostpointercapture', (e) => this.lost(e as PointerEvent));
     on(window, 'blur', () => this.cancelAll());
     on(document, 'visibilitychange', () => {
@@ -94,13 +94,33 @@ export class TouchControls {
     return 1 / Math.max(1, Math.min(this.rec.width, this.rec.height));
   }
 
+  /** Часы касаний сейчас, мс. */
+  private clockNow(): number {
+    return this.clock ? this.clock() : performance.now();
+  }
+
+  /**
+   * Начало физического тика: распознаватель получает события касания и команды кнопок до отсечки тика.
+   * ticksAfter — сколько тиков кадра ещё впереди, tickMs — длина тика, мс (кадр с несколькими тиками делит события
+   * между ними по времени).
+   */
+  beginTick(ticksAfter = 0, tickMs = 1000 / 60): void {
+    this.rec.advance(this.clockNow(), ticksAfter, tickMs);
+  }
+
+  /** Конец кадра: оставшиеся события (кадр без тиков — остановка времени, пауза) идут в распознаватель для HUD. */
+  flushAll(): void {
+    this.rec.advance(this.clockNow(), 0);
+  }
+
   /**
    * Ход по площадке оружия за физический тик (касание) и наклон клавиш I/J/K/L (скоростной канал:
-   * удержание клавиши ведёт кончик с постоянной скоростью). Вызывается один раз за тик.
+   * удержание клавиши ведёт кончик с постоянной скоростью). Вызывается один раз за тик; ticksAfter и tickMs — как у
+   * beginTick (часы тика — на ticksAfter тиков раньше часов кадра: по ним гаснет скорость стоящего пальца).
    */
-  consumeAim(): AimSample & { keyX: number; keyY: number } {
+  consumeAim(ticksAfter = 0, tickMs = 1000 / 60): AimSample & { keyX: number; keyY: number } {
     const o = this.aimOut;
-    this.rec.consumeAim(this.clock ? this.clock() : performance.now(), o);
+    this.rec.consumeAim(this.clockNow() - ticksAfter * tickMs, o);
     o.keyX = 0;
     o.keyY = 0;
     if (!o.active && this.rec.enabled) {
@@ -155,6 +175,11 @@ export class TouchControls {
     this.rec.push(cmd);
   }
 
+  /** Команда кнопки HUD: идёт в очередь касаний со временем в часах касаний (тик получает её по времени нажатия). */
+  pushTouch(cmd: InputCommand): void {
+    this.rec.postCommand({ ...cmd, t: this.now() });
+  }
+
   drain(out?: InputCommand[]): InputCommand[] {
     // удержание E на клавиатуре — сброс предмета
     if (this.eDownAt >= 0 && !this.eDropSent && performance.now() - this.eDownAt >= 400) {
@@ -193,8 +218,8 @@ export class TouchControls {
       return;
     }
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    const z = this.rec.down({ id: e.pointerId, x: e.clientX, y: e.clientY, t: this.now(e) });
-    if (!z) return;
+    // касание идёт в очередь до тика (зону и занятость решает распознаватель); захват указателя — сразу
+    this.rec.post('down', this.sample(e));
     try {
       this.el.setPointerCapture(e.pointerId);
     } catch {
@@ -203,17 +228,21 @@ export class TouchControls {
     e.preventDefault();
   }
 
+  private sample(e: PointerEvent): { id: number; x: number; y: number; t: number } {
+    return { id: e.pointerId, x: e.clientX, y: e.clientY, t: this.now(e) };
+  }
+
   private move(e: PointerEvent): void {
-    this.rec.move({ id: e.pointerId, x: e.clientX, y: e.clientY, t: this.now(e) });
+    this.rec.post('move', this.sample(e));
   }
 
   private up(e: PointerEvent): void {
-    this.rec.up({ id: e.pointerId, x: e.clientX, y: e.clientY, t: this.now(e) });
+    this.rec.post('up', this.sample(e));
   }
 
   private lost(e: PointerEvent): void {
     // захват теряется и при обычном отпускании (после pointerup) — тогда указатель уже свободен
-    this.rec.cancel(e.pointerId);
+    this.rec.post('cancel', this.sample(e));
   }
 
   /** Удары клавишами (для безоружного бойца и быстрых шаблонных дуг): F — центр, R/V — верх/низ, Q/T — бока. */

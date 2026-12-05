@@ -26,6 +26,9 @@ interface Foot {
   /** Ступня отдыхает (поднята, нога недоступна). */
 }
 
+/** Подбор: дальше этого (по полу от таза, м) рука не достаёт лежащий предмет — шаг к нему. */
+const REACH_STEP = 0.75;
+
 const _v1 = new Vector3();
 const _v2 = new Vector3();
 const _v3 = new Vector3();
@@ -270,6 +273,21 @@ export class Motor {
       const ty = yawOf(threatDir.x, threatDir.z);
       desiredHeading = approachAngle(this.heading, ty, 3.0 * dt);
     }
+    // подбор: тянущийся к предмету боец разворачивается к нему (и при противнике рядом), а если рука не достаёт —
+    // делает к нему шаг. «Взять» срабатывает везде, где кнопка доступна: сбоку, сзади, на краю досягаемости
+    const reach = f.arms.reachItem;
+    if (reach && canMove) {
+      const ip = reach.cache.pos;
+      const dx = ip.x - p.x, dz = ip.z - p.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 1e-3) {
+        desiredHeading = yawOf(dx, dz);
+        if (d > REACH_STEP) {
+          maxSpeed = MOVE_SPEED * 0.6 * speedScale * (f.spec.speed ?? 1);
+          want.set(dx / d, 0, dz / d).multiplyScalar(maxSpeed);
+        }
+      }
+    }
     // во время подготовки и активной дуги курс держит атака: смена направления меняет только шаг
     if (f.arms.yawLocked()) desiredHeading = f.arms.attackYaw;
     if (canMove) this.applySeparation(want);
@@ -316,8 +334,17 @@ export class Motor {
     want.add(sep);
   }
 
-  /** Сильное попадание: отшаг по направлению удара (видна перестановка опорной стопы). */
-  knock(dir: Vector3, speed: number): void {
+  /**
+   * Сильное попадание: отшаг по направлению удара (видна перестановка опорной стопы). jolt — мгновенная доля
+   * скорости (м/с): тяжёлый тупой удар сразу сбивает шаг и переносит вес цели, а не только задаёт отшаг через разгон.
+   */
+  knock(dir: Vector3, speed: number, jolt = 0): void {
+    if (jolt > 0) {
+      this.moveVel.x += dir.x * jolt;
+      this.moveVel.z += dir.z * jolt;
+      const l = Math.hypot(this.moveVel.x, this.moveVel.z);
+      if (l > MOVE_SPEED) this.moveVel.multiplyScalar(MOVE_SPEED / l);
+    }
     const s = Math.min(speed, 2.2);
     this.knockVel.x += dir.x * s;
     this.knockVel.z += dir.z * s;
