@@ -184,7 +184,7 @@ export class Battle {
     it.aimSeq = a.seq;
     it.aimX = armed ? a.keyX : 0;
     it.aimY = armed ? -a.keyY : 0;
-    // экранное «вправо» — правая ось камеры на полу: кончик идёт вправо по экрану при любом развороте бойца
+    // экранное «вправо» — правая ось камеры на полу: кисть идёт вправо по экрану при любом развороте бойца
     const cm = this.renderer.rig.camera.matrixWorld.elements;
     const crl = Math.hypot(cm[0], cm[2]);
     it.aimRX = crl > 1e-6 ? cm[0] / crl : 1;
@@ -475,13 +475,13 @@ export class Battle {
     this.tutorialT += dt;
     if (tut === 'm1') {
       if (this.tutorialStage === 0) {
-        this.hud.showHint('Левый палец — ходьба');
+        this.hud.showHint(this.settings.mirrorHud ? 'Правый палец — ходьба' : 'Левый палец — ходьба');
         if (hero.motor.distance > 1.0) {
           this.tutorialStage = 1;
           this.tutorialT = 0;
         }
       } else if (this.tutorialStage === 1) {
-        this.hud.showHint(hero.caps.weaponHand ? 'Правый палец ведёт клинок: медленно — прицел, быстро — удар' : 'Тап справа — удар');
+        this.hud.showHint(hero.caps.weaponHand ? 'Веди кисть пальцем. Медленно — прицел, быстро — удар' : 'Тап в зоне удара — удар');
         if (hero.arms.arcsStarted > 0) {
           this.tutorialStage = 2;
           this.tutorialT = 0;

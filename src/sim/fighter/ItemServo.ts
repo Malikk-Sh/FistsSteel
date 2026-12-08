@@ -42,15 +42,20 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   const k = g.strength * (it.gripBlend < 1 ? 0.5 : 1);
   bodies.length = 0;
   bodies.push(it.cache, hand);
-  _grip.copy(it.cache.pos);
+  // При ручном вводе обратная связь — по кисти. Импульсы распределяются по жёстко
+  // связанным телам с учётом их инерции, чтобы связь хвата не получала скачка скорости.
+  const own = f.arms.manualDrive && f.caps.weaponHand === side;
+  const driven = own ? hand : it.cache;
+  _grip.copy(driven.pos);
 
   // --- ориентация ---
-  _qt.copy(g.rot).multiply(GRIP_FRAME);
-  _q.copy(it.cache.rot).invert();
+  _qt.copy(g.rot);
+  if (!own) _qt.multiply(GRIP_FRAME);
+  _q.copy(driven.rot).invert();
   _qt.multiply(_q);
   rotVecFromQuat(_qt, _e);
   const eMag = _e.length();
-  const w = it.cache.ang;
+  const w = driven.ang;
   let I = 1e-3;
   if (eMag > 1e-6) _dir.copy(_e).multiplyScalar(1 / eMag);
   else if (w.lengthSq() > 1e-10) _dir.copy(w).normalize();
@@ -67,7 +72,6 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   }
   I = Math.max(I, 1e-3);
   // ручное ведение: потолок скорости и торможение своего оружия (молот тормозит раньше и мягче, ход хвата медленнее)
-  const own = f.arms.manualDrive;
   const tau = prof.servoTorque * k * f.sk.build.strength;
   const alpha = tau / I;
   const kv = 13;
@@ -109,13 +113,19 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   _ep.subVectors(g.pos, _grip);
   const ep = _ep.length();
   // скорость точки хвата
-  _r.subVectors(_grip, it.cache.com);
-  _v.crossVectors(it.cache.ang, _r).add(it.cache.lin);
+  _r.subVectors(_grip, driven.com);
+  _v.crossVectors(driven.ang, _r).add(driven.lin);
+  if (own) {
+    // Скорость руки относительно движущейся цели на корпусе, включая шаг и поворот.
+    _r.subVectors(g.pos, chest.cache.com);
+    _ang.crossVectors(chest.cache.ang, _r).add(chest.cache.lin);
+    _v.sub(_ang);
+  }
   const fa = rag.seg[ARM_CHAIN[side][1]];
   const m = it.cache.mass + hand.mass + (fa.attached ? fa.cache.mass * 0.5 : 0);
   const F = prof.servoForce * k * f.sk.build.strength;
   const amax = F / m;
-  const vd = Math.min(16 * ep, Math.sqrt(2 * amax * (own ? (prof.servoBrakeLin ?? 0.8) : 0.8) * ep), own ? (prof.servoMaxLin ?? 9) : 9);
+  const vd = Math.min((own ? 28 : 16) * ep, Math.sqrt(2 * amax * (own ? (prof.servoBrakeLin ?? 0.8) : 0.8) * ep), own ? (prof.servoMaxLin ?? 9) : 9);
   const gp = 1 - Math.exp(-36 * dt);
   if (ep > 1e-6) _lin.copy(_ep).multiplyScalar(vd / ep).sub(_v).multiplyScalar(gp);
   else _lin.copy(_v).multiplyScalar(-gp);

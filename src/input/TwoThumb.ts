@@ -117,7 +117,7 @@ export class TwoThumb {
   /**
    * Площадка оружия: cx, cy — нарисованное основание (плывёт за далёким пальцем), x, y — палец,
    * dx, dy, mag — направление и доля скорости текущего хода (для HUD). В режиме 'stick' правая зона —
-   * относительное ведение клинка (без ударов по тапу), в режиме 'gesture' — тап и свайп (безоружный).
+   * относительное ведение кисти (без ударов по тапу), в режиме 'gesture' — тап и свайп (безоружный).
    */
   readonly aim: StickState = { active: false, cx: 0, cy: 0, x: 0, y: 0, dx: 0, dy: 0, mag: 0 };
   /** Накопленный ход пальца по площадке оружия. */
@@ -238,7 +238,7 @@ export class TwoThumb {
     if (!a || a.id !== p.id) return;
     this.attackTouch = null;
     if (this.rightMode === 'stick' || this.aim.active) {
-      // отпускание: удара нет, уже проведённый ход клинок доводит и останавливается
+      // отпускание: удара нет, уже проведённый ход кисть доводит и останавливается
       if (this.aim.active) this.trackAim(p);
       this.releaseAim(false);
       return;
@@ -272,7 +272,7 @@ export class TwoThumb {
 
   /**
    * Отпускание или отмена площадки. Отменённый (pointercancel, пауза) ход сбрасывается: он не должен
-   * двигать клинок. Ход, набранный до обычного отпускания, остаётся — палец его уже провёл.
+   * двигать кисть. Ход, набранный до обычного отпускания, остаётся — палец его уже провёл.
    */
   private releaseAim(drop = true): void {
     const a = this.aim;
@@ -504,9 +504,8 @@ export class TwoThumb {
     const len = Math.hypot(vx, vy);
     const R = this.stickRadius();
     // центр подтягивается, если палец ушёл далеко за радиус
-    const follow = R * 1.6;
-    if (len > follow) {
-      const k = (len - follow) / len;
+    if (len > R) {
+      const k = (len - R) / len;
       s.cx += vx * k;
       s.cy += vy * k;
       vx = s.x - s.cx;
