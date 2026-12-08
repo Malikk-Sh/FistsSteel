@@ -158,12 +158,11 @@ export class Hud {
     };
     this.atkRing = h('div', { class: 'ring' }, ...Object.values(this.atkArrows));
     this.atk = h('div', { id: 'atkzone', class: 'idle' }, this.atkRing, h('div', { class: 'cap' }, 'тап — удар · свайп — направление'));
-    // правый стик: наклон — скорость и направление клинка, центр — поза держится
-    // площадка оружия: встаёт под палец, ход пальца ведёт клинок; стрелка у пальца — скорость хода
+    // площадка оружия: встаёт под палец, ход пальца ведёт кисть; стрелка у пальца — скорость хода
     this.aimDir = h('div', { class: 'dir' });
     this.aimBase = h('div', { class: 'base' });
     this.aimKnob = h('div', { class: 'knob' }, this.aimDir);
-    this.aim = h('div', { id: 'aimstick', class: 'idle hidden' }, this.aimBase, this.aimKnob, h('div', { class: 'cap' }, 'веди пальцем: медленно — прицел, быстро — удар'));
+    this.aim = h('div', { id: 'aimstick', class: 'idle hidden' }, this.aimBase, this.aimKnob, h('div', { class: 'cap' }, 'веди кисть · быстрый ход — удар'));
     parent.append(this.root, this.stick, this.atk, this.aim);
   }
 
@@ -280,7 +279,7 @@ export class Hud {
         const bx = clampDraw(s.cx, 62, W), by = clampDraw(s.cy, 62, Hh);
         this.aimBase.style.left = `${bx}px`;
         this.aimBase.style.top = `${by}px`;
-        // точка — там, где палец: клинок ведёт ход пальца, а не наклон от центра
+        // точка — там, где палец: стрелка показывает направление движения кисти
         this.aimKnob.style.left = `${clampDraw(s.x, 26, W)}px`;
         this.aimKnob.style.top = `${clampDraw(s.y, 26, Hh)}px`;
         // стрелка хода: короткая и бледная — прицеливание, длинная и яркая — удар

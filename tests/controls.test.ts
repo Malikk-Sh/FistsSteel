@@ -20,6 +20,18 @@ function recStick(): TwoThumb {
 const attacks = (cmds: InputCommand[]) => cmds.filter((c) => c.kind === 'attack').map((c) => (c as { dir: string }).dir);
 
 describe('Два пальца: зоны, тап, свайп, отмена (жесты безоружного)', () => {
+  it('у края плавающего джойстика обратный ход сразу замедляет шаг', () => {
+    const r = recStick();
+    r.down({ id: 1, x: 100, y: 200, t: 0 });
+    r.move({ id: 1, x: 240, y: 200, t: 16 });
+    expect(r.stick.mag).toBe(1);
+    r.move({ id: 1, x: 230, y: 200, t: 33 });
+    expect(r.stick.mag).toBeGreaterThan(0);
+    expect(r.stick.mag).toBeLessThan(1);
+    r.move({ id: 1, x: 240 - r.stickRadius(), y: 200, t: 50 });
+    expect(r.stick.mag).toBe(0);
+  });
+
   it('сначала ходьба, затем удар: движение не сбрасывается при отпускании атаки, касание зоны атаки не уводит джойстик', () => {
     const r = rec();
     r.down({ id: 1, x: 120, y: 300, t: 0 });

@@ -148,8 +148,9 @@ async function reverse(browser) {
   const trace = [];
   const rec = async (label) => trace.push(await page.evaluate((lab) => {
     const a = window.__app.battle.hero.arms, tip = window.__tip(), pel = window.__pel();
-    const T = a.tipTargetWorld ? window.__px(a.tipTargetWorld()) : null;
-    const rel = a.tipRel ? [a.tipRel.x, a.tipRel.y, a.tipRel.z] : null;
+    const side = window.__app.battle.hero.caps.weaponHand;
+    const T = side ? window.__px(a.goals[side].pos) : null;
+    const rel = a.handRel?.toArray() ?? null;
     return { lab, t: window.__app.battle.sim.time, tipRel: tip.y - pel.y, tgtRel: T ? T.y - pel.y : null, rel };
   }, label));
   await rec('до');
@@ -178,7 +179,7 @@ async function reverse(browser) {
   const t133 = trace.find((s) => s.t - base.t >= 0.133 - 1e-6);
   const tgtFirst = trace[1].tgtRel !== null && base.tgtRel !== null ? trace[1].tgtRel - base.tgtRel : null;
   const firstStill = trace.findIndex((s) => s.lab === 'стоит');
-  // цель хранится в системе корпуса (высота — мировая): её сдвиг при неподвижном пальце — в мм
+  // цель кисти хранится относительно плеча: её сдвиг при неподвижном пальце — в мм
   const r0 = trace[firstStill].rel, r1 = trace[trace.length - 1].rel;
   const tgtDrift = r0 && r1 ? Math.hypot(r1[0] - r0[0], r1[1] - r0[1], r1[2] - r0[2]) * 1000 : null;
   const r = { down133: t133 ? t133.tipRel - base.tipRel : null, maxDown, revAt, tgtFirst, tgtDrift };
@@ -388,13 +389,14 @@ async function fight(browser) {
       const offPad = S.phase === 'parry' || (S.phase === 'return' && !F.R.down);
       if (offPad) { S.offTicks++; if (h.intent.aimActive) S.stale++; }
       if (h.intent.aimSeq !== S.seqSeen) { S.seqSeen = h.intent.aimSeq; S.seqChanges++; }
-      // возврат: первое касание после отбива подхватывает текущее положение — цель там же, где рабочая точка
+      // возврат: первое касание после отбива подхватывает текущее положение — цель там же, где кисть
       // (в тике, где отбив переходит в стойку, ручное ведение ещё не работало — замер со второго тика стойки)
       const guardNow = h.arms.wState === 'guard';
       if (S.anchorWait && t > S.returnAt + dt * 1.5 && guardNow && S.guardPrev && h.intent.aimActive) {
-        const P = work();
-        if (P) {
-          const T = h.arms.tipTargetWorld();
+        const side = h.caps.weaponHand;
+        if (side) {
+          const P = h.rag.seg[side === 'R' ? 'handR' : 'handL'].cache.pos;
+          const T = h.arms.goals[side].pos;
           S.anchor.push(T.distanceTo(P));
           S.anchorList.push({ t: +(t - S.t0).toFixed(2), d: +T.distanceTo(P).toFixed(3), ws: h.arms.wState, mode: h.motor.mode, manual: !!h.arms.manualEnabled });
         }
@@ -708,7 +710,7 @@ async function fight(browser) {
     `отбивов ${r.parries} из ${r.parryPresses} нажатий, первое попадание ${r.firstHit === null ? '—' : r.firstHit.toFixed(1) + ' с'}, новых касаний у края ${r.retouch}` +
     (() => { const lost = r.events.find((e) => e.kind === 'выбивание (обезоружен герой)'); return lost ? `; героя обезоружили на ${lost.t.toFixed(1)} с (оружие в этом зонде не подбирается)` : ''; })());
   console.log(`  указатели: одновременно не больше ${r.pointers.max} (слева ${r.pointers.maxLeft}, справа ${r.pointers.maxRight}), касаний ${r.pointers.downs}; кнопка не под пальцем ${r.wrongEl}; нажатий отбива дошло до героя ${r.parryCmd} из ${r.parryPresses}`);
-  console.log(`  захват: палец вне площадки ${r.offTicks} тиков, площадка держала касание ${r.stale}; касаний площадки ${r.padDowns}, новых касаний у героя ${r.seqChanges}; фантомных дуг после возврата ${r.phantom}; цель при возврате от рабочей точки до ${(r.anchor * 100).toFixed(1)} см (${r.anchors} возвратов)`);
+  console.log(`  захват: палец вне площадки ${r.offTicks} тиков, площадка держала касание ${r.stale}; касаний площадки ${r.padDowns}, новых касаний у героя ${r.seqChanges}; фантомных дуг после возврата ${r.phantom}; цель при возврате от кисти до ${(r.anchor * 100).toFixed(1)} см (${r.anchors} возвратов)`);
   console.log(`  причины промахов: ${Object.entries(r.missCause).map(([k, v]) => `${k} ${v}`).join(', ') || '—'}`);
   console.log(`  подводка глубины: в ${r.assisted} из ${r.arcs} дуг (из них с контактом ${r.assistedHits}; без подводки с контактом ${r.plainHits}); дистанция в начале дуги, медиана ${r.distMed.toFixed(2)} м; глубина от камеры относительно груди героя (медианы): рабочая точка ${(r.tipZMed * 100).toFixed(0)} см, грудь соперника ${(r.foeZMed * 100).toFixed(0)} см, соперник глубже рабочей точки на ${(r.gapZMed * 100).toFixed(0)} см`);
   if (r.zs) console.log('  ряд глубин (t, цель, рабочая точка, грудь соперника — см от груди героя вдоль взгляда; курс−направление на соперника, °; состояние): ' + r.zs.map((z) => z.join(' ')).join(' | '));

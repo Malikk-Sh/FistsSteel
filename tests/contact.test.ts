@@ -232,7 +232,7 @@ describe('Три результата контакта: реальный кон�
   });
 });
 
-describe('Правый стик: ход пальца ведёт цель кончика, удар — быстрым ходом', () => {
+describe('Правый стик: ход пальца ведёт кисть, удар — быстрым ходом', () => {
   /** Единица хода: доля меньшей стороны игровой области 844×390. */
   const U = 1 / 390;
   let seq = 1;
@@ -274,36 +274,63 @@ describe('Правый стик: ход пальца ведёт цель кон�
   const screen = (d: Vector3) => ({ x: d.x, y: d.y * Math.cos(P) - d.z * Math.sin(P) });
   const target = (f: Fighter) => f.arms.tipTargetWorld();
   /** Цель в осях корпуса: палец стоит — она стоит (мировая цель идёт вместе с корпусом). */
-  const rel = (f: Fighter) => f.arms.tipRel.clone();
+  const rel = (f: Fighter) => f.arms.handRel.clone();
 
-  it('при любом развороте бойца: ход вправо — кончик вправо, вверх — вверх, диагональ — косо по экрану', () => {
+  it('при четырёх курсах кисть следует за горизонтальным, вертикальным и диагональным ходом по экрану', () => {
     for (const yaw of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
-      const sim = newSim(1);
-      const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(), yaw, 0, true);
-      run(sim, 1);
-      const tip = hero.hands.R!.tip;
-      touch(hero);
-      // медленно опустить кончик к середине досягаемости
-      stroke(sim, hero, 0, -25, 30);
-      hold(sim, hero, 0.3);
-      const move = (px: number, py: number) => {
-        const p0 = tip.clone();
-        stroke(sim, hero, px, py, 5);
-        hold(sim, hero, 0.35);
-        return screen(tip.clone().sub(p0));
-      };
-      const r = move(30, 0);
-      expect(r.x).toBeGreaterThan(0.45);
-      expect(Math.abs(r.y)).toBeLessThan(r.x);
-      const u = move(0, 30);
-      expect(u.y).toBeGreaterThan(0.35);
-      expect(Math.abs(u.x)).toBeLessThan(u.y);
-      const dg = move(21, -21);
-      expect(dg.x).toBeGreaterThan(0.25);
-      expect(dg.y).toBeLessThan(-0.25);
-      const l = move(-30, 0);
-      expect(l.x).toBeLessThan(-0.4);
-      sim.dispose();
+      for (const [dx, dy] of [[22, 0], [0, 22], [18, -18], [-22, 0]]) {
+        const sim = newSim(1);
+        const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(), yaw, 0, true);
+        run(sim, 1);
+        touch(hero);
+        // Оставить запас движения в обе стороны, когда камера видит бойца сбоку.
+        stroke(sim, hero, 14 * Math.sin(yaw), 0, 18);
+        hold(sim, hero, 0.3);
+        const hand = hero.rag.seg.handR.cache.pos, chest = hero.rag.seg.chest.cache.pos;
+        const start = hand.clone().sub(chest);
+        stroke(sim, hero, dx, dy, 5);
+        hold(sim, hero, 0.25);
+        const move = screen(hand.clone().sub(chest).sub(start));
+        const length = Math.hypot(dx, dy);
+        const along = (move.x * dx + move.y * dy) / length;
+        const across = (move.y * dx - move.x * dy) / length;
+        expect(along, `курс ${yaw}, ход ${dx}/${dy}`).toBeGreaterThan(0.045);
+        expect(Math.abs(across)).toBeLessThan(along);
+        sim.dispose();
+      }
+    }
+  });
+
+  it('при крайних взмахах, смене шага и повторном касании кисть обеих рук остаётся перед грудью', () => {
+    for (const side of ['left', 'right'] as const) {
+      for (const weapon of ['short_sword', 'long_sword', 'hammer'] as const) {
+        const sim = newSim(2);
+        const hero = sim.addFighter(heroSpec(weapon, side), new Vector3(), Math.PI / 2, 0, true);
+        run(sim, 0.8);
+        const hand = hero.rag.seg[side === 'left' ? 'handL' : 'handR'].cache.pos;
+        const chest = hero.rag.seg.chest.cache;
+        const local = new Vector3();
+        const inverse = chest.rot.clone();
+        let minDepth = Infinity;
+        const check = () => {
+          local.subVectors(hand, chest.pos).applyQuaternion(inverse.copy(chest.rot).invert());
+          minDepth = Math.min(minDepth, local.z);
+        };
+        touch(hero);
+        stroke(sim, hero, -100, 20, 12, check);
+        hold(sim, hero, 0.3, check);
+        setMove(hero, -1, 0, 0.7);
+        stroke(sim, hero, 55, -45, 6, check);
+        setMove(hero, 1, 0, 0.7);
+        hold(sim, hero, 0.5, check);
+        lift(hero);
+        const arcs = hero.arms.arcsStarted;
+        touch(hero);
+        hold(sim, hero, 0.3, check);
+        expect(hero.arms.arcsStarted).toBe(arcs);
+        expect(minDepth, `${side}, ${weapon}`).toBeGreaterThan(0);
+        sim.dispose();
+      }
     }
   });
 
@@ -314,8 +341,7 @@ describe('Правый стик: ход пальца ведёт цель кон�
     const a0 = hero.arms.arcsStarted;
     touch(hero);
     hold(sim, hero, 0.1);
-    // цель — у фактического кончика в момент касания
-    expect(target(hero).distanceTo(hero.hands.R!.tip)).toBeLessThan(0.12);
+    expect(hero.arms.goals.R.pos.distanceTo(hero.rag.seg.handR.cache.pos)).toBeLessThan(0.06);
     const R0 = rel(hero);
     let drift = 0;
     hold(sim, hero, 1, () => (drift = Math.max(drift, rel(hero).distanceTo(R0))));
@@ -417,7 +443,7 @@ describe('Правый стик: ход пальца ведёт цель кон�
     sim.dispose();
   });
 
-  it('повторное касание и системная отмена не бьют: цель встаёт на фактический кончик', () => {
+  it('повторное касание и системная отмена не бьют: цель подхватывает текущую кисть', () => {
     const sim = newSim(2);
     const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(), 0, 0, true);
     run(sim, 0.6);
@@ -425,13 +451,12 @@ describe('Правый стик: ход пальца ведёт цель кон�
     stroke(sim, hero, 35, 0, 5);
     lift(hero);
     run(sim, 0.06);
-    // касание снова, пока клинок ещё идёт: остаток хода сброшен, цель — у фактического конца
+    // Повторное касание во время инерционного движения оружия.
     const arcs0 = hero.arms.arcsStarted;
-    const tipAt = hero.hands.R!.tip.clone();
+    const handAt = hero.rag.seg.handR.cache.pos.clone();
     touch(hero);
     hold(sim, hero, 1 / 60);
-    const T0 = target(hero).clone();
-    expect(T0.distanceTo(tipAt)).toBeLessThan(0.15);
+    expect(hero.arms.goals.R.pos.distanceTo(handAt)).toBeLessThan(0.06);
     hold(sim, hero, 0.6);
     // клинок гасит ход и встаёт у места касания
     expect(hero.hands.R!.tip.distanceTo(target(hero))).toBeLessThan(0.3);
@@ -506,8 +531,8 @@ describe('Правый стик: ход пальца ведёт цель кон�
     const cp = Math.cos(P), sp = Math.sin(P);
     // глубина вдоль луча камеры (правая ось экрана +X): V = (0, −sin, −cos)
     const depth = (v: Vector3) => -v.y * sp - v.z * cp;
-    // pre — подготовка кончика (px вниз): −40 — линия хода на уровне корпуса, +10 — над головой соперника
-    const run1 = (foeAt: Vector3, px: number, pre = -40) => {
+    // pre — подготовка кончика (px вниз): −10 — линия хода на уровне корпуса, +10 — над головой соперника
+    const run1 = (foeAt: Vector3, px: number, pre = -10) => {
       const sim = newSim(3);
       const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(), Math.PI / 2, 0, true);
       run(sim, 0.8);
@@ -541,7 +566,7 @@ describe('Правый стик: ход пальца ведёт цель кон�
       return { maxStep, any, toward, against, after };
     };
     // соперник впереди по ходу и на другой глубине, чем линия кончика
-    const near = run1(new Vector3(1.9, 0, 0.55), 40);
+    const near = run1(new Vector3(2.1, 0, 0.55), 40);
     expect(near.any).toBeGreaterThan(0);
     expect(near.toward).toBeGreaterThan(0.08);
     expect(near.against).toBe(0);
@@ -549,9 +574,9 @@ describe('Правый стик: ход пальца ведёт цель кон�
     expect(near.maxStep).toBeLessThanOrEqual(3.5 * DT + 1e-6);
     expect(near.after).toBe(0);
     // ход над головой соперника (мимо силуэта) глубину не трогает: намеренный промах остаётся промахом
-    expect(run1(new Vector3(1.9, 0, 0.55), 40, 10).any).toBe(0);
+    expect(run1(new Vector3(2.1, 0, 0.55), 40, 10).any).toBe(0);
     // ход прочь от соперника доводки не даёт
-    expect(run1(new Vector3(1.9, 0, 0.55), -40).any).toBe(0);
+    expect(run1(new Vector3(2.1, 0, 0.55), -40).any).toBe(0);
     // соперник вне досягаемости
     expect(run1(new Vector3(4.6, 0, 0.55), 40).any).toBe(0);
   });
@@ -589,7 +614,7 @@ describe('Правый стик: ход пальца ведёт цель кон�
     const prev = new Map<SegId, Vector3>();
     const snap = () => { for (const id of ['chest', 'pelvis', 'thighL', 'thighR', 'upperArmL', 'upperArmR', 'foreArmL', 'foreArmR', 'head', 'shinL', 'shinR'] as SegId[]) prev.set(id, segVel(id)); };
     snap();
-    stroke(sim, hero, -45, -6, 6, () => {
+    const watchContact = () => {
       for (const e of sim.events) {
         if (checked || e.type !== 'hit' || e.fighter !== foe.id || e.by !== hero.id) continue;
         before = prev.get(e.seg) ?? new Vector3();
@@ -597,7 +622,9 @@ describe('Правый стик: ход пальца ведёт цель кон�
         checked = true;
       }
       snap();
-    });
+    };
+    stroke(sim, hero, -45, -6, 6, watchContact);
+    hold(sim, hero, 0.25, watchContact);
     expect(checked).toBe(true);
     // звено получило отклик в том же тике, в котором вышло событие (звук и эффект — от этого события)
     expect(dv).toBeGreaterThan(0.3);
@@ -615,6 +642,7 @@ describe('Правый стик: ход пальца ведёт цель кон�
       hold(sim, hero, 0.15);
     }
     hold(sim, hero, 0.4);
+    expect(target(hero).y).toBeGreaterThanOrEqual(0);
     expect(target(hero).y).toBeLessThan(0.3);
     const y0 = target(hero).y;
     stroke(sim, hero, 0, 6, 1);
@@ -622,7 +650,7 @@ describe('Правый стик: ход пальца ведёт цель кон�
     sim.dispose();
   });
 
-  it('упор вытянутой руки в перспективе кадра: ход к недостижимому сопернику гасится, клинок не уходит к камере', () => {
+  it('упор вытянутой руки в перспективе кадра: ход к недостижимому сопернику гасится, кисть не уходит к камере', () => {
     // камера игры: смотрит вдоль −Z с наклоном, центр кадра между героем и соперником — кончик у правого края кадра,
     // где сдвиг к камере выглядит ходом вправо. Глубина по полу — ось Z (на ней стоят тела)
     const sim = newSim(1);
@@ -634,24 +662,24 @@ describe('Правый стик: ход пальца ведёт цель кон�
     hero.intent.aimCZ = 5.35 * Math.cos(P);
     touch(hero);
     hold(sim, hero, 0.1);
-    const z0 = target(hero).z;
+    const z0 = hero.arms.goals.R.pos.z;
     // медленно вправо до предела руки (и дальше) на уровне корпуса
     stroke(sim, hero, 160, -30, 90);
     hold(sim, hero, 0.4);
-    const z1 = target(hero).z;
+    const z1 = hero.arms.goals.R.pos.z;
     // шесть быстрых ударов в недостижимого соперника
     for (let k = 0; k < 6; k++) {
       stroke(sim, hero, 36, 0, 4);
       hold(sim, hero, 0.35);
     }
-    const z2 = target(hero).z;
+    const z2 = hero.arms.goals.R.pos.z;
     // до исправления: подход уводил цель к камере на 0.7 м, удары — ещё на 0.25 м
     expect(Math.abs(z1 - z0)).toBeLessThan(0.12);
     expect(Math.abs(z2 - z1)).toBeLessThan(0.1);
     // ход обратно от упора действует сразу: цель идёт влево
-    const x0 = target(hero).x;
+    const x0 = hero.arms.goals.R.pos.x;
     stroke(sim, hero, -12, 0, 1);
-    expect(target(hero).x).toBeLessThan(x0 - 0.02);
+    expect(hero.arms.goals.R.pos.x).toBeLessThan(x0 - 0.02);
     sim.dispose();
   });
 
@@ -930,12 +958,16 @@ describe('Подбор выбитого оружия: «Взять» сраба�
       // подъёма (тяжёлый молот ещё идёт к плечу): подъём прерывается, без хода пальца оружие остаётся у цели
       hero.intent.aimActive = true;
       hero.intent.aimSeq = 2;
-      const P0 = hero.arms.ctrlWorld(it);
+      const side = hero.caps.weaponHand!;
+      const hand = hero.rag.seg[side === 'R' ? 'handR' : 'handL'].cache.pos;
+      const atTouch = hand.clone();
       sim.tick();
-      const T = hero.arms.tipTargetWorld();
-      expect(T.distanceTo(P0), `${w}: цель при касании`).toBeLessThan(0.05);
+      const goal = hero.arms.goals[side];
+      expect(goal.pos.distanceTo(atTouch), `${w}: кисть при касании`).toBeLessThan(0.06);
+      const local = hero.arms.handRel.clone();
       run(sim, 0.4);
-      expect(hero.arms.ctrlWorld(it).distanceTo(T), `${w}: дрейф без хода пальца`).toBeLessThan(0.08);
+      expect(hero.arms.handRel.distanceTo(local), w).toBeLessThan(0.001);
+      expect(hand.distanceTo(goal.pos), `${w}: удержание кисти`).toBeLessThan(0.08);
       expect(hero.arms.arcsStarted - a0, `${w}: дуги после касания`).toBe(0);
     }
   });
