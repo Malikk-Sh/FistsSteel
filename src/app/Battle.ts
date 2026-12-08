@@ -94,6 +94,7 @@ export class Battle {
     this.sim = new Simulation({ arena: { radius: ARENA_RADIUS, curbHeight: 0.5 }, seed: this.cfg.setup.seed });
     this.enc = new Encounter(this.sim, this.cfg.setup);
     this.enc.start();
+    this.syncAttackMode();
     this.renderer.setArena(this.cfg.arena, ARENA_RADIUS);
     this.renderer.attach(this.sim);
     this.renderer.heroId = this.enc.hero.id;
@@ -140,6 +141,20 @@ export class Battle {
     this.stepRequests++;
   }
 
+  private syncAttackMode(): void {
+    const weapon = this.hero.weaponProfile();
+    const sword = weapon?.kind === 'long_sword' || weapon?.kind === 'short_sword';
+    const rec = this.input.rec;
+    rec.rightMode = !weapon ? 'gesture' : sword && !this.settings.freeSwordHand ? 'sword' : 'stick';
+    if (rec.rightMode === 'sword') {
+      const yaw = this.hero.motor.heading;
+      const m = this.renderer.rig.camera.matrixWorld.elements;
+      const lateral = Math.cos(yaw) * m[0] - Math.sin(yaw) * m[2];
+      // Строго сбоку взмах виден в глубину. Не меняем сторону из-за покачивания на границе.
+      if (Math.abs(lateral) > 0.2) rec.flipSwordSides = lateral < 0;
+    }
+  }
+
   private heroIntent(): void {
     const it = this.enc.hero.intent;
     if (this.replay) {
@@ -149,6 +164,7 @@ export class Battle {
     }
     // события касания и кнопок до отсечки этого тика (кадр с несколькими тиками делит их по времени событий)
     const after = Math.max(0, this.ticksLeft - 1);
+    this.syncAttackMode();
     this.input.beginTick(after, DT * 1000);
     if (this.enc.outcome) {
       // после исхода ввод героя не управляет боем
@@ -170,9 +186,8 @@ export class Battle {
     it.active = s.active;
     it.mag = s.active ? s.mag : 0;
     if (s.active && s.mag > 0) it.dir.set(s.dx, 0, s.dy).normalize();
-    // правая зона: у вооружённого — площадка оружия (относительное ведение), у безоружного — тап и свайп
     const armed = !!this.enc.hero.caps.weaponHand;
-    this.input.rec.rightMode = armed ? 'stick' : 'gesture';
+    it.guidedSword = this.input.rec.rightMode === 'sword';
     // ход пальца за этот тик потребляется один раз; клавиши I/J/K/L — скоростной канал
     const a = this.input.consumeAim(after, DT * 1000);
     const k = armed ? this.input.aimUnit() * (this.settings.bladeSens ?? 1) : 0;
@@ -195,7 +210,7 @@ export class Battle {
     it.aimCX = cpos.x;
     it.aimCY = cpos.y;
     it.aimCZ = cpos.z;
-    it.armed = !armed && this.input.armed;
+    it.armed = this.input.rec.rightMode !== 'stick' && this.input.armed;
     // одноразовые команды: по одной каждого вида за тик, быстрый тап между тиками не теряется
     for (const c of this.input.drain(this.cmdBuf)) {
       if (c.kind === 'attack') it.attack = c.dir;
@@ -339,10 +354,14 @@ export class Battle {
       const w = 0.25 + reach * 0.5;
       out.push(this.framePts[out.length].set(c.x - w, Math.max(c.y, 0.4) + reach * 0.3, c.z));
       out.push(this.framePts[out.length].set(c.x + w, Math.max(c.y, 0.4) + reach * 0.3, c.z));
-      // рабочий участок клинка (~65% длины): камера держит его максимум за ~0.8 с — без «качелей» масштаба
+      // Рубящий начинается над головой. Оставляем место под весь замах ещё до свайпа.
+      const guided = f === hero && this.input.rec.rightMode === 'sword';
+      if (guided && f.motor.mode === 'stand') {
+        out.push(this.framePts[out.length].set(c.x, c.y + 0.45 + reach, c.z));
+      }
       const it = f.caps.weaponHand ? f.hands[f.caps.weaponHand] : null;
       if (it && out.length < this.framePts.length) {
-        const p = this.framePts[out.length].copy(it.profile.activeB).multiplyScalar(0.65);
+        const p = this.framePts[out.length].copy(it.profile.activeB).multiplyScalar(guided ? 1 : 0.65);
         out.push(it.cache.localToWorld(p, p));
       }
     };
@@ -413,6 +432,7 @@ export class Battle {
       }
     }
     // события, не доставшиеся тикам (кадр без тиков), — в распознаватель: HUD показывает пальцы сразу
+    this.syncAttackMode();
     this.input.flushAll();
     const alpha = this.paused || this.stepMode || this.hitstop > 0 ? 1 : Math.min(1, this.acc / DT);
     this.updateCamera(realDt);
@@ -481,13 +501,13 @@ export class Battle {
           this.tutorialT = 0;
         }
       } else if (this.tutorialStage === 1) {
-        this.hud.showHint(hero.caps.weaponHand ? 'Веди кисть пальцем. Медленно — прицел, быстро — удар' : 'Тап в зоне удара — удар');
+        this.hud.showHint(this.input.rec.rightMode === 'sword' ? 'Свайп вниз — рубящий удар' : hero.caps.weaponHand ? 'Веди кисть пальцем. Медленно — прицел, быстро — удар' : 'Тап в зоне удара — удар');
         if (hero.arms.arcsStarted > 0) {
           this.tutorialStage = 2;
           this.tutorialT = 0;
         }
       } else if (this.tutorialStage === 2) {
-        this.hud.showHint(hero.caps.weaponHand ? 'Не отрывая палец, веди обратно — новый удар' : 'Свайп вверх / вниз — высокий / низкий удар');
+        this.hud.showHint(this.input.rec.rightMode === 'sword' ? 'Свайп влево или вправо — боковой удар' : hero.caps.weaponHand ? 'Не отрывая палец, веди обратно — новый удар' : 'Свайп вверх / вниз — высокий / низкий удар');
         if (this.tutorialT > 6 || hero.arms.arcsStarted > 1) {
           this.tutorialStage = 3;
           this.tutorialT = 0;
@@ -504,7 +524,7 @@ export class Battle {
       this.hud.showHint(show ? 'Жми «Отбив» перед встречей клинков' : '');
       this.hud.highlightParry(!!show);
     } else if (tut === 'm5') {
-      this.hud.showHint(this.tutorialT < 5 ? 'Веди клинок сбоку — мимо щита' : '');
+      this.hud.showHint(this.tutorialT < 5 ? 'Попробуй боковой удар в обход щита' : '');
     }
   }
 

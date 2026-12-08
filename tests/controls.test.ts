@@ -19,6 +19,94 @@ function recStick(): TwoThumb {
 }
 const attacks = (cmds: InputCommand[]) => cmds.filter((c) => c.kind === 'attack').map((c) => (c as { dir: string }).dir);
 
+describe('Заданные удары мечом', () => {
+  const point = (x: number, y: number, t = 0) => ({ id: 2, x, y, t });
+
+  it('замах, рубящий и оба боковых одним касанием, с сохранением ходьбы', () => {
+    const r = rec();
+    r.rightMode = 'sword';
+    r.down({ id: 1, x: 100, y: 220, t: 0 });
+    r.move({ id: 1, x: 150, y: 220, t: 1 });
+    r.down(point(650, 200));
+    r.move(point(647, 147, 50));
+    expect(r.armed).toBe(true);
+    expect(r.drain()).toEqual([]);
+    r.move(point(648, 111, 80));
+    r.move(point(649, 138, 210));
+    expect(attacks(r.drain())).toEqual(['center']);
+    expect(r.armed).toBe(false);
+    r.move(point(647, 161, 310));
+    r.move(point(593, 158, 620));
+    expect(attacks(r.drain())).toEqual(['left']);
+    r.move(point(583, 159, 660));
+    r.move(point(591, 160, 680));
+    expect(r.drain()).toEqual([]);
+    r.move(point(612, 157, 910));
+    r.up(point(615, 157, 950));
+    expect(attacks(r.drain())).toEqual(['right']);
+    expect(r.stick.mag).toBeGreaterThan(0.5);
+    expect(r.consumeAim(1000).active).toBe(false);
+  });
+
+  it('скорость не меняет тип удара, последний ход на отпускании учитывается', () => {
+    const r = rec();
+    r.rightMode = 'sword';
+    for (const t of [12, 600]) {
+      r.down(point(703, 120));
+      r.up(point(700, 155, t));
+      expect(attacks(r.drain())).toEqual(['center']);
+    }
+    r.flipSwordSides = true;
+    r.leftHanded = true;
+    r.down(point(160, 200));
+    r.up(point(112, 201, 70));
+    expect(attacks(r.drain())).toEqual(['right']);
+  });
+
+  it('тап, удержание, дрожание и спорная диагональ не выбирают удар', () => {
+    const r = rec();
+    r.rightMode = 'sword';
+    for (const t of [15, 800]) {
+      r.down(point(650, 180));
+      r.move(point(656, 175, 8));
+      r.up(point(651, 200, t));
+    }
+    r.down(point(650, 180));
+    r.move(point(690, 220, 100));
+    expect(r.drain()).toEqual([]);
+    r.cancelAll();
+    r.up(point(690, 270, 120));
+    expect(r.drain()).toEqual([]);
+    r.down(point(650, 180));
+    r.move(point(690, 220, 100));
+    r.move(point(693, 253, 150));
+    expect(attacks(r.drain())).toEqual(['center']);
+  });
+
+  it('смена оружия сбрасывает жест и сохраняет независимые команды', () => {
+    const r = rec();
+    r.rightMode = 'sword';
+    r.down(point(650, 180));
+    r.move(point(650, 220, 30));
+    r.push({ kind: 'parry', t: 35 });
+    r.rightMode = 'gesture';
+    r.up(point(650, 220, 40));
+    expect(r.drain()).toEqual([{ kind: 'parry', t: 35 }]);
+    r.push({ kind: 'attack', dir: 'high', t: 50 });
+    r.rightMode = 'sword';
+    expect(attacks(r.drain())).toEqual(['high']);
+  });
+
+  it('повтор сохраняет режим удара, прежние записи используют исходные позы', () => {
+    const i = makeIntent();
+    i.guidedSword = true;
+    i.attack = 'left';
+    const fr = intentToFrame(i);
+    expect(frameToIntent(fr, makeIntent()).guidedSword).toBe(true);
+    expect(frameToIntent({ x: 0, z: 1, m: 0 }, i).guidedSword).toBe(false);
+  });
+});
+
 describe('Два пальца: зоны, тап, свайп, отмена (жесты безоружного)', () => {
   it('у края плавающего джойстика обратный ход сразу замедляет шаг', () => {
     const r = recStick();

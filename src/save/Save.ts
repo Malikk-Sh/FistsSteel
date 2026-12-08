@@ -10,6 +10,7 @@ export interface Settings {
   sensitivity: number;
   /** Чувствительность клинка: ход оружия на ход пальца по площадке (к размеру игровой области). */
   bladeSens: number;
+  freeSwordHand: boolean;
   quality: 'high' | 'low';
   /** Открывать игру во весь экран (по первому касанию). */
   fullscreen: boolean;
@@ -31,7 +32,7 @@ export interface SaveData {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  sound: true, vibration: true, hitMarks: true, shake: 1, mirrorHud: false, sensitivity: 1, bladeSens: 1, quality: 'high', fullscreen: false, swipe: 24,
+  sound: true, vibration: true, hitMarks: true, shake: 1, mirrorHud: false, sensitivity: 1, bladeSens: 1, freeSwordHand: false, quality: 'high', fullscreen: false, swipe: 24,
 };
 
 export function defaultSave(): SaveData {
@@ -68,6 +69,7 @@ export function validateSave(raw: unknown): SaveData {
     mirrorHud: typeof s.mirrorHud === 'boolean' ? s.mirrorHud : false,
     sensitivity: num(s.sensitivity, 0.75, 1.4, 1),
     bladeSens: num(s.bladeSens, 0.5, 1.8, 1),
+    freeSwordHand: s.freeSwordHand === true,
     quality: s.quality === 'low' ? 'low' : 'high',
     fullscreen: s.fullscreen === true,
     swipe: Math.round(num(s.swipe, 20, 28, 24)),
