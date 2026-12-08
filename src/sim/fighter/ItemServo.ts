@@ -1,7 +1,7 @@
 import { Quaternion, Vector3 } from 'three';
 import { ARM_CHAIN, LimbSide } from '../body/skeleton';
 import { GRIP_FRAME } from '../items/Item';
-import { Sym3, rotVecFromQuat } from '../math';
+import { Sym3, rotVecFromQuat, smoothstep, wrapAngle } from '../math';
 import type { BodyCache } from '../physics';
 import type { Fighter } from './Fighter';
 
@@ -17,6 +17,8 @@ const _L = new Vector3();
 const _dw = new Vector3();
 const _ep = new Vector3();
 const _grip = new Vector3();
+const _blade = new Vector3();
+const _axisGoal = new Vector3();
 const _sym = new Sym3();
 const bodies: BodyCache[] = [];
 
@@ -54,6 +56,21 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   _q.copy(driven.rot).invert();
   _qt.multiply(_q);
   rotVecFromQuat(_qt, _e);
+  const stickDrive = own && f.intent.swordStick && f.arms.manualDrive;
+  const level = stickDrive ? smoothstep(0.30, 0.72, Math.abs(f.intent.aimX)) *
+    (1 - smoothstep(0.18, 0.5, Math.abs(f.intent.aimY))) : 0;
+  if (level > 0) {
+    // Проводим разворот через заданную высоту. Короткий путь полной ориентации при смене стороны
+    // может вместо горизонтального поворота провести длинный клинок через пол.
+    _blade.set(0, 0, 1).applyQuaternion(hand.rot);
+    _axisGoal.set(0, 0, 1).applyQuaternion(g.rot);
+    const yaw = Math.atan2(_blade.x, _blade.z);
+    const turn = wrapAngle(Math.atan2(_axisGoal.x, _axisGoal.z) - yaw);
+    const pitch = Math.atan2(_axisGoal.y, Math.hypot(_axisGoal.x, _axisGoal.z)) - Math.atan2(_blade.y, Math.hypot(_blade.x, _blade.z));
+    const roll = _e.dot(_blade) - turn * _blade.y;
+    _axisGoal.set(-Math.cos(yaw) * pitch, turn, Math.sin(yaw) * pitch).addScaledVector(_blade, roll);
+    _e.lerp(_axisGoal, level);
+  }
   const eMag = _e.length();
   const w = driven.ang;
   let I = 1e-3;
@@ -72,7 +89,7 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   }
   I = Math.max(I, 1e-3);
   // ручное ведение: потолок скорости и торможение своего оружия (молот тормозит раньше и мягче, ход хвата медленнее)
-  const tau = prof.servoTorque * k * f.sk.build.strength;
+  const tau = prof.servoTorque * k * f.sk.build.strength * (1 + 0.25 * level);
   const alpha = tau / I;
   const kv = 13;
   const wd = Math.min(kv * eMag, Math.sqrt(2 * alpha * (own ? (prof.servoBrake ?? 0.55) : 0.55) * eMag), prof.maxAngVel);

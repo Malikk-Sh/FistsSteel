@@ -27,6 +27,9 @@ export interface Intent {
   armed: boolean;
   /** Жесты задают траекторию кисти с мечом. */
   guidedSword: boolean;
+  /** Непрерывное положение правого стика в aimX/Y, с нулём под местом касания. */
+  swordStick: boolean;
+  separateStep: boolean;
   /**
    * Скоростной канал ручного ведения (экран): x — вправо, y — вверх, длина 0..1. Клавиши I/J/K/L
    * и прежние записи ввода: удержание ведёт кисть с постоянной скоростью.
@@ -67,7 +70,7 @@ export interface Intent {
 
 export function makeIntent(): Intent {
   return {
-    active: false, dir: new Vector3(0, 0, 1), mag: 0, attack: null, parry: false, armed: false, guidedSword: false, aimX: 0, aimY: 0, aimActive: false,
+    active: false, dir: new Vector3(0, 0, 1), mag: 0, attack: null, parry: false, armed: false, guidedSword: false, swordStick: false, separateStep: false, aimX: 0, aimY: 0, aimActive: false,
     aimDX: 0, aimDY: 0, aimSpan: 0, aimSpeed: 0, aimSeq: 0, aimRX: 1, aimRZ: 0, aimCam: false, aimCX: 0, aimCY: 0, aimCZ: 0,
     pickup: false, drop: false,
   };
@@ -81,6 +84,8 @@ export function copyIntent(dst: Intent, src: Intent): Intent {
   dst.parry = src.parry;
   dst.armed = src.armed;
   dst.guidedSword = src.guidedSword;
+  dst.swordStick = src.swordStick;
+  dst.separateStep = src.separateStep;
   dst.aimX = src.aimX;
   dst.aimY = src.aimY;
   dst.aimActive = src.aimActive;
@@ -123,6 +128,8 @@ export interface IntentFrame {
   p?: 1;
   r?: 1;
   gs?: 1;
+  fs?: 1;
+  ls?: 1;
   /** Скоростной канал (клавиши; в прежних записях — наклон стика) и правая ось экрана на полу (если не +X). */
   ax?: number;
   ay?: number;
@@ -149,6 +156,8 @@ export function intentToFrame(i: Intent): IntentFrame {
   if (i.attack) fr.k = i.attack;
   if (i.parry) fr.p = 1;
   if (i.armed) fr.r = 1;
+  if (i.swordStick) fr.fs = 1;
+  if (i.separateStep) fr.ls = 1;
   if (i.guidedSword) fr.gs = 1;
   if (i.aimActive) {
     fr.ax = Math.round(i.aimX * 1000) / 1000;
@@ -178,6 +187,8 @@ export function frameToIntent(fr: IntentFrame | undefined, i: Intent): Intent {
     i.mag = 0;
     i.armed = false;
     i.guidedSword = false;
+    i.swordStick = false;
+    i.separateStep = false;
     i.aimActive = false;
     i.aimX = 0;
     i.aimY = 0;
@@ -195,6 +206,8 @@ export function frameToIntent(fr: IntentFrame | undefined, i: Intent): Intent {
   i.parry = fr.p === 1;
   i.armed = fr.r === 1;
   i.guidedSword = fr.gs === 1;
+  i.swordStick = fr.fs === 1;
+  i.separateStep = fr.ls === 1;
   // прежние записи (наклон стика скорости в ax, ay) воспроизводятся через скоростной канал
   i.aimActive = fr.ax !== undefined;
   i.aimX = fr.ax ?? 0;
