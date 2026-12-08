@@ -27,6 +27,8 @@ describe('Сохранение и разблокировки (раздел 11, 1
     expect(d.settings.mirrorHud).toBe(true);
     expect(d.settings.fullscreen).toBe(true);
     expect(d.settings.swipe).toBe(24);
+    expect(d.settings.freeSwordHand).toBe(false);
+    expect(validateSave({ ...old, settings: { freeSwordHand: true } }).settings.freeSwordHand).toBe(true);
     expect(validateSave({ ...old, settings: { ...old.settings, swipe: 40 } }).settings.swipe).toBe(28);
   });
 

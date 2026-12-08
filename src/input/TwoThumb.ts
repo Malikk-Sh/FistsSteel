@@ -5,7 +5,8 @@ import type { AttackDir } from '../sim/fighter/Intent';
  *
  * - Левая зона: плавающий джойстик. Палец, начавший движение, управляет только ходьбой
  *   до конца своего касания, даже если пересёк границу зон.
- * - Правая зона у вооружённого бойца — плавающая площадка оружия: относительное позиционное управление.
+ * - Меч: ход вниз — рубящий, вбок — боковой, вверх — поднять кисть.
+ * - Молот и свободная кисть — плавающая площадка оружия: относительное позиционное управление.
  *   Новые смещения пальца копятся между физическими тиками вместе со временем движения и потребляются
  *   один раз; касание без смещения удерживает позу, остановка пальца останавливает цель.
  * - Правая зона у безоружного: тап — центральный удар, свайп за порогом — высокий / низкий / боковой.
@@ -16,7 +17,7 @@ import type { AttackDir } from '../sim/fighter/Intent';
  */
 
 export type InputCommand =
-  | { kind: 'attack'; dir: AttackDir; t: number }
+  | { kind: 'attack'; dir: AttackDir; t: number; touch?: true }
   | { kind: 'parry'; t: number }
   | { kind: 'pickup'; t: number }
   | { kind: 'drop'; t: number };
@@ -130,7 +131,23 @@ export class TwoThumb {
   private readonly postedT = new Map<number, number>();
   /** Сглаженный промежуток между событиями непрерывного хода, мс (частота событий экрана; 0 — ещё не известен). */
   private evMs = 0;
-  rightMode: 'stick' | 'gesture' = 'stick';
+  private mode: 'stick' | 'gesture' | 'sword' = 'stick';
+  /** В этом ракурсе боковая ось бойца направлена влево по экрану. */
+  flipSwordSides = false;
+  private strokeX = 0;
+  private strokeY = 0;
+
+  get rightMode() { return this.mode; }
+  set rightMode(value: 'stick' | 'gesture' | 'sword') {
+    if (value === this.mode) return;
+    if (this.attackTouch) this.cancel(this.attackTouch.id);
+    else this.releaseAim();
+    const pending = this.queue.findIndex(c => c.kind === 'attack' && c.touch);
+    if (pending >= 0) this.queue.splice(pending, 1);
+    this.lastAttack = null;
+    this.mode = value;
+  }
+
   aimRadius = 60;
   /** Сглаженный интервал кадров игры, мс (события касания приходят с частотой кадров). */
   frameMs = 1000 / 60;
@@ -155,6 +172,7 @@ export class TwoThumb {
 
   /** Палец лежит в зоне атаки и удар ещё не подтверждён: можно начинать подготовку кисти. */
   get armed(): boolean {
+    if (this.mode === 'sword') return this.attackTouch?.dir === 'high';
     return !!this.attackTouch && !this.attackTouch.confirmed;
   }
 
@@ -177,6 +195,10 @@ export class TwoThumb {
     }
     if (this.attackTouch) return null;
     this.attackTouch = { id: p.id, sx: p.x, sy: p.y, x: p.x, y: p.y, t0: p.t, confirmed: false, dir: null };
+    if (this.mode === 'sword') {
+      this.strokeX = p.x;
+      this.strokeY = p.y;
+    }
     if (this.rightMode === 'stick') {
       // новое касание само по себе удар не запускает: запоминается положение пальца, ход начинается с нуля
       const a = this.aim;
@@ -215,6 +237,10 @@ export class TwoThumb {
       this.trackAim(p);
       return;
     }
+    if (this.mode === 'sword') {
+      this.swordStroke(a, p);
+      return;
+    }
     if (a.confirmed) return;
     const dx = p.x - a.sx;
     const dy = p.y - a.sy;
@@ -229,6 +255,26 @@ export class TwoThumb {
     this.emitAttack(dir, p.t);
   }
 
+  /** Направление фиксируется один раз. Новый замах отсчитывается от конца предыдущего хода. */
+  private swordStroke(a: AttackTouch, p: PtrSample): void {
+    const dx = p.x - this.strokeX, dy = p.y - this.strokeY;
+    const ax = Math.abs(dx), ay = Math.abs(dy);
+    if (Math.max(ax, ay) < 1.25 * Math.min(ax, ay)) return;
+    const dir = ax > ay ? (dx < 0 ? 'left' : 'right') : (dy < 0 ? 'high' : 'low');
+    const continuing = dir === a.dir;
+    if (!continuing && Math.max(ax, ay) < this.swipeThreshold) return;
+    this.strokeX = p.x;
+    this.strokeY = p.y;
+    if (continuing) return;
+    a.dir = dir;
+    a.confirmed = true;
+    if (dir === 'low') this.emitAttack('center', p.t);
+    if (dir === 'left' || dir === 'right') {
+      const side = this.flipSwordSides ? (dir === 'left' ? 'right' : 'left') : dir;
+      this.emitAttack(side, p.t);
+    }
+  }
+
   up(p: PtrSample): void {
     if (p.id === this.moveId) {
       this.releaseMove();
@@ -237,6 +283,10 @@ export class TwoThumb {
     const a = this.attackTouch;
     if (!a || a.id !== p.id) return;
     this.attackTouch = null;
+    if (this.mode === 'sword') {
+      this.swordStroke(a, p);
+      return;
+    }
     if (this.rightMode === 'stick' || this.aim.active) {
       // отпускание: удара нет, уже проведённый ход кисть доводит и останавливается
       if (this.aim.active) this.trackAim(p);
@@ -487,7 +537,7 @@ export class TwoThumb {
   private emitAttack(dir: AttackDir, t: number): void {
     this.stats.attacks++;
     this.lastAttack = { dir, t };
-    this.push({ kind: 'attack', dir, t });
+    this.push({ kind: 'attack', dir, t, touch: true });
   }
 
   private releaseMove(): void {

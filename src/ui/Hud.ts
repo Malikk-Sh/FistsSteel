@@ -70,6 +70,7 @@ export class Hud {
   private aimDir: HTMLElement;
   private atk: HTMLElement;
   private atkRing: HTMLElement;
+  private atkCaption: HTMLElement;
   private atkArrows: Record<AttackDir, HTMLElement>;
   private edges: HTMLElement[] = [];
   private pickupMode: 'take' | 'drop' | null = null;
@@ -157,7 +158,8 @@ export class Hud {
       right: h('b', { class: 'a-right' }, ARROW.right),
     };
     this.atkRing = h('div', { class: 'ring' }, ...Object.values(this.atkArrows));
-    this.atk = h('div', { id: 'atkzone', class: 'idle' }, this.atkRing, h('div', { class: 'cap' }, 'тап — удар · свайп — направление'));
+    this.atkCaption = h('div', { class: 'cap' });
+    this.atk = h('div', { id: 'atkzone', class: 'idle' }, this.atkRing, this.atkCaption);
     // площадка оружия: встаёт под палец, ход пальца ведёт кисть; стрелка у пальца — скорость хода
     this.aimDir = h('div', { class: 'dir' });
     this.aimBase = h('div', { class: 'base' });
@@ -298,11 +300,26 @@ export class Hud {
     }
     // зона удара: кольцо у пальца, вспышка подтверждённого направления
     const a = rec.attackTouch;
-    const flash = rec.lastAttack && performance.now() - rec.lastAttack.t < 260 ? rec.lastAttack.dir : null;
+    const sword = rec.rightMode === 'sword';
+    this.atk.classList.toggle('sword', sword);
+    const arms = hero?.arms;
+    let caption = 'тап — удар · свайп — направление';
+    if (sword) {
+      if (arms?.buffered === 'left' || arms?.buffered === 'right') caption = 'Следом боковой удар';
+      else if (arms?.buffered === 'center') caption = 'Следом рубящий удар';
+      else if (arms && now - arms.lastRejectedAt < 0.22) caption = 'Рано для удара';
+      else if (arms && (arms.wState === 'strike' || arms.wState === 'prep' || arms.wState === 'side')) {
+        caption = arms.attackDir === 'center' ? 'Рубящий удар' : arms.attackDir === 'left' || arms.attackDir === 'right' ? 'Боковой удар' : 'Удар';
+      } else if (arms?.wState === 'recover' || arms?.wState === 'parried') caption = 'Возврат в стойку';
+      else if (rec.armed) caption = 'Замах · проведи вниз';
+      else caption = '↑ замах · ↓ рубящий · ↔ боковой';
+    }
+    if (this.atkCaption.textContent !== caption) this.atkCaption.textContent = caption;
+    const flash = !sword && rec.lastAttack && performance.now() - rec.lastAttack.t < 260 ? rec.lastAttack.dir : null;
     if (a) {
       this.atk.classList.remove('idle');
-      this.atkRing.style.left = `${a.sx}px`;
-      this.atkRing.style.top = `${a.sy}px`;
+      this.atkRing.style.left = `${sword ? clampDraw(a.x, 54, W) : a.sx}px`;
+      this.atkRing.style.top = `${sword ? clampDraw(a.y, 54, Hh) : a.sy}px`;
     } else if (!flash) {
       this.atk.classList.add('idle');
       this.atkRing.style.left = `${this.mirror ? 150 : W - 196}px`;

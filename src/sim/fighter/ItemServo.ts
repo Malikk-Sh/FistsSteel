@@ -44,7 +44,7 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   bodies.push(it.cache, hand);
   // При ручном вводе обратная связь — по кисти. Импульсы распределяются по жёстко
   // связанным телам с учётом их инерции, чтобы связь хвата не получала скачка скорости.
-  const own = f.arms.manualDrive && f.caps.weaponHand === side;
+  const own = f.arms.drivesWrist(side);
   const driven = own ? hand : it.cache;
   _grip.copy(driven.pos);
 

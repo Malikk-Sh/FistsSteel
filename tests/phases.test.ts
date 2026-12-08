@@ -12,6 +12,66 @@ beforeAll(async () => {
 });
 
 describe('Фазы атаки и условия попадания', () => {
+  it.each([['long_sword', 'right'], ['short_sword', 'left']] as const)(
+    '%s: кисть остаётся впереди, физический клинок рубит вниз и проходит в обе стороны поперёк', (weapon, dominant) => {
+      const sim = newSim();
+      const hero = sim.addFighter(heroSpec(weapon, dominant), new Vector3(), 0, 0, true);
+      const hand = hero.caps.weaponHand!;
+      const item = hero.hands[hand]!;
+      hero.intent.guidedSword = true;
+      run(sim, 0.7);
+      hero.intent.armed = true;
+      run(sim, 0.5);
+      expect(hero.arms.arcsStarted).toBe(0);
+      hero.intent.armed = false;
+      for (const dir of ['center', 'left', 'right'] as const) {
+        const tip: Vector3[] = [];
+        attack(hero, dir);
+        run(sim, 1.25, () => {
+          const a = hero.arms;
+          const chest = hero.rag.seg.chest.cache;
+          const wrist = hero.rag.seg[hand === 'R' ? 'handR' : 'handL'].cache.pos;
+          expect(wrist.clone().sub(chest.pos).applyQuaternion(chest.rot.clone().invert()).z).toBeGreaterThan(0);
+          if (a.wState === 'strike' || a.wState === 'side') tip.push(a.ctrlWorld(item).sub(a.frameOrigin));
+        });
+        expect(tip.length).toBeGreaterThan(8);
+        const stroke = tip[tip.length - 1].clone().sub(tip[0]);
+        if (dir === 'center') {
+          expect(stroke.y).toBeLessThan(-item.profile.reach);
+          expect(Math.abs(stroke.x)).toBeLessThan(-stroke.y * 0.3);
+        } else {
+          expect(stroke.x * (dir === 'left' ? -1 : 1)).toBeGreaterThan(item.profile.reach);
+          const heights = tip.map(p => p.y);
+          expect(Math.max(...heights) - Math.min(...heights)).toBeLessThan(Math.abs(stroke.x) * 0.35);
+        }
+      }
+      expect(hero.arms.arcsStarted).toBe(3);
+      sim.dispose();
+    },
+  );
+
+  it('обратный жест в активной фазе завершает текущий боковой и даёт ровно один обратный', () => {
+    const sim = newSim();
+    const hero = sim.addFighter(heroSpec(), new Vector3(), 0, 0, true);
+    hero.intent.guidedSword = true;
+    run(sim, 0.7);
+    attack(hero, 'left');
+    let reversed = false;
+    const starts: string[] = [];
+    run(sim, 2, () => {
+      const a = hero.arms;
+      if (a.swingsStarted > starts.length) starts.push(a.attackDir);
+      if (!reversed && a.wState === 'side' && a.wT >= 0.17) {
+        attack(hero, 'right');
+        reversed = true;
+      }
+    });
+    expect(starts).toEqual(['left', 'right']);
+    expect(hero.arms.cmdStats.buffered).toBe(1);
+    expect(hero.arms.arcsStarted).toBe(2);
+    sim.dispose();
+  });
+
   it('промах: дуга вне досягаемости — свист на пике скорости, без попаданий', () => {
     const sim = newSim(1);
     const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(), 0, 0, true);

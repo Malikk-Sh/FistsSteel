@@ -150,7 +150,8 @@ button {
 }
 #atkzone.mirror .cap { right: auto; left: calc(var(--pad-l) + 104px); }
 #atkzone.idle .ring { opacity: 0.35; background: none; }
-#atkzone:not(.idle) .cap { opacity: 0; }
+#atkzone.sword .a-center { display: none; }
+#atkzone:not(.idle):not(.sword) .cap { opacity: 0; }
 #atkzone.gone { display: none; }
 
 /* правый стик оружия: база, рукоять и стрелка скорости */
