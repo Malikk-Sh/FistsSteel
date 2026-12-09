@@ -273,8 +273,8 @@ export class Motor {
       const ty = yawOf(threatDir.x, threatDir.z);
       desiredHeading = approachAngle(this.heading, ty, 3.0 * dt);
     }
-    if (it.swordStick && !it.separateStep && it.aimActive && canMove && f.arms.wState === 'guard' && Math.abs(it.aimX) > 0.08) {
-      // При боковом взмахе разворачиваем бойца за рукой, даже если ногами отдельно задан шаг вбок.
+    if (it.legacyStickMode === 'walk' && it.aimActive && canMove && f.arms.wState === 'guard' && Math.abs(it.aimX) > 0.08) {
+      // Ранние повторы записывали боковой ход правого стика как разворот всего бойца.
       const weight = Math.min(1, Math.abs(it.aimX));
       const x = it.aimRX * it.aimX + it.aimRZ * it.aimY;
       const z = it.aimRZ * it.aimX - it.aimRX * it.aimY;
@@ -376,6 +376,7 @@ export class Motor {
     if (_v1.length() > maxDv) _v1.setLength(maxDv);
     this.moveVel.add(_v1);
     if (f.arms.slowFactor < 1) this.moveVel.multiplyScalar(1 - (1 - f.arms.slowFactor) * 0.15);
+    const holdStance = f.intent.swordStick && !f.intent.legacyStickMode && f.intent.aimActive && this.wantVel.lengthSq() < 1e-4;
     // В покое корпус держится над опорой: таз мягко возвращается к центру стоп.
     if (!hop && this.wantVel.lengthSq() < 1e-4 && this.moveVel.lengthSq() < 0.09) {
       let n = 0;
@@ -390,11 +391,12 @@ export class Motor {
         const p = this.pelvis.pos;
         _v3.set(_v2.x - p.x, 0, _v2.z - p.z).multiplyScalar(2.5);
         if (_v3.length() > 0.5) _v3.setLength(0.5);
-        this.moveVel.lerp(_v3, 1 - Math.exp(-6 * dt));
+        // Во время взмаха восстанавливаем центр опоры до того, как планировщик перенесёт за кистью стопу.
+        this.moveVel.lerp(_v3, holdStance ? 1 - Math.exp(-70 * dt) : 1 - Math.exp(-6 * dt));
       }
     }
     // При смене направления кисть начинает дугу сразу, а таз успевает переставить опорную ногу.
-    const stickTurn = f.intent.swordStick && f.intent.aimActive && !f.intent.separateStep;
+    const stickTurn = f.intent.legacyStickMode === 'walk' && f.intent.aimActive;
     this.heading = approachAngle(this.heading, loc.desiredHeading, (stickTurn ? 8 : 13) * dt);
 
     // Опора: хотя бы одна рабочая стопа у земли.
@@ -415,7 +417,7 @@ export class Motor {
       this.airborne = false;
       const st = grounded > 0 ? 1 : 0;
       this.support = approach(this.support, st, dt * 6);
-      this.updateFeetWalk(dt);
+      this.updateFeetWalk(dt, holdStance);
     }
     const speed = Math.hypot(this.moveVel.x, this.moveVel.z);
     this.lean = approach(this.lean, clamp(speed * 0.045, 0, 0.16) + this.f.arms.leanExtra + this.f.arms.chestLean * 0.35, dt * 2.5);
@@ -426,7 +428,7 @@ export class Motor {
   }
 
   /** Шаговый планировщик для двух ног. */
-  private updateFeetWalk(dt: number): void {
+  private updateFeetWalk(dt: number, holdStance: boolean): void {
     const f = this.f;
     const p = this.pelvis.pos;
     const speed = Math.hypot(this.moveVel.x, this.moveVel.z);
@@ -459,7 +461,7 @@ export class Motor {
           best = ft;
         }
       }
-      const thr = speed > 0.3 ? 0.11 : 0.14;
+      const thr = holdStance && speed < 0.3 ? 0.28 : speed > 0.3 ? 0.11 : 0.14;
       if (best && bestErr > thr) {
         const dur = clamp(0.3 - speed * 0.04, 0.16, 0.3);
         best.swing = true;

@@ -291,7 +291,7 @@ export class App {
     const started = d.completed.length > 0;
     const control = d.weapon === 'hammer' ? 'relative' : d.settings.swordControl;
     const instruction = {
-      analog: 'Коснись площадки меча, чтобы опустить кисть. Веди стик — боец шагнёт и поведёт меч за пальцем.',
+      analog: 'Коснись площадки меча, чтобы опустить кисть. Веди палец — плечи повернутся вслед за взмахом.',
       relative: 'Вторым пальцем веди кисть. Быстрый ход даёт удар.',
       gestures: 'С мечом проведи вниз для рубящего удара или вбок для бокового. Вверх — замах.',
     }[control];

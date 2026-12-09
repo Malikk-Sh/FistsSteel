@@ -57,6 +57,7 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   _qt.multiply(_q);
   rotVecFromQuat(_qt, _e);
   const stickDrive = own && f.intent.swordStick && f.arms.manualDrive;
+  const boost = stickDrive ? f.arms.stickBoost : 0;
   const level = stickDrive ? smoothstep(0.30, 0.72, Math.abs(f.intent.aimX)) *
     (1 - smoothstep(0.18, 0.5, Math.abs(f.intent.aimY))) : 0;
   if (level > 0) {
@@ -89,10 +90,10 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   }
   I = Math.max(I, 1e-3);
   // ручное ведение: потолок скорости и торможение своего оружия (молот тормозит раньше и мягче, ход хвата медленнее)
-  const tau = prof.servoTorque * k * f.sk.build.strength * (1 + 0.25 * level);
+  const tau = prof.servoTorque * k * f.sk.build.strength * (1 + 0.25 * level + 1.6 * boost);
   const alpha = tau / I;
-  const kv = 13;
-  const wd = Math.min(kv * eMag, Math.sqrt(2 * alpha * (own ? (prof.servoBrake ?? 0.55) : 0.55) * eMag), prof.maxAngVel);
+  const kv = 13 + 9 * boost;
+  const wd = Math.min(kv * eMag, Math.sqrt(2 * alpha * (own ? (prof.servoBrake ?? 0.55) : 0.55) * eMag), prof.maxAngVel * (1 + 0.65 * boost));
   const gain = 1 - Math.exp(-40 * dt);
   if (eMag > 1e-6) _dw.copy(_e).multiplyScalar(wd / eMag).sub(w).multiplyScalar(gain);
   else _dw.copy(w).multiplyScalar(-gain);
@@ -140,7 +141,7 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   }
   const fa = rag.seg[ARM_CHAIN[side][1]];
   const m = it.cache.mass + hand.mass + (fa.attached ? fa.cache.mass * 0.5 : 0);
-  const F = prof.servoForce * k * f.sk.build.strength;
+  const F = prof.servoForce * k * f.sk.build.strength * (1 + 0.35 * boost);
   const amax = F / m;
   const vd = Math.min((own ? 28 : 16) * ep, Math.sqrt(2 * amax * (own ? (prof.servoBrakeLin ?? 0.8) : 0.8) * ep), own ? (prof.servoMaxLin ?? 9) : 9);
   const gp = 1 - Math.exp(-36 * dt);

@@ -58,11 +58,18 @@ describe('Свободный стик меча', () => {
 
   it('записывает положение, режим ног и нейтральное удержание для повтора', () => {
     const i = makeIntent();
-    i.swordStick = i.aimActive = i.separateStep = true;
+    i.swordStick = i.aimActive = true;
     i.aimX = -0.61;
     i.aimY = 0.37;
-    const dest = frameToIntent(intentToFrame(i), makeIntent());
-    expect([dest.swordStick, dest.separateStep, dest.aimX, dest.aimY]).toEqual([true, true, -0.61, 0.37]);
+    const frame = intentToFrame(i);
+    expect(frame.fs).toBe(2);
+    const dest = frameToIntent(frame, makeIntent());
+    expect([dest.swordStick, dest.legacyStickMode, dest.aimX, dest.aimY]).toEqual([true, null, -0.61, 0.37]);
+    for (const ls of [undefined, 1] as const) {
+      const legacy = { ...frame, fs: 1 as const, ls };
+      expect(frameToIntent(legacy, dest).legacyStickMode).toBe(ls ? 'planted' : 'walk');
+      expect(intentToFrame(dest)).toEqual(legacy);
+    }
     i.aimX = i.aimY = 0;
     expect(frameToIntent(intentToFrame(i), dest).aimActive).toBe(true);
     expect(frameToIntent({ x: 0, z: 1, m: 0 }, dest).swordStick).toBe(false);
