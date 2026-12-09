@@ -184,6 +184,9 @@ export class Arms {
   private readonly anchorOffset = new Vector3();
   private readonly lastStick = new Vector2();
   private stickSide = 1;
+  private stickRoll = 0;
+  /** Добавка к отклику привода на быстрый ход, с короткой доводкой после остановки пальца. */
+  stickBoost = 0;
   private wristYaw = 0;
   private wristPitch = 0;
   private readonly edgeRel = new Vector3();
@@ -1059,7 +1062,9 @@ export class Arms {
     const held = input.aimActive;
     const x = held ? input.aimX : 0, y = held ? input.aimY : 0;
     const extent = Math.min(1, Math.hypot(x, y));
-    if (!held || this.manualAnchor || this.aimSeqSeen !== input.aimSeq) {
+    const newTouch = this.aimSeqSeen !== input.aimSeq;
+    if (!held || newTouch || this.manualAnchor) {
+      this.stickBoost = 0;
       if (held && this.manualAnchor && this.aimSeqSeen === input.aimSeq) this.lastStick.set(x, y);
       else this.lastStick.set(0, 0);
       this.aimSeqSeen = input.aimSeq;
@@ -1088,19 +1093,25 @@ export class Arms {
       this.handSpeed = Math.max(input.aimSpeed, Math.hypot(dx, dy) * 0.15 / dt);
     } else this.handSpeed = 0;
 
+    const speed = this.manualMoved ? smoothstep(0.18, 0.8, this.handSpeed) : 0;
+    const boost = speed * (0.36 + 0.64 * Math.max(0, -this.cmdScreen.y));
+    this.stickBoost = held && !input.legacyStickMode ? Math.max(boost, this.stickBoost * Math.exp(-7 * dt)) : 0;
+
     if (held) {
       const yaw = this.frameYaw();
       const side = Math.cos(yaw) * input.aimRX - Math.sin(yaw) * input.aimRZ;
       const forward = Math.sin(yaw) * input.aimRX + Math.cos(yaw) * input.aimRZ;
-      if (Math.abs(side) > 0.2) this.stickSide = Math.sign(side);
-      const lateral = x * (input.separateStep ? this.stickSide : side);
+      // Сторона хвата фиксируется на взмах: обход противника другим стиком не перебрасывает кисть.
+      if ((newTouch || extent < 0.08 || input.legacyStickMode) && Math.abs(side) > 0.2) this.stickSide = Math.sign(side);
+      const walkingStick = input.legacyStickMode === 'walk';
+      const lateral = x * (walkingStick ? side : this.stickSide);
       this.to.lat = out * 0.18 + lateral * 0.40;
       this.to.fwd = 0.26 + extent * 0.13 + x * forward * 0.15;
       this.to.up = 1.07 + Math.abs(x) * 0.22 + y * (y > 0 ? 0.72 : 0.36);
       // Точно против курса выбираем устойчивую сторону разворота, без смены знака из-за качания груди.
       const turnSide = Math.abs(side) < 0.12 ? this.stickSide * 0.12 : side;
       const turn = Math.atan2(turnSide * Math.sign(x), forward * Math.sign(x));
-      const sweep = input.separateStep ? lateral * 1.25 : Math.abs(x) * clamp(turn, -1.32, 1.32);
+      const sweep = walkingStick ? Math.abs(x) * clamp(turn, -1.32, 1.32) : lateral * 1.25;
       this.to.yaw = out * 0.10 * (1 - extent) + sweep;
       const hand = f.caps.weaponHand!;
       const wristY = f.rag.seg[ARM_CHAIN[hand][2]].cache.pos.y;
@@ -1108,14 +1119,30 @@ export class Arms {
       const floorPitch = Math.asin(clamp((0.12 - height) / f.hands[hand]!.profile.activeB.y, -1, 1));
       this.to.pitch = Math.max(floorPitch, -0.43 + Math.abs(x) * 0.52 + y * (y > 0 ? 1.85 : 0.5));
       this.to.horiz = Math.abs(x);
+      if (this.manualMoved && !input.legacyStickMode) this.aimStickEdge(dt, f.hands[hand]!.profile.reach);
       this.chestLean = 0.06 + extent * 0.14 - y * 0.13;
       this.crouchWant = 0.04 + Math.max(0, -y) * 0.14;
       f.motor.twist = lerp(f.motor.twist, lateral * 0.65, 1 - Math.exp(-13 * dt));
     } else {
+      this.stickRoll += 0.5 * wrapAngle(-2 * this.stickRoll) * (1 - Math.exp(-12 * dt));
       copyPose(this.to, f.motor.mode === 'crawl' ? this.crawlReadyPose(out) : this.guardPose(out));
       f.motor.twist = lerp(f.motor.twist, 0, 1 - Math.exp(-10 * dt));
     }
-    lerpPose(this.cur, this.cur, this.to, 1 - Math.exp(-(held ? 24 : 12) * dt));
+    lerpPose(this.cur, this.cur, this.to, 1 - Math.exp(-(held ? 24 + 32 * this.stickBoost : 12) * dt));
+  }
+
+  /** Ход рабочей точки поперёк оси клинка в плоскости местных направлений поворота и подъёма. */
+  private aimStickEdge(dt: number, reach: number): void {
+    const p = this.cur, q = this.to;
+    const sy = Math.sin(p.yaw), cy = Math.cos(p.yaw);
+    const sp = Math.sin(p.pitch), cp = Math.cos(p.pitch);
+    const lat = q.lat - p.lat, fwd = q.fwd - p.fwd;
+    const side = cy * lat - sy * fwd + reach * cp * wrapAngle(q.yaw - p.yaw);
+    const lift = cp * (q.up - p.up) - sp * (sy * lat + cy * fwd) + reach * (q.pitch - p.pitch);
+    if (Math.hypot(side, lift) < 0.012) return;
+    // Обе кромки рабочие: обратный ход продолжает ту же плоскость без пол-оборота рукояти.
+    const delta = 0.5 * wrapAngle(2 * (Math.atan2(side, -lift) - this.stickRoll));
+    this.stickRoll += delta * (1 - Math.exp(-48 * dt));
   }
 
   /** Относительный ход задаёт позицию кисти. Принятый ход поворачивает запястье в сторону взмаха. */
@@ -1419,8 +1446,14 @@ export class Arms {
     const cp = Math.cos(p.pitch);
     _d.set(Math.sin(p.yaw) * cp, Math.sin(p.pitch), Math.cos(p.yaw) * cp).applyQuaternion(R).normalize();
     // нормаль плоскости
-    _n.set(Math.cos(p.yaw), 0, -Math.sin(p.yaw)).applyQuaternion(R).multiplyScalar(1 - p.horiz);
-    _n.addScaledVector(_UP, p.horiz);
+    _n.set(Math.cos(p.yaw), 0, -Math.sin(p.yaw)).applyQuaternion(R);
+    if (this.manualDrive && f.intent.swordStick && !f.intent.legacyStickMode) {
+      // Базис касательной остаётся определён и у вертикального клинка.
+      _e.crossVectors(_d, _n);
+      _n.multiplyScalar(Math.cos(this.stickRoll)).addScaledVector(_e, Math.sin(this.stickRoll));
+    } else {
+      _n.multiplyScalar(1 - p.horiz).addScaledVector(_UP, p.horiz);
+    }
     _n.addScaledVector(_d, -_n.dot(_d));
     if (_n.lengthSq() < 1e-6) _n.set(1, 0, 0).applyQuaternion(R);
     _n.normalize();

@@ -32,7 +32,7 @@ export interface BattleHooks {
 const ARENA_RADIUS = 6.5;
 const _v = new THREE.Vector3();
 const ATTACK_HINTS = {
-  analog: ['Веди стик — кисть и корпус следуют за пальцем', 'Удерживай второй стик по центру для удара с места'],
+  analog: ['Веди стик — кисть и корпус следуют за пальцем', 'Для шага во время взмаха используй стик ходьбы'],
   stick: ['Веди кисть пальцем. Медленно — прицел, быстро — удар', 'Не отрывая палец, веди обратно — новый удар'],
   sword: ['Свайп вниз — рубящий удар', 'Свайп влево или вправо — боковой удар'],
   gesture: ['Тап в зоне удара — удар', 'Свайп вверх / вниз — высокий / низкий удар'],
@@ -198,7 +198,7 @@ export class Battle {
     const armed = !!this.enc.hero.caps.weaponHand;
     it.guidedSword = this.input.rec.rightMode === 'sword';
     it.swordStick = this.input.rec.rightMode === 'analog';
-    it.separateStep = it.swordStick && s.active;
+    it.legacyStickMode = null;
     // ход пальца за этот тик потребляется один раз; клавиши I/J/K/L — скоростной канал
     const a = this.input.consumeAim(after, DT * 1000);
     const k = armed ? this.input.aimUnit() * (this.settings.bladeSens ?? 1) : 0;
@@ -219,13 +219,6 @@ export class Battle {
       const pad = this.input.rec.aim;
       it.aimX = pad.dx * pad.mag;
       it.aimY = -pad.dy * pad.mag;
-    }
-    // Правый палец ведёт и бойца. Второй палец (или WASD) может независимо выбрать шаг, включая остановку.
-    if (it.swordStick && it.aimActive && !s.active) {
-      it.mag = 0.82 * Math.hypot(it.aimX, it.aimY);
-      it.active = it.mag > 0;
-      if (it.active) it.dir.set(it.aimRX * it.aimX + it.aimRZ * it.aimY, 0,
-        it.aimRZ * it.aimX - it.aimRX * it.aimY).normalize();
     }
     // положение камеры: экранный ход цели и движение рабочей точки — в перспективе кадра
     const cpos = this.renderer.rig.camera.position;

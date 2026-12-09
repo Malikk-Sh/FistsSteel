@@ -88,7 +88,6 @@ describe('Фазы атаки и условия попадания', () => {
       const low = tip().y;
       expect(idle - low).toBeGreaterThan(item.profile.reach * 0.7);
       expect(w.arcsStarted).toBe(0);
-      f.intent.separateStep = true;
       for (const x of [-1, 1, -1]) {
         f.intent.aimX = x;
         run(sim, 0.6);
@@ -107,6 +106,106 @@ describe('Фазы атаки и условия попадания', () => {
       sim.dispose();
     },
   );
+
+  it('удар сверху вниз быстро пересекает горизонталь, диагональный проходит кромкой', () => {
+    const sim = newSim();
+    const f = sim.addFighter(heroSpec('long_sword'), new Vector3(), 0, 0, true);
+    const item = f.hands[f.caps.weaponHand!]!;
+    const stick = f.intent;
+    stick.swordStick = true;
+    run(sim, 0.7);
+    stick.aimActive = true;
+    stick.aimSeq++;
+    run(sim, 0.5);
+
+    const axis = () => new Vector3(0, 1, 0).applyQuaternion(item.cache.rot);
+    const tip = () => f.arms.ctrlWorld(item).sub(f.pelvisPos());
+    const swipe = (x: number, y: number, ticks: number) => {
+      const x0 = stick.aimX, y0 = stick.aimY;
+      let prev = tip(), horizontal = Infinity, total = 0, aligned = 0;
+      for (let i = 1; i <= ticks + 18; i++) {
+        const progress = Math.min(1, i / ticks);
+        stick.aimX = x0 + (x - x0) * progress;
+        stick.aimY = y0 + (y - y0) * progress;
+        sim.tick();
+        if (axis().y <= 0) horizontal = Math.min(horizontal, i * DT);
+        const next = tip(), travel = next.clone().sub(prev);
+        prev = next;
+        const blade = axis();
+        travel.addScaledVector(blade, -travel.dot(blade));
+        if (travel.length() < 1.8 * DT) continue;
+        const edge = new Vector3(0, 0, 1).applyQuaternion(item.cache.rot);
+        total += travel.length();
+        aligned += Math.abs(edge.dot(travel));
+      }
+      return { horizontal, alignment: aligned / total };
+    };
+    swipe(0, 1, 9);
+    expect(axis().y).toBeGreaterThan(0.85);
+    expect(swipe(0, -1, 6).horizontal).toBeLessThanOrEqual(0.15);
+    swipe(-1, 0, 8);
+    expect(swipe(0.65, 0.7, 9).alignment).toBeGreaterThan(0.78);
+    expect(swipe(-0.65, -0.7, 9).alignment).toBeGreaterThan(0.78);
+    expect(f.motor.fallCount).toBe(0);
+    sim.dispose();
+  });
+
+  it('при взмахах с места стопы остаются на опоре, во время взмаха можно пойти и остановиться', () => {
+    const sim = newSim();
+    const f = sim.addFighter(heroSpec('long_sword'), new Vector3(), Math.PI / 2, 0, true);
+    f.intent.swordStick = true;
+    run(sim, 0.7);
+    f.intent.aimActive = true;
+    f.intent.aimSeq++;
+    run(sim, 0.5);
+    const feet = f.motor.feet;
+    const left = feet.L.plant.clone(), right = feet.R.plant.clone();
+    for (const x of [-0.9, 0.9, -0.9, 0.9]) {
+      f.intent.aimX = x;
+      run(sim, 0.45);
+      expect(feet.L.plant.distanceTo(left)).toBeLessThan(0.03);
+      expect(feet.R.plant.distanceTo(right)).toBeLessThan(0.03);
+    }
+    const start = f.pelvisPos().clone();
+    setMove(f, 1, 0);
+    run(sim, 0.7);
+    expect(f.pelvisPos().x - start.x).toBeGreaterThan(0.8);
+    release(f);
+    run(sim, 0.7);
+    const stopped = f.pelvisPos().clone();
+    f.intent.aimX = -0.9;
+    run(sim, 0.8);
+    expect(f.pelvisPos().distanceTo(stopped)).toBeLessThan(0.22);
+    sim.dispose();
+  });
+
+  it('удержание сбоку сохраняет сторону кисти при развороте относительно камеры', () => {
+    const sim = newSim();
+    const f = sim.addFighter(heroSpec(), new Vector3(), 0, 0, true);
+    const stick = f.intent;
+    stick.swordStick = true;
+    run(sim, 0.7);
+    stick.aimActive = true;
+    stick.aimSeq++;
+    run(sim, 0.4);
+    stick.aimX = 0.8;
+    run(sim, 0.5);
+    const item = f.hands[f.caps.weaponHand!]!;
+    const sideways = () => f.arms.ctrlWorld(item).sub(f.pelvisPos()).x;
+    expect(sideways()).toBeGreaterThan(0.5);
+    const swings = f.arms.arcsStarted;
+    // Ось экрана оказывается с другой стороны корпуса при неизменном наклоне пальца.
+    stick.aimRX = -1;
+    run(sim, 0.7);
+    expect(sideways()).toBeGreaterThan(0.5);
+    expect(f.arms.arcsStarted).toBe(swings);
+    stick.aimX = 0;
+    run(sim, 0.3);
+    stick.aimX = 0.8;
+    run(sim, 0.5);
+    expect(sideways()).toBeLessThan(-0.5);
+    sim.dispose();
+  });
 
   it('промах: дуга вне досягаемости — свист на пике скорости, без попаданий', () => {
     const sim = newSim(1);
