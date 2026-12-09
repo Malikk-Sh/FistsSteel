@@ -289,10 +289,16 @@ export class App {
     const d = this.save.data;
     const next = Math.min(d.unlocked, 12);
     const started = d.completed.length > 0;
+    const control = d.weapon === 'hammer' ? 'relative' : d.settings.swordControl;
+    const instruction = {
+      analog: 'Коснись площадки меча, чтобы опустить кисть. Веди стик — боец шагнёт и поведёт меч за пальцем.',
+      relative: 'Вторым пальцем веди кисть. Быстрый ход даёт удар.',
+      gestures: 'С мечом проведи вниз для рубящего удара или вбок для бокового. Вверх — замах.',
+    }[control];
     const el = h('div', { class: 'screen menu' },
       h('div', { class: 'brand' },
         h('div', { class: 'title' }, 'FistsSteel'),
-        h('div', { class: 'subtitle' }, `${d.settings.mirrorHud ? 'Правый' : 'Левый'} стик — ходьба. ${d.weapon === 'hammer' || d.settings.freeSwordHand ? 'Вторым пальцем веди кисть. Быстрый ход даёт удар.' : 'С мечом проведи вниз для рубящего удара или вбок для бокового. Вверх — замах.'} «Отбив» — защита.`),
+        h('div', { class: 'subtitle' }, `${d.settings.mirrorHud ? 'Правый' : 'Левый'} стик — ходьба. ${instruction} «Отбив» — защита.`),
       ),
       h('div', { class: 'menu-buttons' },
         button(started ? `Продолжить · бой ${String(next).padStart(2, '0')}` : 'Начать', 'btn accent', () => this.startMission(next)),
@@ -409,6 +415,16 @@ export class App {
       i.addEventListener('pointerdown', (e) => e.stopPropagation());
       return h('label', { class: 'toggle' }, label, i);
     };
+    const sword = h('select');
+    for (const [value, label] of [['analog', 'Свободный стик'], ['relative', 'Только кисть'], ['gestures', 'Удары по жестам']]) {
+      sword.append(h('option', { value }, label));
+    }
+    sword.value = s.swordControl;
+    sword.addEventListener('change', () => {
+      s.swordControl = sword.value as typeof s.swordControl;
+      this.applySettings();
+      this.save.save();
+    });
     const q = h('div', { class: 'seg' });
     for (const [k, l] of [['high', 'Высокое'], ['low', 'Низкое']] as const) {
       const b = button(l, s.quality === k ? 'on' : '', () => {
@@ -431,7 +447,7 @@ export class App {
       rng('Тряска', 0, 1.5, 0.1, () => s.shake, (v) => (s.shake = v)),
       chk('Режим для левшей (зоны и HUD зеркально)', () => s.mirrorHud, (v) => (s.mirrorHud = v)),
       rng('Чувствительность ходьбы', 0.75, 1.4, 0.05, () => s.sensitivity, (v) => (s.sensitivity = v)),
-      chk('Свободное управление кистью с мечом', () => s.freeSwordHand, (v) => (s.freeSwordHand = v)),
+      h('label', { class: 'toggle' }, 'Управление мечом', sword),
       rng('Чувствительность кисти', 0.5, 1.8, 0.05, () => s.bladeSens, (v) => (s.bladeSens = v)),
       rng('Порог свайпа', 20, 28, 1, () => s.swipe, (v) => (s.swipe = v)),
       h('div', { class: 'toggle' }, 'Качество', q),

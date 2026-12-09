@@ -22,7 +22,7 @@ const args = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swif
   page.on('pageerror', (e) => console.log('PAGEERROR', e.message));
   await page.addInitScript((w) => {
     try {
-      localStorage.setItem('inertsiya-klinka.save.v1', JSON.stringify({ version: 1, unlocked: 12, completed: [], weapon: w, weapons: ['long_sword', 'short_sword', 'hammer'], lastMission: 1, tutorialSeen: true, settings: { freeSwordHand: true, quality: 'high', sound: false, hitMarks: true } }));
+      localStorage.setItem('inertsiya-klinka.save.v1', JSON.stringify({ version: 1, unlocked: 12, completed: [], weapon: w, weapons: ['long_sword', 'short_sword', 'hammer'], lastMission: 1, tutorialSeen: true, settings: { swordControl: 'relative', quality: 'high', sound: false, hitMarks: true } }));
     } catch {}
   }, W);
   await page.goto(`http://localhost:4173/?training=${FOE}&arena=${ARENA}${PASSIVE}&capture=1`);

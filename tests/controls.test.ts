@@ -19,6 +19,56 @@ function recStick(): TwoThumb {
 }
 const attacks = (cmds: InputCommand[]) => cmds.filter((c) => c.kind === 'attack').map((c) => (c as { dir: string }).dir);
 
+describe('Свободный стик меча', () => {
+  it('касание опускает меч, отклонение и удержание дают одну и ту же позу, отпускание снимает ввод', () => {
+    const r = rec();
+    r.rightMode = 'analog';
+    r.down({ id: 2, x: 700, y: 210, t: 0 });
+    expect(r.aim.active).toBe(true);
+    r.move({ id: 2, x: 702, y: 211, t: 10 });
+    expect(r.aim.mag).toBe(0);
+    r.move({ id: 2, x: 730, y: 180, t: 80 });
+    const mag = r.aim.mag;
+    expect(mag).toBeGreaterThan(0.5);
+    expect(r.aim.dx).toBeCloseTo(-r.aim.dy);
+    r.consumeAim(1200);
+    expect(r.aim.mag).toBe(mag);
+    r.move({ id: 2, x: 700, y: 210, t: 1230 });
+    expect(r.aim.mag).toBe(0);
+    r.up({ id: 2, x: 700, y: 210, t: 1250 });
+    expect(r.aim.active).toBe(false);
+    expect(r.drain()).toEqual([]);
+  });
+
+  it('у края обратный ход действует сразу, отмена сохраняет независимый стик ног', () => {
+    const r = rec();
+    r.rightMode = 'analog';
+    r.leftHanded = true;
+    r.down({ id: 1, x: 700, y: 180, t: 0 });
+    r.down({ id: 2, x: 140, y: 200, t: 30 });
+    r.move({ id: 2, x: 240, y: 200, t: 90 });
+    expect(r.aim.mag).toBe(1);
+    r.move({ id: 2, x: 225, y: 200, t: 110 });
+    expect(r.aim.mag).toBeLessThan(0.9);
+    r.cancel(2);
+    expect(r.aim.active).toBe(false);
+    expect(r.stick.active).toBe(true);
+    expect(r.drain()).toEqual([]);
+  });
+
+  it('записывает положение, режим ног и нейтральное удержание для повтора', () => {
+    const i = makeIntent();
+    i.swordStick = i.aimActive = i.separateStep = true;
+    i.aimX = -0.61;
+    i.aimY = 0.37;
+    const dest = frameToIntent(intentToFrame(i), makeIntent());
+    expect([dest.swordStick, dest.separateStep, dest.aimX, dest.aimY]).toEqual([true, true, -0.61, 0.37]);
+    i.aimX = i.aimY = 0;
+    expect(frameToIntent(intentToFrame(i), dest).aimActive).toBe(true);
+    expect(frameToIntent({ x: 0, z: 1, m: 0 }, dest).swordStick).toBe(false);
+  });
+});
+
 describe('Заданные удары мечом', () => {
   const point = (x: number, y: number, t = 0) => ({ id: 2, x, y, t });
 

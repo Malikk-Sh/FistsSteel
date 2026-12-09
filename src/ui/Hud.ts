@@ -68,6 +68,7 @@ export class Hud {
   private aimBase: HTMLElement;
   private aimKnob: HTMLElement;
   private aimDir: HTMLElement;
+  private aimCaption: HTMLElement;
   private atk: HTMLElement;
   private atkRing: HTMLElement;
   private atkCaption: HTMLElement;
@@ -164,7 +165,8 @@ export class Hud {
     this.aimDir = h('div', { class: 'dir' });
     this.aimBase = h('div', { class: 'base' });
     this.aimKnob = h('div', { class: 'knob' }, this.aimDir);
-    this.aim = h('div', { id: 'aimstick', class: 'idle hidden' }, this.aimBase, this.aimKnob, h('div', { class: 'cap' }, 'веди кисть · быстрый ход — удар'));
+    this.aimCaption = h('div', { class: 'cap' });
+    this.aim = h('div', { id: 'aimstick', class: 'idle hidden' }, this.aimBase, this.aimKnob, this.aimCaption);
     parent.append(this.root, this.stick, this.atk, this.aim);
   }
 
@@ -271,7 +273,10 @@ export class Hud {
       this.stickKnob.style.top = `${y}px`;
     }
     // правая зона: стик оружия у вооружённого бойца, жесты — у безоружного
-    const stickMode = rec.rightMode === 'stick';
+    const stickMode = rec.hasAimPad;
+    const analog = rec.rightMode === 'analog';
+    const hint = analog ? 'держи и веди меч' : 'веди кисть · быстрый ход — удар';
+    if (this.aimCaption.textContent !== hint) this.aimCaption.textContent = hint;
     this.aim.classList.toggle('hidden', !stickMode);
     this.atk.classList.toggle('gone', stickMode);
     if (stickMode) {
@@ -282,8 +287,8 @@ export class Hud {
         this.aimBase.style.left = `${bx}px`;
         this.aimBase.style.top = `${by}px`;
         // точка — там, где палец: стрелка показывает направление движения кисти
-        this.aimKnob.style.left = `${clampDraw(s.x, 26, W)}px`;
-        this.aimKnob.style.top = `${clampDraw(s.y, 26, Hh)}px`;
+        this.aimKnob.style.left = `${analog ? bx + s.dx * s.mag * 44 : clampDraw(s.x, 26, W)}px`;
+        this.aimKnob.style.top = `${analog ? by + s.dy * s.mag * 44 : clampDraw(s.y, 26, Hh)}px`;
         // стрелка хода: короткая и бледная — прицеливание, длинная и яркая — удар
         this.aimDir.style.opacity = s.mag > 0.05 ? `${0.35 + 0.65 * s.mag}` : '0';
         this.aimDir.style.transform = `rotate(${Math.atan2(s.dy, s.dx)}rad) scaleX(${0.4 + 0.9 * s.mag})`;

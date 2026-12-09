@@ -273,6 +273,13 @@ export class Motor {
       const ty = yawOf(threatDir.x, threatDir.z);
       desiredHeading = approachAngle(this.heading, ty, 3.0 * dt);
     }
+    if (it.swordStick && !it.separateStep && it.aimActive && canMove && f.arms.wState === 'guard' && Math.abs(it.aimX) > 0.08) {
+      // При боковом взмахе разворачиваем бойца за рукой, даже если ногами отдельно задан шаг вбок.
+      const weight = Math.min(1, Math.abs(it.aimX));
+      const x = it.aimRX * it.aimX + it.aimRZ * it.aimY;
+      const z = it.aimRZ * it.aimX - it.aimRX * it.aimY;
+      desiredHeading += wrapAngle(yawOf(x, z) - desiredHeading) * weight;
+    }
     // подбор: тянущийся к предмету боец разворачивается к нему (и при противнике рядом), а если рука не достаёт —
     // делает к нему шаг. «Взять» срабатывает везде, где кнопка доступна: сбоку, сзади, на краю досягаемости
     const reach = f.arms.reachItem;
@@ -386,7 +393,9 @@ export class Motor {
         this.moveVel.lerp(_v3, 1 - Math.exp(-6 * dt));
       }
     }
-    this.heading = approachAngle(this.heading, loc.desiredHeading, 13 * dt);
+    // При смене направления кисть начинает дугу сразу, а таз успевает переставить опорную ногу.
+    const stickTurn = f.intent.swordStick && f.intent.aimActive && !f.intent.separateStep;
+    this.heading = approachAngle(this.heading, loc.desiredHeading, (stickTurn ? 8 : 13) * dt);
 
     // Опора: хотя бы одна рабочая стопа у земли.
     let grounded = 0;

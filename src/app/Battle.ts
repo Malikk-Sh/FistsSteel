@@ -31,6 +31,13 @@ export interface BattleHooks {
 
 const ARENA_RADIUS = 6.5;
 const _v = new THREE.Vector3();
+const ATTACK_HINTS = {
+  analog: ['Веди стик — кисть и корпус следуют за пальцем', 'Удерживай второй стик по центру для удара с места'],
+  stick: ['Веди кисть пальцем. Медленно — прицел, быстро — удар', 'Не отрывая палец, веди обратно — новый удар'],
+  sword: ['Свайп вниз — рубящий удар', 'Свайп влево или вправо — боковой удар'],
+  gesture: ['Тап в зоне удара — удар', 'Свайп вверх / вниз — высокий / низкий удар'],
+};
+
 
 /**
  * Игровая сессия одного боя: фиксированный шаг 60 Гц с накопителем и интерполяцией,
@@ -145,7 +152,9 @@ export class Battle {
     const weapon = this.hero.weaponProfile();
     const sword = weapon?.kind === 'long_sword' || weapon?.kind === 'short_sword';
     const rec = this.input.rec;
-    rec.rightMode = !weapon ? 'gesture' : sword && !this.settings.freeSwordHand ? 'sword' : 'stick';
+    const mode = this.settings.swordControl;
+    rec.rightMode = !weapon ? 'gesture' : !sword || mode === 'relative' ? 'stick' : mode === 'gestures' ? 'sword' : 'analog';
+    rec.aimRadius = rec.rightMode === 'analog' ? 60 / this.settings.bladeSens : 60;
     if (rec.rightMode === 'sword') {
       const yaw = this.hero.motor.heading;
       const m = this.renderer.rig.camera.matrixWorld.elements;
@@ -188,6 +197,8 @@ export class Battle {
     if (s.active && s.mag > 0) it.dir.set(s.dx, 0, s.dy).normalize();
     const armed = !!this.enc.hero.caps.weaponHand;
     it.guidedSword = this.input.rec.rightMode === 'sword';
+    it.swordStick = this.input.rec.rightMode === 'analog';
+    it.separateStep = it.swordStick && s.active;
     // ход пальца за этот тик потребляется один раз; клавиши I/J/K/L — скоростной канал
     const a = this.input.consumeAim(after, DT * 1000);
     const k = armed ? this.input.aimUnit() * (this.settings.bladeSens ?? 1) : 0;
@@ -204,13 +215,25 @@ export class Battle {
     const crl = Math.hypot(cm[0], cm[2]);
     it.aimRX = crl > 1e-6 ? cm[0] / crl : 1;
     it.aimRZ = crl > 1e-6 ? cm[2] / crl : 0;
+    if (it.swordStick && a.active) {
+      const pad = this.input.rec.aim;
+      it.aimX = pad.dx * pad.mag;
+      it.aimY = -pad.dy * pad.mag;
+    }
+    // Правый палец ведёт и бойца. Второй палец (или WASD) может независимо выбрать шаг, включая остановку.
+    if (it.swordStick && it.aimActive && !s.active) {
+      it.mag = 0.82 * Math.hypot(it.aimX, it.aimY);
+      it.active = it.mag > 0;
+      if (it.active) it.dir.set(it.aimRX * it.aimX + it.aimRZ * it.aimY, 0,
+        it.aimRZ * it.aimX - it.aimRX * it.aimY).normalize();
+    }
     // положение камеры: экранный ход цели и движение рабочей точки — в перспективе кадра
     const cpos = this.renderer.rig.camera.position;
     it.aimCam = true;
     it.aimCX = cpos.x;
     it.aimCY = cpos.y;
     it.aimCZ = cpos.z;
-    it.armed = this.input.rec.rightMode !== 'stick' && this.input.armed;
+    it.armed = !this.input.rec.hasAimPad && this.input.armed;
     // одноразовые команды: по одной каждого вида за тик, быстрый тап между тиками не теряется
     for (const c of this.input.drain(this.cmdBuf)) {
       if (c.kind === 'attack') it.attack = c.dir;
@@ -355,7 +378,7 @@ export class Battle {
       out.push(this.framePts[out.length].set(c.x - w, Math.max(c.y, 0.4) + reach * 0.3, c.z));
       out.push(this.framePts[out.length].set(c.x + w, Math.max(c.y, 0.4) + reach * 0.3, c.z));
       // Рубящий начинается над головой. Оставляем место под весь замах ещё до свайпа.
-      const guided = f === hero && this.input.rec.rightMode === 'sword';
+      const guided = f === hero && (this.input.rec.rightMode === 'sword' || this.input.rec.rightMode === 'analog');
       if (guided && f.motor.mode === 'stand') {
         out.push(this.framePts[out.length].set(c.x, c.y + 0.45 + reach, c.z));
       }
@@ -495,19 +518,21 @@ export class Battle {
     this.tutorialT += dt;
     if (tut === 'm1') {
       if (this.tutorialStage === 0) {
-        this.hud.showHint(this.settings.mirrorHud ? 'Правый палец — ходьба' : 'Левый палец — ходьба');
-        if (hero.motor.distance > 1.0) {
+        const analog = this.input.rec.rightMode === 'analog';
+        const walk = this.settings.mirrorHud ? 'Правый палец — ходьба' : 'Левый палец — ходьба';
+        this.hud.showHint(analog ? 'Коснись площадки меча — кисть опустится' : walk);
+        if (analog ? this.input.rec.aim.active : hero.motor.distance > 1.0) {
           this.tutorialStage = 1;
           this.tutorialT = 0;
         }
       } else if (this.tutorialStage === 1) {
-        this.hud.showHint(this.input.rec.rightMode === 'sword' ? 'Свайп вниз — рубящий удар' : hero.caps.weaponHand ? 'Веди кисть пальцем. Медленно — прицел, быстро — удар' : 'Тап в зоне удара — удар');
+        this.hud.showHint(ATTACK_HINTS[this.input.rec.rightMode][0]);
         if (hero.arms.arcsStarted > 0) {
           this.tutorialStage = 2;
           this.tutorialT = 0;
         }
       } else if (this.tutorialStage === 2) {
-        this.hud.showHint(this.input.rec.rightMode === 'sword' ? 'Свайп влево или вправо — боковой удар' : hero.caps.weaponHand ? 'Не отрывая палец, веди обратно — новый удар' : 'Свайп вверх / вниз — высокий / низкий удар');
+        this.hud.showHint(ATTACK_HINTS[this.input.rec.rightMode][1]);
         if (this.tutorialT > 6 || hero.arms.arcsStarted > 1) {
           this.tutorialStage = 3;
           this.tutorialT = 0;

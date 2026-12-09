@@ -72,6 +72,42 @@ describe('Фазы атаки и условия попадания', () => {
     sim.dispose();
   });
 
+  it.each([['long_sword', 'right'], ['short_sword', 'left']] as const)(
+    '%s свободно следует за стиком, опускание и возврат кисти не создают дугу', (kind, side) => {
+      const sim = newSim();
+      const f = sim.addFighter(heroSpec(kind, side), new Vector3(), 0, 0, true);
+      const hand = f.caps.weaponHand!, item = f.hands[hand]!;
+      const w = f.arms;
+      const tip = () => w.ctrlWorld(item).sub(f.rag.seg.chest.cache.pos);
+      f.intent.swordStick = true;
+      run(sim, 0.7);
+      const idle = tip().y;
+      f.intent.aimActive = true;
+      f.intent.aimSeq++;
+      run(sim, 0.5);
+      const low = tip().y;
+      expect(idle - low).toBeGreaterThan(item.profile.reach * 0.7);
+      expect(w.arcsStarted).toBe(0);
+      f.intent.separateStep = true;
+      for (const x of [-1, 1, -1]) {
+        f.intent.aimX = x;
+        run(sim, 0.6);
+        expect(tip().x * x).toBeGreaterThan(item.profile.reach * 0.45);
+      }
+      const swings = w.arcsStarted;
+      expect(swings).toBeGreaterThanOrEqual(2);
+      run(sim, 0.55);
+      f.intent.aimActive = false;
+      f.intent.aimX = 0;
+      run(sim, 0.65);
+      expect(w.arcsStarted).toBe(swings);
+      expect(tip().y).toBeCloseTo(idle, 0);
+      expect(w.cmdStats.accepted).toBe(0);
+      expect(f.motor.fallCount).toBe(0);
+      sim.dispose();
+    },
+  );
+
   it('промах: дуга вне досягаемости — свист на пике скорости, без попаданий', () => {
     const sim = newSim(1);
     const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(), 0, 0, true);

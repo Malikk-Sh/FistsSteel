@@ -56,6 +56,7 @@ export interface AttackTouch {
 }
 
 export type Zone = 'move' | 'attack';
+type RightMode = 'stick' | 'gesture' | 'sword' | 'analog';
 
 /** Ход пальца по площадке оружия между потреблениями. */
 export interface AimTrack {
@@ -131,14 +132,15 @@ export class TwoThumb {
   private readonly postedT = new Map<number, number>();
   /** Сглаженный промежуток между событиями непрерывного хода, мс (частота событий экрана; 0 — ещё не известен). */
   private evMs = 0;
-  private mode: 'stick' | 'gesture' | 'sword' = 'stick';
+  private mode: RightMode = 'stick';
   /** В этом ракурсе боковая ось бойца направлена влево по экрану. */
   flipSwordSides = false;
   private strokeX = 0;
   private strokeY = 0;
 
+  get hasAimPad(): boolean { return this.mode === 'analog' || this.mode === 'stick'; }
   get rightMode() { return this.mode; }
-  set rightMode(value: 'stick' | 'gesture' | 'sword') {
+  set rightMode(value: RightMode) {
     if (value === this.mode) return;
     if (this.attackTouch) this.cancel(this.attackTouch.id);
     else this.releaseAim();
@@ -199,7 +201,7 @@ export class TwoThumb {
       this.strokeX = p.x;
       this.strokeY = p.y;
     }
-    if (this.rightMode === 'stick') {
+    if (this.hasAimPad) {
       // новое касание само по себе удар не запускает: запоминается положение пальца, ход начинается с нуля
       const a = this.aim;
       a.cx = p.x;
@@ -233,7 +235,7 @@ export class TwoThumb {
     if (!a || a.id !== p.id) return;
     a.x = p.x;
     a.y = p.y;
-    if (this.rightMode === 'stick') {
+    if (this.hasAimPad) {
       this.trackAim(p);
       return;
     }
@@ -287,7 +289,7 @@ export class TwoThumb {
       this.swordStroke(a, p);
       return;
     }
-    if (this.rightMode === 'stick' || this.aim.active) {
+    if (this.hasAimPad || this.aim.active) {
       // отпускание: удара нет, уже проведённый ход кисть доводит и останавливается
       if (this.aim.active) this.trackAim(p);
       this.releaseAim(false);
@@ -376,6 +378,15 @@ export class TwoThumb {
     tr.vy += ((ddy * 1000) / dtE - tr.vy) * k;
     tr.lastT = p.t;
     const sp = Math.hypot(tr.vx, tr.vy);
+    if (this.mode === 'analog') {
+      const x = a.x - a.cx, y = a.y - a.cy;
+      const length = Math.hypot(x, y);
+      const dead = 4;
+      a.mag = Math.max(0, Math.min(1, (length - dead) / (R - dead)));
+      a.dx = length > dead ? x / length : 0;
+      a.dy = length > dead ? y / length : 0;
+      return;
+    }
     a.mag = Math.min(1, sp / 700);
     if (sp > 1e-3) {
       a.dx = tr.vx / sp;
@@ -418,7 +429,7 @@ export class TwoThumb {
     tr.dy = 0;
     tr.span = 0;
     // HUD: стрелка хода гаснет у стоящего пальца
-    if (this.aim.active) this.aim.mag = Math.min(1, out.speed / 700);
+    if (this.mode === 'stick' && this.aim.active) this.aim.mag = Math.min(1, out.speed / 700);
     return out;
   }
 
