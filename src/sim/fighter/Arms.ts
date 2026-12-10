@@ -4,7 +4,7 @@ import { clamp, easeInOut, lerp, quatFromBasis, quatFromYaw, smoothstep, wrapAng
 import { ARM_CHAIN, LEG_CHAIN, LimbSide, SegId, otherSide, sideSign } from '../body/skeleton';
 import { makeTwoBoneResult, solveTwoBone } from '../body/ik';
 import { GRIP_FRAME, GRIP_FRAME_INV, Item } from '../items/Item';
-import type { AttackDir } from './Intent';
+import { isFirstStickReplay, type AttackDir } from './Intent';
 import type { Fighter } from './Fighter';
 
 /**
@@ -185,6 +185,10 @@ export class Arms {
   private readonly lastStick = new Vector2();
   private stickSide = 1;
   private stickRoll = 0;
+  /** Последний ход цели по стику в осях корпуса: смещение хвата и поворот запястья. */
+  private readonly stickGripStep = new Vector3();
+  private stickYawStep = 0;
+  private stickPitchStep = 0;
   /** Добавка к отклику привода на быстрый ход, с короткой доводкой после остановки пальца. */
   stickBoost = 0;
   private wristYaw = 0;
@@ -1062,9 +1066,12 @@ export class Arms {
     const held = input.aimActive;
     const x = held ? input.aimX : 0, y = held ? input.aimY : 0;
     const extent = Math.min(1, Math.hypot(x, y));
+    const firstStick = isFirstStickReplay(input);
     const newTouch = this.aimSeqSeen !== input.aimSeq;
     if (!held || newTouch || this.manualAnchor) {
       this.stickBoost = 0;
+      this.stickGripStep.set(0, 0, 0);
+      this.stickYawStep = this.stickPitchStep = 0;
       if (held && this.manualAnchor && this.aimSeqSeen === input.aimSeq) this.lastStick.set(x, y);
       else this.lastStick.set(0, 0);
       this.aimSeqSeen = input.aimSeq;
@@ -1095,14 +1102,18 @@ export class Arms {
 
     const speed = this.manualMoved ? smoothstep(0.18, 0.8, this.handSpeed) : 0;
     const boost = speed * (0.36 + 0.64 * Math.max(0, -this.cmdScreen.y));
-    this.stickBoost = held && !input.legacyStickMode ? Math.max(boost, this.stickBoost * Math.exp(-7 * dt)) : 0;
+    this.stickBoost = held && !firstStick ? Math.max(boost, this.stickBoost * Math.exp(-7 * dt)) : 0;
 
     if (held) {
+      const reach = f.hands[f.caps.weaponHand!]!.profile.reach;
+      const trackTip = this.manualMoved && !input.legacyStickMode;
+      const prevYaw = this.to.yaw, prevPitch = this.to.pitch;
+      if (trackTip) _v18.set(this.to.lat, this.to.up, this.to.fwd);
       const yaw = this.frameYaw();
       const side = Math.cos(yaw) * input.aimRX - Math.sin(yaw) * input.aimRZ;
       const forward = Math.sin(yaw) * input.aimRX + Math.cos(yaw) * input.aimRZ;
       // Сторона хвата фиксируется на взмах: обход противника другим стиком не перебрасывает кисть.
-      if ((newTouch || extent < 0.08 || input.legacyStickMode) && Math.abs(side) > 0.2) this.stickSide = Math.sign(side);
+      if ((newTouch || extent < 0.08 || firstStick) && Math.abs(side) > 0.2) this.stickSide = Math.sign(side);
       const walkingStick = input.legacyStickMode === 'walk';
       const lateral = x * (walkingStick ? side : this.stickSide);
       this.to.lat = out * 0.18 + lateral * 0.40;
@@ -1119,7 +1130,13 @@ export class Arms {
       const floorPitch = Math.asin(clamp((0.12 - height) / f.hands[hand]!.profile.activeB.y, -1, 1));
       this.to.pitch = Math.max(floorPitch, -0.43 + Math.abs(x) * 0.52 + y * (y > 0 ? 1.85 : 0.5));
       this.to.horiz = Math.abs(x);
-      if (this.manualMoved && !input.legacyStickMode) this.aimStickEdge(dt, f.hands[hand]!.profile.reach);
+      if (trackTip) {
+        this.stickGripStep.set(this.to.lat, this.to.up, this.to.fwd).sub(_v18);
+        if (f.motor.mode === 'crawl') this.stickGripStep.y *= clamp(f.rag.seg.chest.cache.pos.y / 1.33, 0.15, 1);
+        this.stickYawStep = wrapAngle(this.to.yaw - prevYaw);
+        this.stickPitchStep = this.to.pitch - prevPitch;
+      }
+      if (this.manualMoved && !firstStick) this.aimStickEdge(dt, reach);
       this.chestLean = 0.06 + extent * 0.14 - y * 0.13;
       this.crouchWant = 0.04 + Math.max(0, -y) * 0.14;
       f.motor.twist = lerp(f.motor.twist, lateral * 0.65, 1 - Math.exp(-13 * dt));
@@ -1309,8 +1326,8 @@ export class Arms {
 
   /**
    * Эпизод режущего движения: быстрый ход пальца, двигающий цель, и разгон рабочей точки вдоль команды.
-   * Скорость — собственная: перенос и поворот корпуса (курс) вычтены, проекция — на экранные оси хода пальца.
-   * Дуга начинается, только когда рабочая точка на экране действительно пошла по направлению взмаха:
+   * При свободном стике ход измеряется в системе корпуса, при относительном ведении кисти — в осях экрана.
+   * Дуга начинается, только когда рабочая точка действительно пошла по заданному направлению:
    * проседание у предела руки, ход в глубину, поворот корпуса и камеры, повторное касание и дрожание пальца
    * дуги не дают. Разворот хода — новая дуга после нового разгона, в том числе при смене курса на ходу.
    */
@@ -1324,6 +1341,7 @@ export class Arms {
     const canSwing = f.motor.mode === 'stand' || (f.intent.swordStick && f.motor.mode === 'crawl');
     // рабочая точка: конец клинка, у молота — центр головки (та же точка, по которой измеряется разгон)
     const P = this.ctrlWorld(item, _v26);
+    const bodyStroke = f.intent.swordStick && !f.intent.legacyStickMode;
     const yaw = this.frameYaw();
     let sp = 0, along = 0, across = 0;
     if (t - this.prevEpisodeT > dt * 1.5 + 1e-6 || this.prevEpisodeItem !== item.id) this.prevLocalTipOk = false;
@@ -1331,20 +1349,34 @@ export class Arms {
     this.prevEpisodeItem = item.id;
     if (this.prevLocalTipOk) {
       // где была бы точка, если бы её нёс только корпус: перенос начала осей и поворот курса вокруг него
-      // В свободном стике поворот корпуса входит в управляемую дугу. Перенос от шага по-прежнему вычитается.
-      const dyaw = f.intent.swordStick ? 0 : wrapAngle(yaw - this.prevFrameYaw);
+      // Первые два формата записывали поворот курса как часть взмаха.
+      const dyaw = f.intent.swordStick && !bodyStroke ? 0 : wrapAngle(yaw - this.prevFrameYaw);
       const c = Math.cos(dyaw), s = Math.sin(dyaw);
       const rx = this.prevLocalTip.x - this.prevOrigin.x, rz = this.prevLocalTip.z - this.prevOrigin.z;
       const ex = this.frameOrigin.x + rx * c + rz * s, ez = this.frameOrigin.z - rx * s + rz * c;
       const inv = 1 / Math.max(dt, 1e-4);
       const vx = (P.x - ex) * inv, vy = (P.y - this.prevLocalTip.y) * inv, vz = (P.z - ez) * inv;
       sp = Math.hypot(vx, vy, vz);
-      // экранная скорость в осях хода пальца (в перспективе кадра)
-      this.updateScreen();
-      const sv = this.scrStep(P, _v8b.set(vx, vy, vz), _s3);
-      const u = this.strokeDir.lengthSq() > 0.5 ? this.strokeDir : this.cmdScreen;
-      along = sv.x * u.x + sv.y * u.y;
-      across = Math.abs(sv.y * u.x - sv.x * u.y);
+      const velocity = _v8b.set(vx, vy, vz);
+      if (bodyStroke) {
+        // Рука может вести клинок в глубину кадра. Сверяем физический ход с тем, куда стик повёл цель.
+        const inverseYaw = quatFromYaw(-yaw, _q1);
+        velocity.applyQuaternion(inverseYaw);
+        const blade = _v18.set(0, 1, 0).applyQuaternion(item.cache.rot).applyQuaternion(inverseYaw);
+        const pitchAxis = _v19.set(Math.cos(this.cur.yaw), 0, -Math.sin(this.cur.yaw));
+        // Касательная берётся у физического клинка: кисть могла опередить его или встретить препятствие.
+        const tangent = _v11.copy(this.stickGripStep);
+        tangent.addScaledVector(_v13.crossVectors(_UP, blade), item.profile.reach * this.stickYawStep);
+        tangent.addScaledVector(_v13.crossVectors(blade, pitchAxis), item.profile.reach * this.stickPitchStep);
+        along = velocity.dot(tangent.normalize());
+        across = Math.sqrt(Math.max(0, sp * sp - along * along));
+      } else {
+        this.updateScreen();
+        const sv = this.scrStep(P, velocity, _s3);
+        const u = this.strokeDir.lengthSq() > 0.5 ? this.strokeDir : this.cmdScreen;
+        along = sv.x * u.x + sv.y * u.y;
+        across = Math.abs(sv.y * u.x - sv.x * u.y);
+      }
     }
     this.prevFrameYaw = yaw;
     this.prevLocalTip.copy(P);
@@ -1378,8 +1410,8 @@ export class Arms {
       this.episodeArmed = true;
       this.inEpisode = false;
     }
-    const scr = Math.hypot(along, across);
-    const realStroke = along > MANUAL.arcSpeed * ag && along >= MANUAL.arcAlong * scr && this.strokeAlong >= MANUAL.arcTravel;
+    const strokeSpeed = Math.hypot(along, across);
+    const realStroke = along > MANUAL.arcSpeed * ag && along >= MANUAL.arcAlong * strokeSpeed && this.strokeAlong >= MANUAL.arcTravel;
     if (!intent || !canSwing) this.inEpisode = false;
     else if (this.episodeArmed && realStroke) {
       this.episodeArmed = false;
@@ -1447,7 +1479,7 @@ export class Arms {
     _d.set(Math.sin(p.yaw) * cp, Math.sin(p.pitch), Math.cos(p.yaw) * cp).applyQuaternion(R).normalize();
     // нормаль плоскости
     _n.set(Math.cos(p.yaw), 0, -Math.sin(p.yaw)).applyQuaternion(R);
-    if (this.manualDrive && f.intent.swordStick && !f.intent.legacyStickMode) {
+    if (this.manualDrive && f.intent.swordStick && !isFirstStickReplay(f.intent)) {
       // Базис касательной остаётся определён и у вертикального клинка.
       _e.crossVectors(_d, _n);
       _n.multiplyScalar(Math.cos(this.stickRoll)).addScaledVector(_e, Math.sin(this.stickRoll));

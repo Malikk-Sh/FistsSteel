@@ -179,6 +179,49 @@ describe('Фазы атаки и условия попадания', () => {
     sim.dispose();
   });
 
+  it.each([Math.PI / 2, -Math.PI / 2])('взмах в глубину кадра даёт одну дугу, курс %s', (yaw) => {
+    const sim = newSim(7);
+    const f = sim.addFighter(heroSpec(), new Vector3(-1.4, 0, 0.3), yaw, 0, true);
+    const stick = f.intent;
+    stick.swordStick = true;
+    run(sim, 0.8);
+    stick.aimActive = true;
+    stick.aimSeq++;
+    stick.aimCam = true;
+    stick.aimCX = -0.6;
+    stick.aimCY = 4.5;
+    stick.aimCZ = 5.8;
+    run(sim, 0.5);
+    // Полный взмах сверху, уход в сторону и короткие обратные ходы поперёк курса.
+    for (const [x, y, ticks] of [[0, 0.88, 8], [0, -0.88, 6], [-0.88, 0, 8], [0.88, 0, 8],
+      [-0.88, 0, 8], [0, 0, 8], [0.45, 0, 5], [-0.45, 0, 5], [0.45, 0, 5]]) {
+      const before = f.arms.arcsStarted;
+      const x0 = stick.aimX, y0 = stick.aimY;
+      for (let i = 1; i <= ticks; i++) {
+        stick.aimX = x0 + (x - x0) * i / ticks;
+        stick.aimY = y0 + (y - y0) * i / ticks;
+        sim.tick();
+      }
+      run(sim, 0.5);
+      expect(f.arms.arcsStarted).toBe(before + 1);
+    }
+    const beforeWalk = f.arms.arcsStarted;
+    setMove(f, 0, -1, 0.77);
+    run(sim, 0.55);
+    release(f);
+    run(sim, 0.8);
+    expect(f.arms.arcsStarted).toBe(beforeWalk);
+    const feet = f.motor.feet;
+    const left = feet.L.plant.clone(), right = feet.R.plant.clone();
+    for (const y of [0.9, -0.9, 0]) {
+      stick.aimY = y;
+      run(sim, 0.5);
+      expect(feet.L.plant.distanceTo(left)).toBeLessThan(0.01);
+      expect(feet.R.plant.distanceTo(right)).toBeLessThan(0.01);
+    }
+    sim.dispose();
+  });
+
   it('удержание сбоку сохраняет сторону кисти при развороте относительно камеры', () => {
     const sim = newSim();
     const f = sim.addFighter(heroSpec(), new Vector3(), 0, 0, true);

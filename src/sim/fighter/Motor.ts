@@ -10,6 +10,7 @@ import { BodyCache } from '../physics';
 import { LEG_CHAIN, LimbSide, SegId, sideSign } from '../body/skeleton';
 import { makeTwoBoneResult, solveTwoBone } from '../body/ik';
 import type { Fighter } from './Fighter';
+import { isFirstStickReplay } from './Intent';
 
 export type MotorMode = 'stand' | 'fallen' | 'getup' | 'crawl' | 'down';
 
@@ -376,7 +377,7 @@ export class Motor {
     if (_v1.length() > maxDv) _v1.setLength(maxDv);
     this.moveVel.add(_v1);
     if (f.arms.slowFactor < 1) this.moveVel.multiplyScalar(1 - (1 - f.arms.slowFactor) * 0.15);
-    const holdStance = f.intent.swordStick && !f.intent.legacyStickMode && f.intent.aimActive && this.wantVel.lengthSq() < 1e-4;
+    const holdStance = f.intent.swordStick && !isFirstStickReplay(f.intent) && f.intent.aimActive && this.wantVel.lengthSq() < 1e-4;
     // В покое корпус держится над опорой: таз мягко возвращается к центру стоп.
     if (!hop && this.wantVel.lengthSq() < 1e-4 && this.moveVel.lengthSq() < 0.09) {
       let n = 0;
@@ -449,7 +450,14 @@ export class Motor {
     };
     const kicking = f.arms.kickActive;
     const swinging = this.feet.L.swing || this.feet.R.swing;
-    if (!swinging && !kicking) {
+    // Стоящий боец может перенести вес внутри опоры, не начиная новый шаг за каждым взмахом.
+    const midX = (this.feet.L.plant.x + this.feet.R.plant.x) * 0.5;
+    const midZ = (this.feet.L.plant.z + this.feet.R.plant.z) * 0.5;
+    const span = _v1.subVectors(this.feet.L.plant, this.feet.R.plant);
+    const balanced = holdStance && !f.intent.legacyStickMode && speed < 0.5
+      && Math.hypot(p.x - midX, p.z - midZ) < 0.22
+      && span.dot(left) > 0 && span.lengthSq() < f.sk.legLen ** 2;
+    if (!swinging && !kicking && !balanced) {
       let best: Foot | null = null;
       let bestErr = 0;
       for (const s of ['L', 'R'] as LimbSide[]) {
