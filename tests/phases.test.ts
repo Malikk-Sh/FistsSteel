@@ -5,6 +5,7 @@ import { Encounter } from '../src/sim/encounter/Encounter';
 import { AIBrain } from '../src/sim/ai/AIBrain';
 import { ATTACK_BUFFER } from '../src/sim/fighter/Arms';
 import { DT } from '../src/sim/constants';
+import { layDown } from '../src/sim/bench/layDown';
 import type { SegId } from '../src/sim/body/skeleton';
 
 beforeAll(async () => {
@@ -149,6 +150,50 @@ describe('Фазы атаки и условия попадания', () => {
     expect(f.motor.fallCount).toBe(0);
     sim.dispose();
   });
+
+  it.each([['back', 1.7], ['side', 1.3], ['back', 3.8]] as const)(
+    'рубящий проходит по низкой линии в позе %s на дистанции %s', (pose, distance) => {
+      const sim = newSim(7);
+      const hero = sim.addFighter(heroSpec(), new Vector3(), 0, 0, true);
+      const sword = hero.hands[hero.caps.weaponHand!]!;
+      const stick = hero.intent;
+      stick.swordStick = true;
+      run(sim, 1.08);
+      const pos = new Vector3(0, 0, distance);
+      const foe = addDummy(sim, pos);
+      layDown(foe, pose, pos, Math.PI / 2, sim.arena.radius);
+      foe.motor.noGetup = true;
+      stick.aimActive = true;
+      stick.aimSeq++;
+      run(sim, 0.53);
+      for (let i = 1; i <= 9; i++) {
+        stick.aimY = 0.9 * i / 9;
+        sim.tick();
+      }
+      run(sim, 0.47);
+      const arcs = hero.arms.arcsStarted;
+      let reachedLow = false, cutBeforeFloor = false, touchedGround = false;
+      for (let i = 1; i <= 27; i++) {
+        if (i <= 6) {
+          stick.aimY = 0.9 - 1.8 * i / 6;
+          stick.aimX = i % 2 ? 0.1 : -0.09;
+        }
+        sim.tick();
+        if (sword.tip.y < 0.4) {
+          const axis = new Vector3(0, 1, 0).applyQuaternion(sword.cache.rot);
+          reachedLow ||= axis.y < -0.68 && hero.arms.manualCut;
+        }
+        if (!touchedGround) {
+          cutBeforeFloor ||= sim.events.some(e => e.type === 'hit' && e.by === hero.id && e.fighter === foe.id && !!e.cut);
+        }
+        touchedGround ||= sword.colliders.some(c => sim.pw.touchesGround(c));
+      }
+      expect(hero.arms.arcsStarted).toBe(arcs + 1);
+      expect(reachedLow).toBe(true);
+      expect(cutBeforeFloor).toBe(distance < 2);
+      sim.dispose();
+    },
+  );
 
   it('при взмахах с места стопы остаются на опоре, во время взмаха можно пойти и остановиться', () => {
     const sim = newSim();

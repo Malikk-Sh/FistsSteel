@@ -20,37 +20,45 @@ function recStick(): TwoThumb {
 const attacks = (cmds: InputCommand[]) => cmds.filter((c) => c.kind === 'attack').map((c) => (c as { dir: string }).dir);
 
 describe('Свободный стик меча', () => {
-  it('касание опускает меч, отклонение и удержание дают одну и ту же позу, отпускание снимает ввод', () => {
+  it('центр фиксирован при касании, отклонении и возвращении пальца', () => {
     const r = rec();
     r.rightMode = 'analog';
-    r.down({ id: 2, x: 700, y: 210, t: 0 });
+    const x = r.fixedAimX, y = r.fixedAimY;
+    expect(r.down({ id: 2, x: x + 120, y, t: 0 })).toBe(null);
+    r.down({ id: 2, x, y, t: 10 });
     expect(r.aim.active).toBe(true);
-    r.move({ id: 2, x: 702, y: 211, t: 10 });
+    r.move({ id: 2, x: x + 2, y: y + 1, t: 20 });
     expect(r.aim.mag).toBe(0);
-    r.move({ id: 2, x: 730, y: 180, t: 80 });
+    r.move({ id: 2, x: x + 35, y: y - 35, t: 80 });
     const mag = r.aim.mag;
     expect(mag).toBeGreaterThan(0.5);
     expect(r.aim.dx).toBeCloseTo(-r.aim.dy);
     r.consumeAim(1200);
     expect(r.aim.mag).toBe(mag);
-    r.move({ id: 2, x: 700, y: 210, t: 1230 });
+    r.move({ id: 2, x: x + 150, y, t: 1210 });
+    expect([r.aim.cx, r.aim.cy, r.aim.mag]).toEqual([x, y, 1]);
+    r.move({ id: 2, x, y, t: 1230 });
     expect(r.aim.mag).toBe(0);
-    r.up({ id: 2, x: 700, y: 210, t: 1250 });
+    r.up({ id: 2, x, y, t: 1250 });
     expect(r.aim.active).toBe(false);
     expect(r.drain()).toEqual([]);
   });
 
-  it('у края обратный ход действует сразу, отмена сохраняет независимый стик ног', () => {
+  it('зеркальный стик сохраняет сторону за краем, отмена сохраняет независимый стик ног', () => {
     const r = rec();
     r.rightMode = 'analog';
     r.leftHanded = true;
+    const x = r.fixedAimX, y = r.fixedAimY;
     r.down({ id: 1, x: 700, y: 180, t: 0 });
-    r.down({ id: 2, x: 140, y: 200, t: 30 });
-    r.move({ id: 2, x: 240, y: 200, t: 90 });
-    expect(r.aim.mag).toBe(1);
-    r.move({ id: 2, x: 225, y: 200, t: 110 });
+    r.down({ id: 2, x: x + 36, y, t: 30 });
+    expect(r.aimSpeedAt(30)).toBe(0);
+    r.move({ id: 2, x: x + 160, y, t: 90 });
+    expect([r.aim.dx, r.aim.mag]).toEqual([1, 1]);
+    r.move({ id: 2, x: x + 85, y, t: 110 });
+    expect([r.aim.dx, r.aim.mag]).toEqual([1, 1]);
+    r.move({ id: 2, x: x + 40, y, t: 120 });
     expect(r.aim.mag).toBeLessThan(0.9);
-    r.cancel(2);
+    r.setViewport(900, 420);
     expect(r.aim.active).toBe(false);
     expect(r.stick.active).toBe(true);
     expect(r.drain()).toEqual([]);
@@ -62,12 +70,14 @@ describe('Свободный стик меча', () => {
     i.aimX = -0.61;
     i.aimY = 0.37;
     const frame = intentToFrame(i);
-    expect(frame.fs).toBe(3);
+    expect(frame.fs).toBe(4);
     const dest = frameToIntent(frame, makeIntent());
     expect([dest.swordStick, dest.legacyStickMode, dest.aimX, dest.aimY]).toEqual([true, null, -0.61, 0.37]);
-    const previous = { ...frame, fs: 2 as const };
-    expect(frameToIntent(previous, dest).legacyStickMode).toBe('screenArc');
-    expect(intentToFrame(dest)).toEqual(previous);
+    for (const [fs, mode] of [[2, 'screenArc'], [3, 'bodyArc']] as const) {
+      const previous = { ...frame, fs };
+      expect(frameToIntent(previous, dest).legacyStickMode).toBe(mode);
+      expect(intentToFrame(dest)).toEqual(previous);
+    }
     for (const ls of [undefined, 1] as const) {
       const legacy = { ...frame, fs: 1 as const, ls };
       expect(frameToIntent(legacy, dest).legacyStickMode).toBe(ls ? 'planted' : 'walk');

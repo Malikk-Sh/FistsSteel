@@ -151,6 +151,15 @@ export class TwoThumb {
   }
 
   aimRadius = 60;
+
+  get fixedAimX(): number {
+    const inset = Math.min(196, this.width * 0.26);
+    return this.leftHanded ? inset : this.width - inset;
+  }
+
+  get fixedAimY(): number {
+    return Math.max(this.height * 0.5, this.height - 150);
+  }
   /** Сглаженный интервал кадров игры, мс (события касания приходят с частотой кадров). */
   frameMs = 1000 / 60;
   moveId: number | null = null;
@@ -162,8 +171,12 @@ export class TwoThumb {
   lastAttack: { dir: AttackDir; t: number } | null = null;
 
   setViewport(w: number, h: number): void {
-    this.width = Math.max(1, w);
-    this.height = Math.max(1, h);
+    const width = Math.max(1, w), height = Math.max(1, h);
+    if (this.mode === 'analog' && (width !== this.width || height !== this.height) && this.attackTouch) {
+      this.cancel(this.attackTouch.id);
+    }
+    this.width = width;
+    this.height = height;
   }
 
   /** Зона по экранной точке. Граница — середина экрана. */
@@ -196,6 +209,7 @@ export class TwoThumb {
       return 'move';
     }
     if (this.attackTouch) return null;
+    if (this.mode === 'analog' && Math.hypot(p.x - this.fixedAimX, p.y - this.fixedAimY) > Math.max(56, this.aimRadius) + 18) return null;
     this.attackTouch = { id: p.id, sx: p.x, sy: p.y, x: p.x, y: p.y, t0: p.t, confirmed: false, dir: null };
     if (this.mode === 'sword') {
       this.strokeX = p.x;
@@ -204,14 +218,15 @@ export class TwoThumb {
     if (this.hasAimPad) {
       // новое касание само по себе удар не запускает: запоминается положение пальца, ход начинается с нуля
       const a = this.aim;
-      a.cx = p.x;
-      a.cy = p.y;
+      a.cx = this.mode === 'analog' ? this.fixedAimX : p.x;
+      a.cy = this.mode === 'analog' ? this.fixedAimY : p.y;
       a.x = p.x;
       a.y = p.y;
       a.active = true;
       a.mag = 0;
       a.dx = 0;
       a.dy = 0;
+      if (this.mode === 'analog') this.recomputeAim();
       const tr = this.track;
       tr.dx = 0;
       tr.dy = 0;
@@ -351,14 +366,17 @@ export class TwoThumb {
     const ddy = p.y - a.y;
     a.x = p.x;
     a.y = p.y;
-    // нарисованное основание плывёт за далёким пальцем (на управление не влияет)
-    const R = this.aimRadius;
-    const ox = a.x - a.cx, oy = a.y - a.cy;
-    const ol = Math.hypot(ox, oy);
-    if (ol > R) {
-      const k = (ol - R) / ol;
-      a.cx += ox * k;
-      a.cy += oy * k;
+    if (this.mode === 'analog') {
+      this.recomputeAim();
+    } else {
+      // В относительном режиме кольцо следует за пальцем, ввод считается по его смещению.
+      const ox = a.x - a.cx, oy = a.y - a.cy;
+      const length = Math.hypot(ox, oy);
+      if (length > this.aimRadius) {
+        const shift = (length - this.aimRadius) / length;
+        a.cx += ox * shift;
+        a.cy += oy * shift;
+      }
     }
     if (ddx === 0 && ddy === 0) return;
     const tr = this.track;
@@ -377,21 +395,25 @@ export class TwoThumb {
     tr.vx += ((ddx * 1000) / dtE - tr.vx) * k;
     tr.vy += ((ddy * 1000) / dtE - tr.vy) * k;
     tr.lastT = p.t;
+    if (this.mode === 'analog') return;
     const sp = Math.hypot(tr.vx, tr.vy);
-    if (this.mode === 'analog') {
-      const x = a.x - a.cx, y = a.y - a.cy;
-      const length = Math.hypot(x, y);
-      const dead = 4;
-      a.mag = Math.max(0, Math.min(1, (length - dead) / (R - dead)));
-      a.dx = length > dead ? x / length : 0;
-      a.dy = length > dead ? y / length : 0;
-      return;
-    }
     a.mag = Math.min(1, sp / 700);
     if (sp > 1e-3) {
       a.dx = tr.vx / sp;
       a.dy = tr.vy / sp;
     }
+  }
+
+  private recomputeAim(): void {
+    const a = this.aim;
+    a.cx = this.fixedAimX;
+    a.cy = this.fixedAimY;
+    const x = a.x - a.cx, y = a.y - a.cy;
+    const length = Math.hypot(x, y);
+    const dead = 4;
+    a.mag = Math.max(0, Math.min(1, (length - dead) / (this.aimRadius - dead)));
+    a.dx = length > dead ? x / length : 0;
+    a.dy = length > dead ? y / length : 0;
   }
 
   /** Сглаженная скорость пальца к моменту now (мс): стоящий палец быстро даёт ноль. */
