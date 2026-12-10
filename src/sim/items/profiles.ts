@@ -243,7 +243,6 @@ export const ITEM_PROFILES: Record<ItemKind, ItemProfile> = {
   },
 };
 
-export const WEAPON_KINDS: ItemKind[] = ['long_sword', 'short_sword', 'hammer'];
 
 export type ArmorKind = 'chest_plate' | 'pauldron';
 export interface ArmorProfile {

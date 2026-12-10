@@ -283,7 +283,8 @@ export class Hud {
       const s = rec.aim;
       if (s.active) {
         this.aim.classList.remove('idle');
-        const bx = clampDraw(s.cx, 62, W), by = clampDraw(s.cy, 62, Hh);
+        const bx = analog ? rec.fixedAimX : clampDraw(s.cx, 62, W);
+        const by = analog ? rec.fixedAimY : clampDraw(s.cy, 62, Hh);
         this.aimBase.style.left = `${bx}px`;
         this.aimBase.style.top = `${by}px`;
         // точка — там, где палец: стрелка показывает направление движения кисти
@@ -294,8 +295,8 @@ export class Hud {
         this.aimDir.style.transform = `rotate(${Math.atan2(s.dy, s.dx)}rad) scaleX(${0.4 + 0.9 * s.mag})`;
       } else {
         this.aim.classList.add('idle');
-        const x = this.mirror ? 150 : W - 196;
-        const y = Hh - 150;
+        const x = analog ? rec.fixedAimX : this.mirror ? 150 : W - 196;
+        const y = analog ? rec.fixedAimY : Hh - 150;
         this.aimBase.style.left = `${x}px`;
         this.aimBase.style.top = `${y}px`;
         this.aimKnob.style.left = `${x}px`;

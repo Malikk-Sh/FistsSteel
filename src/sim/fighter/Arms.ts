@@ -1064,7 +1064,13 @@ export class Arms {
   private updateSwordStick(dt: number, t: number, out: number): void {
     const f = this.f, input = f.intent;
     const held = input.aimActive;
-    const x = held ? input.aimX : 0, y = held ? input.aimY : 0;
+    const hand = f.caps.weaponHand!;
+    const blade = f.hands[hand]!;
+    const fixedStick = !input.legacyStickMode;
+    const steepCut = fixedStick && blade.profile.kind === 'long_sword' && f.motor.mode === 'stand';
+    const rawX = held ? input.aimX : 0, y = held ? input.aimY : 0;
+    // У прямого хода гасим дрожание поперёк оси. Заметная диагональ остаётся свободной.
+    const x = steepCut ? rawX * smoothstep(0.10, 0.25, Math.abs(rawX)) : rawX;
     const extent = Math.min(1, Math.hypot(x, y));
     const firstStick = isFirstStickReplay(input);
     const newTouch = this.aimSeqSeen !== input.aimSeq;
@@ -1072,7 +1078,7 @@ export class Arms {
       this.stickBoost = 0;
       this.stickGripStep.set(0, 0, 0);
       this.stickYawStep = this.stickPitchStep = 0;
-      if (held && this.manualAnchor && this.aimSeqSeen === input.aimSeq) this.lastStick.set(x, y);
+      if (held && (fixedStick || (this.manualAnchor && !newTouch))) this.lastStick.set(x, y);
       else this.lastStick.set(0, 0);
       this.aimSeqSeen = input.aimSeq;
       this.manualAnchor = false;
@@ -1105,8 +1111,8 @@ export class Arms {
     this.stickBoost = held && !firstStick ? Math.max(boost, this.stickBoost * Math.exp(-7 * dt)) : 0;
 
     if (held) {
-      const reach = f.hands[f.caps.weaponHand!]!.profile.reach;
-      const trackTip = this.manualMoved && !input.legacyStickMode;
+      const reach = blade.profile.reach;
+      const trackTip = this.manualMoved && !firstStick && input.legacyStickMode !== 'screenArc';
       const prevYaw = this.to.yaw, prevPitch = this.to.pitch;
       if (trackTip) _v18.set(this.to.lat, this.to.up, this.to.fwd);
       const yaw = this.frameYaw();
@@ -1124,11 +1130,26 @@ export class Arms {
       const turn = Math.atan2(turnSide * Math.sign(x), forward * Math.sign(x));
       const sweep = walkingStick ? Math.abs(x) * clamp(turn, -1.32, 1.32) : lateral * 1.25;
       this.to.yaw = out * 0.10 * (1 - extent) + sweep;
-      const hand = f.caps.weaponHand!;
       const wristY = f.rag.seg[ARM_CHAIN[hand][2]].cache.pos.y;
-      const height = Math.min(wristY, this.to.up - f.motor.crouch * 0.6);
-      const floorPitch = Math.asin(clamp((0.12 - height) / f.hands[hand]!.profile.activeB.y, -1, 1));
+      const baseHeight = Math.min(wristY, this.to.up - f.motor.crouch * 0.6);
+      const floorPitch = Math.asin(clamp((0.12 - baseHeight) / blade.profile.activeB.y, -1, 1));
       this.to.pitch = Math.max(floorPitch, -0.43 + Math.abs(x) * 0.52 + y * (y > 0 ? 1.85 : 0.5));
+      if (steepCut) {
+        const inPlane = 1 - smoothstep(0.16, 0.68, Math.abs(x));
+        const low = smoothstep(0.05, 0.86, -y) * inPlane;
+        const liftGrip = smoothstep(-0.2, 0.68, -y) * inPlane;
+        // Кисть выходит вперёд и вверх раньше острия, чтобы хват оставался над низкой целью.
+        const endGripY = 1.86;
+        const endPitch = Math.asin((0.23 - endGripY) / reach);
+        this.to.up = lerp(this.to.up, endGripY + f.motor.crouch * 0.6, liftGrip);
+        this.to.fwd = lerp(this.to.fwd, 0.40, liftGrip);
+        this.to.pitch = lerp(this.to.pitch, endPitch, low);
+        if (t - this.weakMoveAt > MANUAL.intentWindow) {
+          // После доводки держим острие над полом по фактической высоте хвата.
+          const clearance = Math.asin(clamp((0.10 - wristY) / reach, -1, 1));
+          this.to.pitch = lerp(this.to.pitch, Math.max(this.to.pitch, clearance), low);
+        }
+      }
       this.to.horiz = Math.abs(x);
       if (trackTip) {
         this.stickGripStep.set(this.to.lat, this.to.up, this.to.fwd).sub(_v18);
@@ -1341,7 +1362,7 @@ export class Arms {
     const canSwing = f.motor.mode === 'stand' || (f.intent.swordStick && f.motor.mode === 'crawl');
     // рабочая точка: конец клинка, у молота — центр головки (та же точка, по которой измеряется разгон)
     const P = this.ctrlWorld(item, _v26);
-    const bodyStroke = f.intent.swordStick && !f.intent.legacyStickMode;
+    const bodyStroke = f.intent.swordStick && !isFirstStickReplay(f.intent) && f.intent.legacyStickMode !== 'screenArc';
     const yaw = this.frameYaw();
     let sp = 0, along = 0, across = 0;
     if (t - this.prevEpisodeT > dt * 1.5 + 1e-6 || this.prevEpisodeItem !== item.id) this.prevLocalTipOk = false;

@@ -7,23 +7,13 @@ import { Battle, BattleConfig } from './Battle';
 import { MISSIONS, missionById } from '../sim/encounter/missions';
 import { ARENA_THEMES, ArenaId } from '../render/arenas';
 import { button, h } from '../ui/dom';
-import { ITEM_PROFILES, ItemKind, WEAPON_KINDS } from '../sim/items/profiles';
+import { ITEM_PROFILES, ItemKind } from '../sim/items/profiles';
 import { Behavior, BEHAVIORS, FighterSpec, Resilience } from '../sim/fighter/profiles';
 import { Simulation } from '../sim/Simulation';
 import { DT } from '../sim/constants';
 import { LimbSide, SegId } from '../sim/body/skeleton';
 
 type Screen = 'menu' | 'missions' | 'weapons' | 'training' | 'settings' | 'battle';
-
-const WEAPON_STATS: Record<string, { reach: number; inertia: number; type: string }> = {
-  long_sword: { reach: 0.95, inertia: 0.55, type: 'Рубящий' },
-  short_sword: { reach: 0.55, inertia: 0.3, type: 'Рубящий, быстрый возврат' },
-  hammer: { reach: 0.75, inertia: 1.0, type: 'Дробящий, толчок' },
-};
-const UNLOCK_TEXT: Record<string, string> = {
-  short_sword: 'Откроется после победы в бою 04',
-  hammer: 'Откроется после победы в бою 07',
-};
 
 export interface TrainingConfig {
   behavior: Behavior;
@@ -121,7 +111,7 @@ export class App {
       if (ar === 'yard' || ar === 'foundry' || ar === 'terrace') c.arena = ar;
       c.passive = this.params.get('passive') === '1';
       const foeW = this.params.get('foe');
-      if (foeW !== null) c.right = (foeW || '') as ItemKind | '';
+      if (foeW !== null) c.right = foeW === 'long_sword' || foeW === 'round_shield' ? foeW : '';
       c.heroDominant = this.urlHeroHand();
       this.startTraining();
     } else this.showMenu();
@@ -289,9 +279,9 @@ export class App {
     const d = this.save.data;
     const next = Math.min(d.unlocked, 12);
     const started = d.completed.length > 0;
-    const control = d.weapon === 'hammer' ? 'relative' : d.settings.swordControl;
+    const control = d.settings.swordControl;
     const instruction = {
-      analog: 'Коснись площадки меча, чтобы опустить кисть. Веди палец — плечи повернутся вслед за взмахом.',
+      analog: 'Веди кисть стиком меча. Подними стик для замаха, проведи вниз для рубящего удара.',
       relative: 'Вторым пальцем веди кисть. Быстрый ход даёт удар.',
       gestures: 'С мечом проведи вниз для рубящего удара или вбок для бокового. Вверх — замах.',
     }[control];
@@ -337,41 +327,15 @@ export class App {
 
   showWeapons(): void {
     this.ensureMenuScene();
-    const d = this.save.data;
-    const list = h('div', { class: 'wlist' });
-    const panel = h('div', { class: 'panel' }, h('h2', {}, 'Оружие'), list);
-    for (const k of WEAPON_KINDS) {
-      const p = ITEM_PROFILES[k];
-      const st = WEAPON_STATS[k];
-      const owned = d.weapons.includes(k);
-      const stat = (label: string, v: number) =>
-        h('div', { class: 'stat' }, h('span', {}, label), h('div', { class: 'bar' }, h('i', { style: `width:${Math.round(v * 100)}%` })));
-      const info = h('div', { class: 'info' },
-        h('div', { class: 'nm' }, p.name),
-        stat('Досягаемость', st.reach),
-        stat('Инерция', st.inertia),
-        h('div', { class: 'stat' }, h('span', {}, 'Воздействие'), h('b', {}, st.type)),
-        owned ? null : h('div', { class: 'lock' }, UNLOCK_TEXT[k] ?? ''),
-      );
-      const btns = h('div', { class: 'row' },
-        owned ? button(d.weapon === k ? 'Выбрано' : 'Выбрать', 'btn' + (d.weapon === k ? ' accent' : ' secondary'), () => {
-          d.weapon = k;
-          this.save.save();
-          this.disposeMenuScene();
-          this.showWeapons();
-        }) : null,
-        owned ? button('Испытать', 'btn secondary', () => {
-          d.weapon = k;
-          this.save.save();
-          this.trainingCfg.behavior = 'dummy';
-          this.trainingCfg.passive = true;
-          this.trainingCfg.right = '';
-          this.trainingCfg.left = '';
-          this.startTraining();
-        }) : null,
-      );
-      list.append(h('div', { class: `wcard${owned ? '' : ' locked'}${d.weapon === k ? ' sel' : ''}` }, info, btns));
-    }
+    const practice = button('Испытать на манекене', 'btn accent', () => {
+      this.trainingCfg.behavior = 'dummy';
+      this.trainingCfg.passive = true;
+      this.trainingCfg.empty = false;
+      this.trainingCfg.right = '';
+      this.trainingCfg.left = '';
+      this.startTraining();
+    });
+    const panel = h('div', { class: 'panel' }, h('h2', {}, ITEM_PROFILES.long_sword.name), practice);
     panel.append(h('div', { class: 'row', style: 'margin-top:10px' }, button('Назад', 'btn secondary', () => this.showMenu())));
     this.setScreen('weapons', h('div', { class: 'screen dim' }, panel));
   }
@@ -472,7 +436,7 @@ export class App {
       s.addEventListener('pointerdown', (e) => e.stopPropagation());
       return s;
     };
-    const items: [ItemKind | '', string][] = [['', 'пусто'], ['long_sword', 'длинный меч'], ['short_sword', 'короткий меч'], ['hammer', 'молот'], ['round_shield', 'щит']];
+    const items: [ItemKind | '', string][] = [['', 'пусто'], ['long_sword', 'длинный меч'], ['round_shield', 'щит']];
     const behaviors = (Object.keys(BEHAVIORS) as Behavior[]).filter((b) => b !== 'hero').map((b) => [b, BEHAVIORS[b].name] as [Behavior, string]);
     const chk = (label: string, get: () => boolean, set: (v: boolean) => void) => {
       const i = h('input', { type: 'checkbox' }) as HTMLInputElement;
@@ -625,8 +589,7 @@ export class App {
     const title = o === 'victory' ? 'Победа' : o === 'defeat' ? 'Поражение' : 'Ничья';
     const mid = b.cfg.missionId;
     if (o === 'victory' && mid) {
-      const m = missionById(mid);
-      this.save.completeMission(mid, m.unlock);
+      this.save.completeMission(mid);
       this.failStreak.delete(mid);
     } else if (mid) {
       this.failStreak.set(mid, (this.failStreak.get(mid) ?? 0) + 1);
@@ -651,11 +614,9 @@ export class App {
     }
     buttons.push(button('Оружие', 'btn secondary', () => this.showWeapons()));
     buttons.push(button('Меню', 'btn secondary', () => this.showMenu()));
-    const unlocked = o === 'victory' && mid ? missionById(mid).unlock : undefined;
     const el = h('div', { class: 'screen result' },
       h('div', { class: 'result-title' }, title),
       h('div', { class: 'result-line' }, b.enc.decisive),
-      unlocked ? h('div', { class: 'result-line' }, `Открыто оружие: ${ITEM_PROFILES[unlocked].name}`) : null,
       o === 'victory' && mid === 12 ? h('div', { class: 'result-line' }, 'Кампания пройдена!') : null,
       h('div', { style: 'flex:1' }),
       h('div', { class: 'menu-buttons' }, ...buttons),

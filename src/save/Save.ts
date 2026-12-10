@@ -43,7 +43,6 @@ export function defaultSave(): SaveData {
 }
 
 const KEY = 'inertsiya-klinka.save.v1';
-const WEAPONS: ItemKind[] = ['long_sword', 'short_sword', 'hammer'];
 
 /** Проверка значений и восстановление заводских настроек при повреждении. */
 export function validateSave(raw: unknown): SaveData {
@@ -55,9 +54,7 @@ export function validateSave(raw: unknown): SaveData {
     typeof x === 'number' && Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : def;
   d.unlocked = Math.round(num(r.unlocked, 1, 12, 1));
   d.completed = Array.isArray(r.completed) ? (r.completed.filter((x) => typeof x === 'number' && x >= 1 && x <= 12) as number[]) : [];
-  d.weapons = Array.isArray(r.weapons) ? (r.weapons.filter((x) => WEAPONS.includes(x as ItemKind)) as ItemKind[]) : ['long_sword'];
-  if (!d.weapons.includes('long_sword')) d.weapons.unshift('long_sword');
-  d.weapon = WEAPONS.includes(r.weapon as ItemKind) && d.weapons.includes(r.weapon as ItemKind) ? (r.weapon as ItemKind) : 'long_sword';
+  // Выбор оружия из старых сохранений переносится на длинный меч.
   d.lastMission = Math.round(num(r.lastMission, 1, 12, 1));
   d.tutorialSeen = r.tutorialSeen === true;
   const s = (r.settings ?? {}) as Record<string, unknown>;
@@ -106,10 +103,9 @@ export class SaveStore {
     }
   }
 
-  completeMission(id: number, unlock?: ItemKind): void {
+  completeMission(id: number): void {
     if (!this.data.completed.includes(id)) this.data.completed.push(id);
     this.data.unlocked = Math.max(this.data.unlocked, Math.min(12, id + 1));
-    if (unlock && !this.data.weapons.includes(unlock)) this.data.weapons.push(unlock);
     this.save();
   }
 }

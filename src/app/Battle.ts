@@ -288,7 +288,11 @@ export class Battle {
           }
           break;
         }
-        case 'hit':
+        case 'hit': {
+          const solidCut = e.by === heroId && e.source === 'weapon' && e.cut === 'deep' && e.intensity >= 0.75
+            && this.hero.intent.swordStick && !this.hero.intent.legacyStickMode
+            && this.hero.weaponProfile()?.kind === 'long_sword';
+          if (solidCut) this.sim.combat.hitstopRequest = Math.max(this.sim.combat.hitstopRequest, 0.036);
           // звук по результату контакта кромки: след — короткий шорох, проруб — тяжёлый рубящий;
           // отделение звучит своим событием
           if (e.cut === 'sever') {
@@ -298,14 +302,15 @@ export class Battle {
           if (e.cut) {
             if (e.armored) this.audio.armorHit(e.intensity * (e.cut === 'mark' ? 0.55 : 1), e.cut === 'deep');
             else if (e.cut === 'mark') this.audio.slice(e.intensity);
-            else this.audio.chop(e.intensity);
+            else this.audio.chop(e.intensity, solidCut);
           } else if (e.source === 'weapon') this.audio.hammer(e.intensity, e.armored);
           else this.audio.punch(e.intensity);
           if (e.fighter === heroId) {
             this.hud.injure(e.seg, this.sim.time);
             this.vibrate(e.cut === 'mark' ? 10 : e.heavy ? 45 : 25);
-          } else if (e.by === heroId && (e.heavy || e.cut === 'deep')) this.vibrate(15);
+          } else if (e.by === heroId && (e.heavy || e.cut === 'deep')) this.vibrate(solidCut ? 24 : 15);
           break;
+        }
         case 'sever':
           this.audio.sever();
           if (e.fighter === heroId) {

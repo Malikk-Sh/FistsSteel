@@ -163,12 +163,12 @@ export class AudioSys {
   }
 
   /** Глубокий проруб: тяжёлый рубящий удар — плотный шум с низким толчком. */
-  chop(intensity: number): void {
+  chop(intensity: number, heavy = false): void {
     if (!this.ok('chop', 0.04)) return;
     const t = this.ctx!.currentTime;
     const k = Math.min(1, 0.45 + intensity * 0.45);
     this.noiseBurst(t, 0.12, 'bandpass', 1800, 1.1, 0.8 * k, 600);
-    this.tone(t, 105, 0.13, 0.65 * k, 'sine', 55);
+    this.tone(t, heavy ? 87 : 105, heavy ? 0.17 : 0.13, (heavy ? 0.75 : 0.65) * k, 'sine', heavy ? 42 : 55);
   }
 
   /** Совместимость: рубящий контакт без классификации. */

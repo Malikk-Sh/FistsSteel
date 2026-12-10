@@ -27,10 +27,10 @@ export interface Intent {
   armed: boolean;
   /** Жесты задают траекторию кисти с мечом. */
   guidedSword: boolean;
-  /** Непрерывное положение правого стика в aimX/Y, с нулём под местом касания. */
+  /** Непрерывное положение правого стика в aimX/Y, от центра площадки. */
   swordStick: boolean;
   /** Прежняя схема свободного стика для воспроизведения записанных боёв. */
-  legacyStickMode: 'walk' | 'planted' | 'screenArc' | null;
+  legacyStickMode: 'walk' | 'planted' | 'screenArc' | 'bodyArc' | null;
   /**
    * Скоростной канал ручного ведения (экран): x — вправо, y — вверх, длина 0..1. Клавиши I/J/K/L
    * и прежние записи ввода: удержание ведёт кисть с постоянной скоростью.
@@ -133,7 +133,7 @@ export interface IntentFrame {
   p?: 1;
   r?: 1;
   gs?: 1;
-  fs?: 1 | 2 | 3;
+  fs?: 1 | 2 | 3 | 4;
   ls?: 1;
   /** Скоростной канал (клавиши; в прежних записях — наклон стика) и правая ось экрана на полу (если не +X). */
   ax?: number;
@@ -161,7 +161,15 @@ export function intentToFrame(i: Intent): IntentFrame {
   if (i.attack) fr.k = i.attack;
   if (i.parry) fr.p = 1;
   if (i.armed) fr.r = 1;
-  if (i.swordStick) fr.fs = isFirstStickReplay(i) ? 1 : i.legacyStickMode === 'screenArc' ? 2 : 3;
+  if (i.swordStick) {
+    switch (i.legacyStickMode) {
+      case 'walk':
+      case 'planted': fr.fs = 1; break;
+      case 'screenArc': fr.fs = 2; break;
+      case 'bodyArc': fr.fs = 3; break;
+      default: fr.fs = 4;
+    }
+  }
   if (i.legacyStickMode === 'planted') fr.ls = 1;
   if (i.guidedSword) fr.gs = 1;
   if (i.aimActive) {
@@ -211,8 +219,8 @@ export function frameToIntent(fr: IntentFrame | undefined, i: Intent): Intent {
   i.parry = fr.p === 1;
   i.armed = fr.r === 1;
   i.guidedSword = fr.gs === 1;
-  i.swordStick = fr.fs === 1 || fr.fs === 2 || fr.fs === 3;
-  i.legacyStickMode = fr.fs === 1 ? (fr.ls === 1 ? 'planted' : 'walk') : fr.fs === 2 ? 'screenArc' : null;
+  i.swordStick = fr.fs === 1 || fr.fs === 2 || fr.fs === 3 || fr.fs === 4;
+  i.legacyStickMode = fr.fs === 1 ? (fr.ls === 1 ? 'planted' : 'walk') : fr.fs === 2 ? 'screenArc' : fr.fs === 3 ? 'bodyArc' : null;
   // прежние записи (наклон стика скорости в ax, ay) воспроизводятся через скоростной канал
   i.aimActive = fr.ax !== undefined;
   i.aimX = fr.ax ?? 0;

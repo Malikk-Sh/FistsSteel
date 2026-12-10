@@ -9,7 +9,7 @@ describe('Сохранение и разблокировки (раздел 11, 1
     const d = validateSave({ version: 1, unlocked: 99, weapon: 'laser', weapons: ['hammer', 'x'], settings: { sensitivity: 9, shake: -1, quality: 'ultra' } });
     expect(d.unlocked).toBe(12);
     expect(d.weapon).toBe('long_sword');
-    expect(d.weapons).toEqual(['long_sword', 'hammer']);
+    expect(d.weapons).toEqual(['long_sword']);
     expect(d.settings.sensitivity).toBe(1.4);
     expect(d.settings.shake).toBe(0);
     expect(d.settings.quality).toBe('high');
@@ -23,7 +23,7 @@ describe('Сохранение и разблокировки (раздел 11, 1
     const d = validateSave(old);
     expect(d.unlocked).toBe(5);
     expect(d.completed).toEqual([1, 2, 3, 4]);
-    expect(d.weapon).toBe('short_sword');
+    expect(d.weapon).toBe('long_sword');
     expect(d.settings.mirrorHud).toBe(true);
     expect(d.settings.fullscreen).toBe(true);
     expect(d.settings.swipe).toBe(24);
@@ -33,10 +33,9 @@ describe('Сохранение и разблокировки (раздел 11, 1
     expect(validateSave({ ...old, settings: { ...old.settings, swipe: 40 } }).settings.swipe).toBe(28);
   });
 
-  it('оружие открывается по таблице: короткий меч после боя 04, молот после боя 07', () => {
-    expect(MISSIONS.find((m) => m.id === 4)?.unlock).toBe('short_sword');
-    expect(MISSIONS.find((m) => m.id === 7)?.unlock).toBe('hammer');
-    expect(MISSIONS.filter((m) => m.unlock).length).toBe(2);
+  it('кампания использует длинный меч и щиты', () => {
+    const equipment = MISSIONS.flatMap(m => m.waves.flatMap(w => w.enemies.map(e => e.equipment)));
+    expect(equipment.flatMap(e => Object.values(e)).every(k => k === 'long_sword' || k === 'round_shield')).toBe(true);
   });
 
   it('кампания: 12 боёв, три серии по четыре на трёх аренах; первые три — одна атака одновременно', () => {

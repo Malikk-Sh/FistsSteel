@@ -10,7 +10,7 @@
 const { chromium } = require('playwright');
 const BASE = process.env.BASE || 'http://localhost:4173';
 const FPS = Number(process.env.FPS || 60);
-const W = process.env.W || 'long_sword';
+const W = 'long_sword';
 const HERO = process.env.HERO || 'right';
 const DUEL_S = Number(process.env.DUEL_S || 20);
 const args = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
@@ -27,7 +27,7 @@ async function open(browser, query) {
   }
   await page.addInitScript((w) => {
     try {
-      localStorage.setItem('inertsiya-klinka.save.v1', JSON.stringify({ version: 1, unlocked: 12, completed: [], weapon: w, weapons: ['long_sword', 'short_sword', 'hammer'], lastMission: 1, tutorialSeen: true, settings: { swordControl: 'relative', quality: 'low', sound: false } }));
+      localStorage.setItem('inertsiya-klinka.save.v1', JSON.stringify({ version: 1, unlocked: 12, completed: [], weapon: w, weapons: ['long_sword'], lastMission: 1, tutorialSeen: true, settings: { swordControl: 'relative', quality: 'low', sound: false } }));
     } catch {}
   }, W);
   await page.goto(`${BASE}/?${query}&capture=1${HERO === 'left' ? '&hero=left' : ''}`);

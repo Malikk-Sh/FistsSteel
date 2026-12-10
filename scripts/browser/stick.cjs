@@ -1,12 +1,11 @@
 // Требуется Playwright с Chromium и запущенный `npm run preview -- --port 4173`.
-// Запуск: OUT=<папка кадров> W=long_sword|hammer FOE=swordsman ARENA=foundry S=20 node scripts/browser/stick.cjs
+// Запуск: OUT=<папка кадров> FOE=swordsman ARENA=foundry S=20 node scripts/browser/stick.cjs
 // Тренировочная дуэль с ручным клинком: левый палец держит дистанцию, правый не отрывается от стика
 // и ведёт клинок записанной последовательностью наклонов (подвести кромку, разогнать дугу, сменить направление).
 // Пишет кадры (для видео) и журнал событий: следы, прорубы, отделения, встречи клинков.
 const { chromium } = require('playwright');
 const fs = require('fs');
 const OUT = process.env.OUT;
-const W = process.env.W || 'long_sword';
 const FOE = process.env.FOE || 'swordsman';
 const ARENA = process.env.ARENA || 'foundry';
 const SECONDS = Number(process.env.S || 20);
@@ -20,11 +19,11 @@ const args = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swif
   const ctx = await browser.newContext({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true, deviceScaleFactor: DSF });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.log('PAGEERROR', e.message));
-  await page.addInitScript((w) => {
+  await page.addInitScript(() => {
     try {
-      localStorage.setItem('inertsiya-klinka.save.v1', JSON.stringify({ version: 1, unlocked: 12, completed: [], weapon: w, weapons: ['long_sword', 'short_sword', 'hammer'], lastMission: 1, tutorialSeen: true, settings: { swordControl: 'relative', quality: 'high', sound: false, hitMarks: true } }));
+      localStorage.setItem('inertsiya-klinka.save.v1', JSON.stringify({ version: 1, unlocked: 12, completed: [], weapon: 'long_sword', weapons: ['long_sword'], lastMission: 1, tutorialSeen: true, settings: { swordControl: 'relative', quality: 'high', sound: false, hitMarks: true } }));
     } catch {}
-  }, W);
+  });
   await page.goto(`http://localhost:4173/?training=${FOE}&arena=${ARENA}${PASSIVE}&capture=1`);
   await page.waitForFunction(() => !document.getElementById('loading'), null, { timeout: 60000 });
   await page.evaluate((band) => { window.__band = band; }, [Number(process.env.DMIN || 1.45), Number(process.env.DMAX || 1.95)]);

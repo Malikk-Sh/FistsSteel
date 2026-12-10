@@ -1,6 +1,5 @@
 import type { ArenaId } from '../../render/arenas';
 import type { FighterSpec } from '../fighter/profiles';
-import type { ItemKind } from '../items/profiles';
 
 export interface WaveDef {
   enemies: FighterSpec[];
@@ -13,7 +12,6 @@ export interface MissionDef {
   lesson: string;
   waves: WaveDef[];
   /** Оружие, которое открывается после победы. */
-  unlock?: ItemKind;
   /** Максимум одновременно подготовленных атак. */
   maxAttackers: number;
   /** Учебная цель боя: «обезоружить» — победа, когда соперник выронил оружие от действия героя. */
@@ -45,7 +43,7 @@ export const MISSIONS: MissionDef[] = [
     waves: [{ enemies: [E({ behavior: 'swordsman', resilience: 1, equipment: { right: 'long_sword' }, prep: 1.5, power: 0.65, name: 'Учебный мечник' })] }],
   },
   {
-    id: 4, arena: 'yard', title: 'Волна', maxAttackers: 1, unlock: 'short_sword',
+    id: 4, arena: 'yard', title: 'Волна', maxAttackers: 1,
     lesson: 'Сравнить вооружённую и свободную руку.',
     waves: [
       { enemies: [E({ behavior: 'swordsman', resilience: 0, equipment: { right: 'long_sword' }, prep: 1.2, power: 0.75 })] },
@@ -60,16 +58,16 @@ export const MISSIONS: MissionDef[] = [
   {
     id: 6, arena: 'foundry', title: 'Двое', maxAttackers: 1,
     lesson: 'Прыжки на одной ноге. Перестраивать дистанцию.',
-    waves: [{ enemies: [E({ behavior: 'swordsman', resilience: 1, equipment: { right: 'short_sword' }, prep: 1.1, power: 0.8, name: 'Лёгкий мечник' }), E({ behavior: 'brawler', resilience: 0, power: 0.8 })] }],
+    waves: [{ enemies: [E({ behavior: 'swordsman', resilience: 1, equipment: { right: 'long_sword' }, prep: 1.1, power: 0.8, name: 'Лёгкий мечник' }), E({ behavior: 'brawler', resilience: 0, power: 0.8 })] }],
   },
   {
-    id: 7, arena: 'foundry', title: 'Латник', maxAttackers: 1, unlock: 'hammer',
+    id: 7, arena: 'foundry', title: 'Латник', maxAttackers: 1,
     lesson: 'Разница между закрытой и открытой зоной.',
     waves: [{ enemies: [E({ behavior: 'knight', resilience: 1, equipment: { right: 'long_sword' }, armor: [{ segment: 'chest', item: 'chest_plate' }, { segment: 'upperArm.right', item: 'pauldron' }] })] }],
   },
   {
     id: 8, arena: 'foundry', title: 'Сталь и щит', maxAttackers: 1,
-    lesson: 'Испытать молот, сравнить толчок и раскол покрытия.',
+    lesson: 'Менять угол взмаха, обходя щит и броню.',
     waves: [{ enemies: [
       E({ behavior: 'knight', resilience: 1, equipment: { right: 'long_sword' }, armor: [{ segment: 'chest', item: 'chest_plate' }], power: 0.85 }),
       E({ behavior: 'shieldbearer', resilience: 0, equipment: { left: 'round_shield' }, name: 'Лёгкий щитовик', power: 0.8 }),
@@ -84,7 +82,7 @@ export const MISSIONS: MissionDef[] = [
     id: 10, arena: 'terrace', title: 'Тяжёлый ритм', maxAttackers: 2,
     lesson: 'Разные ритмы в соседних волнах.',
     waves: [
-      { enemies: [E({ behavior: 'heavy', resilience: 1, equipment: { right: 'hammer' }, armor: [{ segment: 'chest', item: 'chest_plate' }], power: 0.85 })] },
+      { enemies: [E({ behavior: 'heavy', resilience: 1, equipment: { right: 'long_sword' }, armor: [{ segment: 'chest', item: 'chest_plate' }], power: 0.85 })] },
       { enemies: [E({ behavior: 'pawn', resilience: 0, speed: 1.1, power: 0.8 }), E({ behavior: 'pawn', resilience: 0, speed: 1.1, power: 0.8 })] },
     ],
   },

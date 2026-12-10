@@ -454,7 +454,7 @@ export class Motor {
     const midX = (this.feet.L.plant.x + this.feet.R.plant.x) * 0.5;
     const midZ = (this.feet.L.plant.z + this.feet.R.plant.z) * 0.5;
     const span = _v1.subVectors(this.feet.L.plant, this.feet.R.plant);
-    const balanced = holdStance && !f.intent.legacyStickMode && speed < 0.5
+    const balanced = holdStance && f.intent.legacyStickMode !== 'screenArc' && speed < 0.5
       && Math.hypot(p.x - midX, p.z - midZ) < 0.22
       && span.dot(left) > 0 && span.lengthSq() < f.sk.legLen ** 2;
     if (!swinging && !kicking && !balanced) {
