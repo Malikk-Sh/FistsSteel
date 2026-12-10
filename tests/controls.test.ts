@@ -62,9 +62,12 @@ describe('Свободный стик меча', () => {
     i.aimX = -0.61;
     i.aimY = 0.37;
     const frame = intentToFrame(i);
-    expect(frame.fs).toBe(2);
+    expect(frame.fs).toBe(3);
     const dest = frameToIntent(frame, makeIntent());
     expect([dest.swordStick, dest.legacyStickMode, dest.aimX, dest.aimY]).toEqual([true, null, -0.61, 0.37]);
+    const previous = { ...frame, fs: 2 as const };
+    expect(frameToIntent(previous, dest).legacyStickMode).toBe('screenArc');
+    expect(intentToFrame(dest)).toEqual(previous);
     for (const ls of [undefined, 1] as const) {
       const legacy = { ...frame, fs: 1 as const, ls };
       expect(frameToIntent(legacy, dest).legacyStickMode).toBe(ls ? 'planted' : 'walk');
