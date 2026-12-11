@@ -1,7 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Quaternion, Vector3 } from 'three';
 import { BodyCache, PhysicsWorld } from '../physics';
-import { FREE_GROUPS, heldGroups } from '../constants';
+import { FREE_GROUPS, heldGroups, G_GROUND, G_BLADE_FLOOR } from '../constants';
 import { ItemProfile } from './profiles';
 import type { LimbSide } from '../body/skeleton';
 
@@ -137,6 +137,13 @@ export class Item {
     this.joint.setContactsEnabled(false);
     this.holder = holder;
     this.setGroups(heldGroups(holder.slot));
+    if (this.profile.kind === 'long_sword') {
+      for (let i = 0; i < this.colliders.length; i++) {
+        if (this.profile.parts[i].role === 'active') {
+          this.colliders[i].setCollisionGroups((heldGroups(holder.slot) & ~G_GROUND) | G_BLADE_FLOOR);
+        }
+      }
+    }
     this.arcId = 0;
     this.activeArc = false;
     this.awaitFloor = false;

@@ -33,6 +33,9 @@ export const G_FIGHTER0 = 1 << 2; // 2..6
 export const G_HELD0 = 1 << 7; // 7..11
 export const G_FREE = 1 << 12;
 export const G_DEBRIS = 1 << 13;
+/** Отдельная поверхность на 12 см ниже земли, только для удерживаемого клинка. */
+export const G_BLADE_FLOOR = 1 << 14;
+export const BLADE_GROUND_DEPTH = 0.12;
 export const G_ALL = 0xffff;
 
 export function fighterBit(slot: number): number {
@@ -50,7 +53,7 @@ export function fighterGroups(slot: number): number {
 }
 /** Удерживаемый предмет: со всем, кроме тела и других предметов владельца. */
 export function heldGroups(slot: number): number {
-  return groups(heldBit(slot), G_ALL & ~fighterBit(slot) & ~heldBit(slot));
+  return groups(heldBit(slot), G_ALL & ~fighterBit(slot) & ~heldBit(slot) & ~G_BLADE_FLOOR);
 }
 export const FREE_GROUPS = groups(G_FREE, G_ALL);
 export const DEBRIS_GROUPS = groups(G_DEBRIS, G_ALL);

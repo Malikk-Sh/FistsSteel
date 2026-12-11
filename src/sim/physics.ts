@@ -1,6 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Quaternion, Vector3 } from 'three';
-import { DT, GRAVITY, GROUND_GROUPS, WALL_GROUPS } from './constants';
+import { DT, GRAVITY, GROUND_GROUPS, WALL_GROUPS, G_BLADE_FLOOR, G_HELD0, MAX_FIGHTER_SLOTS, BLADE_GROUND_DEPTH, groups } from './constants';
 import { Sym3 } from './math';
 
 export type Rapier = typeof RAPIER;
@@ -29,11 +29,15 @@ export class PhysicsWorld {
   readonly arena: ArenaGeom;
   private disposed = false;
   groundCollider!: RAPIER.Collider;
+  bladeGroundCollider!: RAPIER.Collider;
 
   /** Фактический контакт коллайдера с полом (по многообразиям контактов последнего шага). */
   touchesGround(c: RAPIER.Collider): boolean {
     let hit = false;
     this.world.contactPair(this.groundCollider, c, (m) => {
+      if (m.numContacts() > 0) hit = true;
+    });
+    if (!hit) this.world.contactPair(this.bladeGroundCollider, c, (m) => {
       if (m.numContacts() > 0) hit = true;
     });
     return hit;
@@ -51,6 +55,12 @@ export class PhysicsWorld {
     this.groundCollider = this.world.createCollider(
       RAPIER.ColliderDesc.cuboid(40, 0.5, 40).setFriction(0.9).setRestitution(0).setCollisionGroups(GROUND_GROUPS),
       ground,
+    );
+    // Фильтр допускает лишь удерживаемые предметы, чья активная часть явно выбрала эту поверхность.
+    const heldMask = ((1 << MAX_FIGHTER_SLOTS) - 1) * G_HELD0;
+    this.bladeGroundCollider = this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(40, 0.5, 40).setTranslation(0, -BLADE_GROUND_DEPTH, 0)
+        .setFriction(0.35).setRestitution(0).setCollisionGroups(groups(G_BLADE_FLOOR, heldMask)), ground,
     );
     // Мягкая граница: кольцо стенок. Пружинящий отскок задаём низкой упругостью.
     const n = 40;

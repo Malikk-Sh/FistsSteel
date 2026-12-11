@@ -45,7 +45,9 @@ export function buildItemMesh(p: ItemProfile, quality: 'high' | 'low'): ItemMesh
   void quality;
   if (p.look === 'long' || p.look === 'short') {
     const long = p.look === 'long';
-    const y1 = p.reach;
+    const lengthScale = p.lengthScale ?? 1;
+    const y1 = p.reach / lengthScale;
+    group.scale.y = lengthScale;
     const blade = new THREE.Mesh(bladeGeometry(0.07, y1, long ? 0.085 : 0.09, long ? 0.062 : 0.07, 0.02, long ? 0.2 : 0.14), steel);
     blade.castShadow = true;
     group.add(blade);

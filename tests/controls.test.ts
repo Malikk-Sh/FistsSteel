@@ -55,7 +55,8 @@ describe('Свободный стик меча', () => {
     r.move({ id: 2, x: x + 160, y, t: 90 });
     expect([r.aim.dx, r.aim.mag]).toEqual([1, 1]);
     r.move({ id: 2, x: x + 85, y, t: 110 });
-    expect([r.aim.dx, r.aim.mag]).toEqual([1, 1]);
+    expect(r.aim.dx).toBe(1);
+    expect(r.aim.mag).toBeLessThan(0.6); // обратный ход действует ещё за краем круга
     r.move({ id: 2, x: x + 40, y, t: 120 });
     expect(r.aim.mag).toBeLessThan(0.9);
     r.setViewport(900, 420);

@@ -26,6 +26,8 @@ export interface ItemProfile {
   name: string;
   category: 'weapon' | 'shield';
   reach: number;
+  /** Масштаб длины относительно исходного визуала (без изменения ширины). */
+  lengthScale?: number;
   mass: number;
   com: Vector3;
   /** Главные моменты инерции относительно центра масс (X, Y, Z). */
@@ -243,6 +245,20 @@ export const ITEM_PROFILES: Record<ItemKind, ItemProfile> = {
   },
 };
 
+
+const sword = ITEM_PROFILES.long_sword;
+sword.lengthScale = 0.85;
+sword.reach *= sword.lengthScale;
+sword.com.y *= sword.lengthScale;
+sword.inertia.x *= sword.lengthScale ** 2;
+sword.inertia.z *= sword.lengthScale ** 2;
+sword.activeA.y *= sword.lengthScale;
+sword.activeB.y *= sword.lengthScale;
+for (const part of sword.parts) {
+  part.a.y *= sword.lengthScale;
+  if (part.b) part.b.y *= sword.lengthScale;
+  if (part.half) part.half.y *= sword.lengthScale;
+}
 
 export type ArmorKind = 'chest_plate' | 'pauldron';
 export interface ArmorProfile {
