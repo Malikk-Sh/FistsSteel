@@ -220,6 +220,12 @@ export class GameRenderer {
         }
         case 'hit': {
           const fv = this.fighters.get(e.fighter);
+          const impact = e.torsoImpact ?? 0;
+          if (impact) {
+            this.particles.burst(e.pos, 5, e.armored ? 0xffdf98 : 0xe9d5b7, 2.2 + impact, {
+              size: 0.075, life: 0.23, gravity: 3, drag: 3, up: 0.25, dir: e.dir,
+            });
+          }
           // три результата кромки различаются силуэтом следа, вспышкой и тряской
           if (e.cut === 'mark') {
             fv?.flash(e.seg, 0.25);
@@ -234,8 +240,8 @@ export class GameRenderer {
             if (e.mark) fv?.addMark(e.seg, e.mark, 'deep', e.armored);
             const col = e.armored ? 0xd8dde3 : this.hitMarks ? 0xa8392e : 0xd8ccb8;
             this.particles.burst(e.pos, e.armored ? 12 : 11, col, 2.8, { size: 0.05, life: 0.4, gravity: 9, up: 0.5, dir: e.pass });
-            this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.pass), e.armored || !this.hitMarks ? 'light' : 'dark', 0.5 + 0.25 * Math.min(1.2, e.intensity));
-            this.rig.shake(0.06 * Math.min(1.4, e.intensity) * (e.heavy ? 1.3 : 1));
+            this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.pass), e.armored || !this.hitMarks ? 'light' : 'dark', 0.5 + 0.25 * Math.min(1.2, e.intensity) + 0.21 * impact);
+            this.rig.shake(0.06 * Math.min(1.4, e.intensity) * (e.heavy ? 1.3 : 1) + 0.045 * impact);
             break;
           }
           if (e.cut === 'sever') {

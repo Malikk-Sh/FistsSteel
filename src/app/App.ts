@@ -281,7 +281,7 @@ export class App {
     const started = d.completed.length > 0;
     const control = d.settings.swordControl;
     const instruction = {
-      analog: 'Веди кисть стиком меча. Подними стик для замаха, проведи вниз для рубящего удара.',
+      analog: 'Веди меч влево и вправо по экрану. Подними стик для замаха и проведи вниз для удара.',
       relative: 'Вторым пальцем веди кисть. Быстрый ход даёт удар.',
       gestures: 'С мечом проведи вниз для рубящего удара или вбок для бокового. Вверх — замах.',
     }[control];
@@ -335,7 +335,8 @@ export class App {
       this.trainingCfg.left = '';
       this.startTraining();
     });
-    const panel = h('div', { class: 'panel' }, h('h2', {}, ITEM_PROFILES.long_sword.name), practice);
+    const panel = h('div', { class: 'panel' }, h('h2', {}, ITEM_PROFILES.long_sword.name),
+      h('p', {}, 'Две руки помогают удержать меч при столкновении. Со щитом или с одной рабочей рукой боец переходит на одноручный хват.'), practice);
     panel.append(h('div', { class: 'row', style: 'margin-top:10px' }, button('Назад', 'btn secondary', () => this.showMenu())));
     this.setScreen('weapons', h('div', { class: 'screen dim' }, panel));
   }

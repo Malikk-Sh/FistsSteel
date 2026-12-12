@@ -28,6 +28,7 @@ export class Item {
   joint: RAPIER.ImpulseJoint | null = null;
   /** Переход хвата после подбора: доля выравнивания 0..1. */
   gripBlend = 1;
+  private readonly swordFrame = GRIP_FRAME.clone();
   readonly gripFromAnchor = new Vector3();
   readonly gripFromRot = new Quaternion();
   /** Текущая подтверждённая дуга (уникальный идентификатор), 0 — дуги не было. */
@@ -118,6 +119,7 @@ export class Item {
       world.removeImpulseJoint(this.joint, true);
       this.joint = null;
     }
+    this.swordFrame.copy(GRIP_FRAME);
     let anchor1: Vector3;
     let frame1: Quaternion;
     if (snap) {
@@ -147,6 +149,13 @@ export class Item {
     this.arcId = 0;
     this.activeArc = false;
     this.awaitFloor = false;
+  }
+
+  /** Поворот меча в ладони не должен выворачивать запястье. Угол хранится в системе кисти. */
+  turnInHand(target: Quaternion, dt: number): void {
+    if (!this.joint || this.gripBlend < 1 || this.swordFrame.angleTo(target) < 0.001) return;
+    this.swordFrame.rotateTowards(target, dt * 13);
+    this.joint.setLocalFrame1({ x: 0, y: 0, z: 0 }, this.swordFrame);
   }
 
   /** Плавное выравнивание хвата после подбора. */

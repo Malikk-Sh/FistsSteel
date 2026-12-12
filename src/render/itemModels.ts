@@ -55,15 +55,16 @@ export function buildItemMesh(p: ItemProfile, quality: 'high' | 'low'): ItemMesh
     const fuller = new PartBuilder();
     for (const sx of [1, -1]) fuller.add(G.box(0.004, (y1 - 0.4) * 0.8, 0.014, 0.001), 0x8f9aa6, [sx * 0.0075, 0.1 + (y1 - 0.4) * 0.4, 0]);
     group.add(new THREE.Mesh(fuller.build(), metal));
+    const gripEnd = p.parts.find(part => part.role === 'haft')!.a.y / lengthScale;
     const hilt = new PartBuilder();
     hilt.add(G.box(0.034, 0.04, long ? 0.27 : 0.2, 0.012), 0xb08a3e, [0, 0.045, 0]);
     hilt.add(G.sphere(0.022, 8, 6), 0xb08a3e, [0, 0.045, long ? 0.135 : 0.1]);
     hilt.add(G.sphere(0.022, 8, 6), 0xb08a3e, [0, 0.045, long ? -0.135 : -0.1]);
-    hilt.add(G.sphere(0.036, 10, 8), 0xb08a3e, [0, long ? -0.175 : -0.14, 0]);
+    hilt.add(G.sphere(0.036, 10, 8), 0xb08a3e, [0, gripEnd - 0.012, 0]);
     group.add(new THREE.Mesh(hilt.build(), metal));
     const grip = new PartBuilder();
-    grip.add(G.cyl(0.021, 0.023, long ? 0.16 : 0.13, 8), 0x4a2c1c, [0, long ? -0.075 : -0.06, 0]);
-    for (let i = 0; i < 4; i++) grip.add(G.torus(0.022, 0.004, 4, 10), 0x2c1a10, [0, -0.02 - i * 0.035, 0], [Math.PI / 2, 0, 0]);
+    grip.add(G.cyl(0.021, 0.023, 0.01 - gripEnd, 8), 0x4a2c1c, [0, (0.01 + gripEnd) / 2, 0]);
+    for (let i = 0; -0.02 - i * 0.035 > gripEnd; i++) grip.add(G.torus(0.022, 0.004, 4, 10), 0x2c1a10, [0, -0.02 - i * 0.035, 0], [Math.PI / 2, 0, 0]);
     group.add(new THREE.Mesh(grip.build(), wood));
   } else if (p.look === 'hammer') {
     const haft = new PartBuilder();

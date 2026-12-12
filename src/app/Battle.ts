@@ -299,16 +299,18 @@ export class Battle {
             if (e.fighter === heroId) this.hud.injure(e.seg, this.sim.time);
             break;
           }
+          if (e.torsoImpact) this.audio.torsoImpact(e.torsoImpact);
           if (e.cut) {
             if (e.armored) this.audio.armorHit(e.intensity * (e.cut === 'mark' ? 0.55 : 1), e.cut === 'deep');
             else if (e.cut === 'mark') this.audio.slice(e.intensity);
-            else this.audio.chop(e.intensity, solidCut);
+            else this.audio.chop(e.intensity, solidCut || !!e.torsoImpact);
           } else if (e.source === 'weapon') this.audio.hammer(e.intensity, e.armored);
           else this.audio.punch(e.intensity);
           if (e.fighter === heroId) {
             this.hud.injure(e.seg, this.sim.time);
             this.vibrate(e.cut === 'mark' ? 10 : e.heavy ? 45 : 25);
-          } else if (e.by === heroId && (e.heavy || e.cut === 'deep')) this.vibrate(solidCut ? 24 : 15);
+          } else if (e.by === heroId && e.torsoImpact) this.vibrate(Math.round(15 + 13 * e.torsoImpact));
+          else if (e.by === heroId && (e.heavy || e.cut === 'deep')) this.vibrate(solidCut ? 24 : 15);
           break;
         }
         case 'sever':

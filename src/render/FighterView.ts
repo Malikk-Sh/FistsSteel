@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Fighter } from '../sim/fighter/Fighter';
-import { SEG_IDS, SegId } from '../sim/body/skeleton';
+import { makeTwoBoneResult, solveGripArm } from '../sim/body/ik';
+import { ARM_CHAIN, SEG_IDS, SegId, sideSign } from '../sim/body/skeleton';
 import { PALETTES } from '../sim/fighter/profiles';
 import { CUT_RULES } from '../sim/combat/Combat';
 import { buildArmorGeometry, buildCapGeometry, buildSegmentGeometry, lookFor } from './characterModels';
@@ -26,6 +27,12 @@ const _b = new THREE.Vector3();
 const _o = new THREE.Vector3();
 const _d = new THREE.Vector3();
 const _col = new THREE.Color();
+const gripIK = makeTwoBoneResult();
+const shoulder = new THREE.Vector3();
+const palm = new THREE.Vector3();
+const hiltAxis = new THREE.Vector3();
+const fingerAxis = new THREE.Vector3();
+const palmRotation = new THREE.Quaternion();
 
 /** Сохранённый след на модели: живёт в системе звена, держится до конца боя (в пределах бюджета). */
 interface MarkView {
@@ -53,6 +60,7 @@ export class FighterView {
   readonly segs = new Map<SegId, SegView>();
   readonly shadowBlob: THREE.Mesh;
   private hitMarks = true;
+  private gripBlend = 0;
   /** Бюджет следов на бойца (параметр правил контакта); старые поверхностные следы уходят первыми. */
   markBudget = CUT_RULES.marksPerFighter;
   readonly marks: MarkView[] = [];
@@ -356,6 +364,48 @@ export class FighterView {
     if (sv) sv.flash = Math.max(sv.flash, k);
   }
 
+  /** Устраняет видимый зазор на быстром взмахе. Берём обе позы из того же кадра, что и модель меча. */
+  private syncGrip(alpha: number, dt: number): void {
+    const f = this.fighter;
+    const main = f.caps.weaponHand;
+    const support = f.arms.supportHand();
+    const item = main && f.hands[main];
+    if (!support || !item || !main) {
+      this.gripBlend = 0;
+      return;
+    }
+    this.gripBlend = Math.min(1, this.gripBlend + dt * 10);
+    const chest = this.segs.get('chest')!.group;
+    const c = item.cache;
+    _p.copy(c.prevPos).lerp(c.pos, alpha);
+    _q.copy(c.prevRot).slerp(c.rot, alpha);
+    hiltAxis.set(0, 1, 0).applyQuaternion(_q);
+    for (const side of [main, support]) {
+      const [ua, fa, hd] = ARM_CHAIN[side];
+      const upper = this.segs.get(ua)!.group;
+      const lower = this.segs.get(fa)!.group;
+      const hand = this.segs.get(hd)!.group;
+      shoulder.copy(f.rag.seg[ua].anchorParent).applyQuaternion(chest.quaternion).add(chest.position);
+      palm.copy(_p).addScaledVector(hiltAxis, side === main ? 0 : item.profile.supportGripY!);
+      // Небольшой вынос плечевого пояса при полном разгибании. Кости фиксированной длины.
+      const sk = f.sk;
+      const excess = shoulder.distanceTo(palm) - sk.armLen - sk.handOffset + 0.003;
+      if (excess > 0) shoulder.addScaledVector(_d.subVectors(palm, shoulder).normalize(), Math.min(0.08, excess));
+      solveGripArm(shoulder, palm, chest.quaternion, sideSign(side), sk.upperArmLen, sk.foreArmLen, sk.handOffset, gripIK);
+      const blend = this.gripBlend;
+      upper.position.lerp(_a.lerpVectors(shoulder, gripIK.mid, 0.5), blend);
+      upper.quaternion.slerp(gripIK.upper, blend);
+      lower.position.lerp(_a.lerpVectors(gripIK.mid, gripIK.end, sk.foreArmLen * 0.5 / (sk.foreArmLen + sk.handOffset)), blend);
+      lower.quaternion.slerp(gripIK.lower, blend);
+      hand.position.lerp(gripIK.end, blend);
+      // Пальцы обхватывают рукоять. Вращение вокруг предплечья сохраняет прямую линию запястья.
+      fingerAxis.copy(hiltAxis).applyQuaternion(palmRotation.copy(gripIK.lower).invert());
+      const turn = Math.atan2(fingerAxis.x, fingerAxis.z);
+      palmRotation.setFromAxisAngle(_a.set(0, 1, 0), turn).premultiply(gripIK.lower);
+      hand.quaternion.slerp(palmRotation, blend);
+    }
+  }
+
   /** Синхронизация с физикой, alpha — доля интерполяции между тиками. */
   sync(alpha: number, dt: number): void {
     const f = this.fighter;
@@ -404,6 +454,7 @@ export class FighterView {
       const tone = act === 'off' ? 0.7 : act === 'weak' ? 0.88 : 1;
       sv.mat.color.setScalar(tone);
     }
+    this.syncGrip(alpha, dt);
     // обломки разрезов внутри звеньев
     const pcs = f.rag.pieces;
     while (this.pieceViews.length < pcs.length) this.addPiece(pcs[this.pieceViews.length]);

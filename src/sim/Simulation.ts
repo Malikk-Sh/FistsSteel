@@ -25,6 +25,8 @@ export type SimEvent =
     by: number; source: 'weapon' | 'fist' | 'kick'; heavy: boolean; material: 'cloth' | 'armor';
     /** Результат контакта кромки: поверхностный след, глубокий проруб или отделение (для дробящих — нет). */
     cut?: CutKind;
+    /** Акцент попадания мечом в корпус, 0..1. Только подтверждённая активная дуга. */
+    torsoImpact?: number;
     /** Наружная нормаль поверхности в точке встречи и ход кромки относительно неё (мир). */
     normal: Vector3;
     pass: Vector3;
