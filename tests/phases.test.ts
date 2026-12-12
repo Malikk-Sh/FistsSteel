@@ -74,7 +74,7 @@ describe('Фазы атаки и условия попадания', () => {
   });
 
   it.each([['long_sword', 'right'], ['short_sword', 'left']] as const)(
-    '%s свободно следует за стиком, опускание и возврат кисти не создают дугу', (kind, side) => {
+    '%s свободно следует за стиком, касание центра сохраняет верхнюю стойку, отпускание без дуги', (kind, side) => {
       const sim = newSim();
       const f = sim.addFighter(heroSpec(kind, side), new Vector3(), 0, 0, true);
       const hand = f.caps.weaponHand!, item = f.hands[hand]!;
@@ -86,8 +86,9 @@ describe('Фазы атаки и условия попадания', () => {
       f.intent.aimActive = true;
       f.intent.aimSeq++;
       run(sim, 0.5);
-      const low = tip().y;
-      expect(idle - low).toBeGreaterThan(item.profile.reach * 0.7);
+      const readyHeight = tip().y;
+      expect(readyHeight).toBeGreaterThan(item.profile.reach * 0.5);
+      expect(Math.abs(idle - readyHeight)).toBeLessThan(item.profile.reach * 0.2);
       expect(w.arcsStarted).toBe(0);
       for (const x of [-1, 1, -1]) {
         f.intent.aimX = x;

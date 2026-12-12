@@ -789,7 +789,7 @@ export class Combat {
   }
 
   /** Локальные данные следа: точка на оси, наружная нормаль и направление разреза (система звена). */
-  private markLocal(d: BodyDecision): { lp: Vector3; ln: Vector3; lt: Vector3; len: number } {
+  private markLocal(d: BodyDecision): { lp: Vector3; ln: Vector3; lt: Vector3; len: number; depth: number } {
     const c = d.c;
     const inv = _q.copy(c.tRot).invert();
     const lp = new Vector3().lerpVectors(c.t.a, c.t.b, c.tParam);
@@ -810,7 +810,12 @@ export class Combat {
     const len = d.cut === 'deep'
       ? 0.13 + 0.06 * clamp((d.I - R.deepMin) / 0.6, 0, 1)
       : 0.07 + 0.05 * clamp((d.I - R.markMin) / (R.deepMin - R.markMin), 0, 1);
-    return { lp, ln: nOut.applyQuaternion(inv).normalize(), lt: tw.applyQuaternion(inv).normalize(), len };
+    // Нормированная глубина нужна модели и эффекту, на правила урона не влияет.
+    const incidence = Math.abs(d.pass.dot(nOut));
+    const depth = d.cut === 'deep'
+      ? 0.38 + 0.62 * clamp((d.I - R.deepMin) / 0.85, 0, 1) * (0.7 + 0.3 * Math.min(1, incidence))
+      : 0.06 + 0.16 * clamp((d.I - R.markMin) / (R.deepMin - R.markMin), 0, 1);
+    return { lp, ln: nOut.applyQuaternion(inv).normalize(), lt: tw.applyQuaternion(inv).normalize(), len, depth };
   }
 
   private applyDecision(d: BodyDecision, t: number): void {
@@ -823,8 +828,12 @@ export class Combat {
     const kdir = vrel.lengthSq() > 1e-6 ? vrel.clone().normalize() : c.normal.clone();
     kdir.y = Math.max(kdir.y, -0.2);
     kdir.normalize();
+    // Корпус уже объединён в одну зону на дугу. Тихое ведение, скольжение и голова акцента не дают.
+    const torsoImpact = isCore(seg) && seg !== 'head' && s.damage === 'cut' && !s.passive && !s.weak
+      && (cut === 'deep' || (dmg === 'blunt' && I >= 0.65))
+      ? clamp(0.35 + (I - CUT_RULES.deepMin) * 0.9, 0.35, 1) : 0;
     const kScale = cut === 'mark' ? 0.3 : cut === 'deep' ? 1.15 : cut === 'sever' ? 0.7 : 1;
-    const kImp = Math.min((s.kind === 'weapon' ? 9 : 6) * s.knock * I * kScale, 20);
+    const kImp = Math.min((s.kind === 'weapon' ? 9 : 6) * s.knock * I * kScale * (1 + 0.28 * torsoImpact), 20);
     segS.cache.body.applyImpulseAtPoint(_v1.copy(kdir).multiplyScalar(kImp * 0.7), c.point, true);
     const parent = segS.def.parent ? f.rag.seg[segS.def.parent] : null;
     if (parent && parent.attached) parent.cache.body.applyImpulse(_v1.copy(kdir).multiplyScalar(kImp * 0.3), true);
@@ -847,9 +856,13 @@ export class Combat {
       : (hammer && I >= 0.55) || (s.kind === 'weapon' && I >= 0.85) || (s.kind === 'kick' && I >= 0.8);
     // сильное попадание — заметная перестановка опорной стопы; молот вдобавок сразу сбивает шаг цели (перенос веса):
     // его попадание отличается от удара мечом движением соперника, даже если оба пришлись по руке
-    if (heavy && f.motor.mode === 'stand') f.motor.knock(kdir, hammer ? 1.6 + 0.6 * I : 0.9 + 0.4 * I, hammer ? 0.8 * Math.min(I, 1.2) : 0);
+    if (f.motor.mode === 'stand') {
+      if (torsoImpact) f.motor.knock(kdir, 0.6 + torsoImpact, 0.36 * torsoImpact);
+      else if (heavy) f.motor.knock(kdir, hammer ? 1.6 + 0.6 * I : 0.9 + 0.4 * I, hammer ? 0.8 * Math.min(I, 1.2) : 0);
+    }
     // остановка времени по уровням: след — без остановки, проруб — 25 мс, мощный молот — 45 мс
-    if (cut === 'deep') this.requestHitstop(0.025);
+    if (torsoImpact) this.requestHitstop(0.025 + 0.03 * torsoImpact);
+    else if (cut === 'deep') this.requestHitstop(0.025);
     else if (cut === 'mark') { /* без остановки */ }
     else if (hammer && I >= 0.7) this.requestHitstop(0.045);
     else if (I >= 0.75 && s.kind === 'weapon') this.requestHitstop(0.02);
@@ -869,7 +882,7 @@ export class Combat {
     const mark = cut === 'mark' || cut === 'deep' ? this.markLocal(d) : undefined;
     this.sim.events.push({
       type: 'hit', pos: c.point.clone(), dir: kdir.clone(), fighter: f.id, seg, intensity: I, dmg, armored, by: s.owner.id,
-      source: s.kind, heavy, material: armored ? 'armor' : 'cloth',
+      source: s.kind, heavy, torsoImpact, material: armored ? 'armor' : 'cloth',
       cut: cut ?? undefined, normal: c.normal.clone().negate(), pass: d.pass.clone(), at, mark,
     });
     // прерывание подбора
@@ -1051,8 +1064,10 @@ export class Combat {
       // выбивание засчитывается сопернику только за его действие: удар активной дугой; упор в неподвижное
       // оружие в стойке — потеря хвата по своей вине
       const actA = aLead ? aAct : bAct, actD = aLead ? bAct : aAct;
-      this.drainGrip(sd, hD, ia.profile.clashGrip * clamp(I, 0, 1.3) * (ia.profile.weight / Math.max(id.profile.weight, 0.5)) ** 0.5, c.point, t, rdir, actA ? sa.id : -1);
-      this.drainGrip(sa, hA, id.profile.clashGrip * clamp(I, 0, 1.3) * 0.5, c.point, t, rdir.clone().negate(), actD ? sd.id : -1);
+      // Две ладони смягчают обычное столкновение. Точный отбив по-прежнему расходует полный хват.
+      const shock = clamp(I, 0, 1.3);
+      this.drainGrip(sd, hD, ia.profile.clashGrip * shock * (sd.arms.supportHand() ? 0.88 : 1) * (ia.profile.weight / Math.max(id.profile.weight, 0.5)) ** 0.5, c.point, t, rdir, actA ? sa.id : -1);
+      this.drainGrip(sa, hA, id.profile.clashGrip * shock * (sa.arms.supportHand() ? 0.88 : 1) * 0.5, c.point, t, rdir.clone().negate(), actD ? sd.id : -1);
     }
     const heavy = wa.profile.kind === 'hammer' || wb.profile.kind === 'hammer';
     if (ia.profile.kind === 'hammer' && I >= 0.7) this.requestHitstop(0.03);

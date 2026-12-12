@@ -171,6 +171,14 @@ export class AudioSys {
     this.tone(t, heavy ? 87 : 105, heavy ? 0.17 : 0.13, (heavy ? 0.75 : 0.65) * k, 'sine', heavy ? 42 : 55);
   }
 
+  /** Короткая атака и низкая составляющая, слышимая в том числе на динамике телефона. */
+  torsoImpact(power: number): void {
+    if (!this.ok('torso', 0.075)) return;
+    const t = this.ctx!.currentTime;
+    this.noiseBurst(t, 0.065, 'lowpass', 750, 0.8, 0.5 * power);
+    this.tone(t, 205, 0.135, 0.38 * power, 'sine', 86);
+  }
+
   /** Совместимость: рубящий контакт без классификации. */
   cut(intensity: number): void {
     this.chop(intensity);

@@ -44,15 +44,16 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   const k = g.strength * (it.gripBlend < 1 ? 0.5 : 1);
   bodies.length = 0;
   bodies.push(it.cache, hand);
-  // При ручном вводе обратная связь — по кисти. Импульсы распределяются по жёстко
-  // связанным телам с учётом их инерции, чтобы связь хвата не получала скачка скорости.
+  // С подвижным хватом ориентацию измеряем на самом клинке. В прежних режимах
+  // ручного управления отслеживаем жёстко связанную с предметом кисть.
   const own = f.arms.drivesWrist(side);
-  const driven = own ? hand : it.cache;
+  const driveBlade = own && prof.supportGripY !== undefined && f.intent.swordStick && !f.intent.legacyStickMode;
+  const driven = own && !driveBlade ? hand : it.cache;
   _grip.copy(driven.pos);
 
   // --- ориентация ---
   _qt.copy(g.rot);
-  if (!own) _qt.multiply(GRIP_FRAME);
+  if (!own || driveBlade) _qt.multiply(GRIP_FRAME);
   _q.copy(driven.rot).invert();
   _qt.multiply(_q);
   rotVecFromQuat(_qt, _e);
@@ -63,7 +64,8 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   if (level > 0) {
     // Проводим разворот через заданную высоту. Короткий путь полной ориентации при смене стороны
     // может вместо горизонтального поворота провести длинный клинок через пол.
-    _blade.set(0, 0, 1).applyQuaternion(hand.rot);
+    if (driveBlade) _blade.set(0, 1, 0).applyQuaternion(it.cache.rot);
+    else _blade.set(0, 0, 1).applyQuaternion(hand.rot);
     _axisGoal.set(0, 0, 1).applyQuaternion(g.rot);
     const yaw = Math.atan2(_blade.x, _blade.z);
     const turn = wrapAngle(Math.atan2(_axisGoal.x, _axisGoal.z) - yaw);

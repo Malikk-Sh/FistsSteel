@@ -26,6 +26,10 @@ export interface ItemProfile {
   name: string;
   category: 'weapon' | 'shield';
   reach: number;
+  /** Масштаб длины относительно исходного визуала (без изменения ширины). */
+  lengthScale?: number;
+  /** Смещение второй ладони от ведущей по локальной оси Y, в метрах. */
+  supportGripY?: number;
   mass: number;
   com: Vector3;
   /** Главные моменты инерции относительно центра масс (X, Y, Z). */
@@ -87,13 +91,14 @@ export const ITEM_PROFILES: Record<ItemKind, ItemProfile> = {
   long_sword: {
     kind: 'long_sword',
     name: 'Длинный меч',
+    supportGripY: -0.15,
     category: 'weapon',
     reach: 1.05 * H,
     mass: 1.6,
     com: v(0, 0.5, 0),
     inertia: v(0.42, 0.003, 0.42),
     parts: [
-      { role: 'haft', kind: 'capsule', a: v(0, -0.16, 0), b: v(0, 0.0, 0), r: 0.024 },
+      { role: 'haft', kind: 'capsule', a: v(0, -0.23, 0), b: v(0, 0.0, 0), r: 0.024 },
       { role: 'guard', kind: 'box', a: v(0, 0.045, 0), half: v(0.02, 0.022, 0.12) },
       { role: 'active', kind: 'capsule', a: v(0, 0.12, 0), b: v(0, 1.05 * H - 0.03, 0), r: 0.026 },
     ],
@@ -125,13 +130,14 @@ export const ITEM_PROFILES: Record<ItemKind, ItemProfile> = {
   short_sword: {
     kind: 'short_sword',
     name: 'Короткий меч',
+    supportGripY: -0.115,
     category: 'weapon',
     reach: 0.62 * H,
     mass: 1.05,
     com: v(0, 0.3, 0),
     inertia: v(0.1, 0.0015, 0.1),
     parts: [
-      { role: 'haft', kind: 'capsule', a: v(0, -0.12, 0), b: v(0, 0.0, 0), r: 0.022 },
+      { role: 'haft', kind: 'capsule', a: v(0, -0.177, 0), b: v(0, 0.0, 0), r: 0.022 },
       { role: 'guard', kind: 'box', a: v(0, 0.035, 0), half: v(0.018, 0.018, 0.085) },
       { role: 'active', kind: 'capsule', a: v(0, 0.09, 0), b: v(0, 0.62 * H - 0.025, 0), r: 0.026 },
     ],
@@ -243,6 +249,20 @@ export const ITEM_PROFILES: Record<ItemKind, ItemProfile> = {
   },
 };
 
+
+const sword = ITEM_PROFILES.long_sword;
+sword.lengthScale = 0.85;
+sword.reach *= sword.lengthScale;
+sword.com.y *= sword.lengthScale;
+sword.inertia.x *= sword.lengthScale ** 2;
+sword.inertia.z *= sword.lengthScale ** 2;
+sword.activeA.y *= sword.lengthScale;
+sword.activeB.y *= sword.lengthScale;
+for (const part of sword.parts) {
+  if (part.role !== 'haft') part.a.y *= sword.lengthScale;
+  if (part.b) part.b.y *= sword.lengthScale;
+  if (part.half) part.half.y *= sword.lengthScale;
+}
 
 export type ArmorKind = 'chest_plate' | 'pauldron';
 export interface ArmorProfile {

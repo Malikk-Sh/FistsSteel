@@ -62,21 +62,21 @@ describe('Первая дуэль: учебная цель «обезоружи�
     sim.dispose();
   });
 
-  it('герой без ввода: мечник бьёт в оружие стойки, но выбивание не засчитывается — победы нет', () => {
+  it('герой без ввода: атаки мечника не засчитываются герою — победы нет', () => {
     for (const w of ['hammer', 'long_sword'] as const) {
       const sim = newSim(4);
       const m = missionById(1);
       const enc = new Encounter(sim, { hero: heroSpec(w), waves: m.waves, maxAttackers: m.maxAttackers, seed: 3, objective: m.objective });
       enc.start();
-      let clashes = 0, credited = 0;
+      let contacts = 0, credited = 0;
       runEnc(enc, 8, (evs) => {
         for (const e of evs) {
-          if (e.type === 'clash' && e.kind === 'clash') clashes++;
+          if ((e.type === 'clash' && e.kind === 'clash') || (e.type === 'hit' && e.by !== enc.hero.id)) contacts++;
           if (e.type === 'disarm' && e.by === enc.hero.id) credited++;
         }
       });
-      // соперник действительно встречал оружие героя
-      expect(clashes).toBeGreaterThan(0);
+      // С коротким клинком соперник может достать тело вместо оружия стойки.
+      expect(contacts).toBeGreaterThan(0);
       expect(credited).toBe(0);
       expect(enc.objectiveDone).toBe(false);
       expect(enc.outcome).not.toBe('victory');

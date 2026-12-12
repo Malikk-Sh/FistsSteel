@@ -151,6 +151,8 @@ export class TwoThumb {
   }
 
   aimRadius = 60;
+  /** Размах текущего хода: выход за круг не создаёт мёртвого обратного пути. */
+  private aimExtent = 60;
 
   get fixedAimX(): number {
     const inset = Math.min(196, this.width * 0.26);
@@ -226,7 +228,7 @@ export class TwoThumb {
       a.mag = 0;
       a.dx = 0;
       a.dy = 0;
-      if (this.mode === 'analog') this.recomputeAim();
+      if (this.mode === 'analog') { this.aimExtent = this.aimRadius; this.recomputeAim(); }
       const tr = this.track;
       tr.dx = 0;
       tr.dy = 0;
@@ -411,7 +413,11 @@ export class TwoThumb {
     const x = a.x - a.cx, y = a.y - a.cy;
     const length = Math.hypot(x, y);
     const dead = 4;
-    a.mag = Math.max(0, Math.min(1, (length - dead) / (this.aimRadius - dead)));
+    // Крайний ход растягивает шкалу этого отклонения, но не сдвигает нейтраль.
+    // Возврат от любой крайней точки сразу уменьшает команду; центр всегда даёт ноль.
+    if (length <= dead) this.aimExtent = this.aimRadius;
+    this.aimExtent = Math.max(this.aimRadius, this.aimExtent, length);
+    a.mag = Math.max(0, Math.min(1, (length - dead) / Math.max(1, this.aimExtent - dead)));
     a.dx = length > dead ? x / length : 0;
     a.dy = length > dead ? y / length : 0;
   }

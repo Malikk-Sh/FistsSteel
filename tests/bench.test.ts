@@ -169,7 +169,7 @@ describe('Стенд боевых правил (раздел 14)', () => {
   });
 
   it('B09: удар по щиту не начисляет дозу телу за ним, мимо края щита — контакт открытой части', () => {
-    function trial(heroPos: Vector3, heroYaw: number) {
+    function trial(heroPos: Vector3, heroYaw: number, dir: 'center' | 'low' = 'center') {
       const sim = newSim(1);
       sim.combat.graceUntil = 0.9;
       // правило щита проверяется шаблонным ударом из штатной высокой стойки (низкая стойка героя — отдельно)
@@ -179,7 +179,7 @@ describe('Стенд боевых правил (раздел 14)', () => {
       sb.invulnerable = true;
       run(sim, 0.6);
       const res = { shield: 0, core: 0, body: 0 };
-      attack(hero, 'center');
+      attack(hero, dir);
       run(sim, 1, (evs) => {
         for (const e of evs) {
           if (e.type === 'clash' && e.material === 'shield') res.shield++;
@@ -192,10 +192,10 @@ describe('Стенд боевых правил (раздел 14)', () => {
       sim.dispose();
       return res;
     }
-    const covered = trial(new Vector3(1.9, 0, 0.2), -Math.PI / 2); // со стороны щита
+    const covered = trial(new Vector3(1.6, 0, 0.2), -Math.PI / 2); // со стороны щита
     expect(covered.shield).toBeGreaterThan(0);
     expect(covered.core).toBe(0);
-    const open = trial(new Vector3(-1.9, 0, 0.2), Math.PI / 2); // открытый бок
+    const open = trial(new Vector3(-1.6, 0, 0.2), Math.PI / 2, 'low'); // открытая нога ниже края щита
     expect(open.body).toBeGreaterThan(0);
   });
 
@@ -405,7 +405,7 @@ describe('Приёмка управления и веса (раздел 15)', ()
   });
 
   it('U02: точный отбив — только при встрече клинков в окне 35–165 мс после кнопки', () => {
-    function duel(parryAt: number, attDist = 2.0) {
+    function duel(parryAt: number, attDist = 1.7) {
       const sim = newSim(1);
       const def = sim.addFighter(heroSpec('long_sword'), new Vector3(0, 0, 0), 0, 0, true);
       // защитная поза одна и та же в стойке и в отбиве: время встречи не зависит от нажатия

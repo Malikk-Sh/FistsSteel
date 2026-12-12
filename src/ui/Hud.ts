@@ -280,6 +280,10 @@ export class Hud {
     this.aim.classList.toggle('hidden', !stickMode);
     this.atk.classList.toggle('gone', stickMode);
     if (stickMode) {
+      const radius = analog ? rec.aimRadius : 58;
+      this.aimBase.style.width = this.aimBase.style.height = `${radius * 2}px`;
+      this.aimBase.style.margin = `${-radius}px 0 0 ${-radius}px`;
+      const knobTravel = Math.max(12, radius - 16);
       const s = rec.aim;
       if (s.active) {
         this.aim.classList.remove('idle');
@@ -288,8 +292,8 @@ export class Hud {
         this.aimBase.style.left = `${bx}px`;
         this.aimBase.style.top = `${by}px`;
         // точка — там, где палец: стрелка показывает направление движения кисти
-        this.aimKnob.style.left = `${analog ? bx + s.dx * s.mag * 44 : clampDraw(s.x, 26, W)}px`;
-        this.aimKnob.style.top = `${analog ? by + s.dy * s.mag * 44 : clampDraw(s.y, 26, Hh)}px`;
+        this.aimKnob.style.left = `${analog ? bx + s.dx * s.mag * knobTravel : clampDraw(s.x, 26, W)}px`;
+        this.aimKnob.style.top = `${analog ? by + s.dy * s.mag * knobTravel : clampDraw(s.y, 26, Hh)}px`;
         // стрелка хода: короткая и бледная — прицеливание, длинная и яркая — удар
         this.aimDir.style.opacity = s.mag > 0.05 ? `${0.35 + 0.65 * s.mag}` : '0';
         this.aimDir.style.transform = `rotate(${Math.atan2(s.dy, s.dx)}rad) scaleX(${0.4 + 0.9 * s.mag})`;
