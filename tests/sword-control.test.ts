@@ -144,11 +144,11 @@ describe('Доведение после отпускания и контакт �
 
 describe('Длина и положение кисти', () => {
   it('видимое острие, рабочая поверхность и коллайдер укорочены вместе', () => {
-    const p = ITEM_PROFILES.long_sword, reach = 1.05 * H * 0.85;
+    const p = ITEM_PROFILES.long_sword, reach = 1.05 * H * 0.78;
     expect(p.reach).toBeCloseTo(reach);
     expect(p.activeB.y).toBeCloseTo(reach);
     const blade = p.parts.find(p => p.role === 'active')!;
-    expect(blade.b!.y).toBeCloseTo((1.05 * H - 0.03) * 0.85);
+    expect(blade.b!.y).toBeCloseTo((1.05 * H - 0.03) * 0.78);
     const mesh = buildItemMesh(p, 'low');
     expect(new Box3().setFromObject(mesh.group).max.y).toBeCloseTo(reach, 5);
     mesh.group.traverse(obj => { if ('geometry' in obj) (obj.geometry as { dispose(): void }).dispose(); });

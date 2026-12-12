@@ -251,11 +251,14 @@ export const ITEM_PROFILES: Record<ItemKind, ItemProfile> = {
 
 
 const sword = ITEM_PROFILES.long_sword;
-sword.lengthScale = 0.85;
+// Укорачиваем рабочую часть, сохраняя массу и баланс двуручного меча.
+// За длиной следуют отрисовка и оба вида контакта, за балансом — центр масс и инерция.
+const balanceScale = 0.85;
+sword.lengthScale = 0.78;
 sword.reach *= sword.lengthScale;
-sword.com.y *= sword.lengthScale;
-sword.inertia.x *= sword.lengthScale ** 2;
-sword.inertia.z *= sword.lengthScale ** 2;
+sword.com.y *= balanceScale;
+sword.inertia.x *= balanceScale ** 2;
+sword.inertia.z *= balanceScale ** 2;
 sword.activeA.y *= sword.lengthScale;
 sword.activeB.y *= sword.lengthScale;
 for (const part of sword.parts) {

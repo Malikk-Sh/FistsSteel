@@ -43,6 +43,8 @@ export class GameRenderer {
   hitMarks = true;
   heroId = -1;
   private time = 0;
+  private shakeAt = -1;
+  private peakShake = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -129,6 +131,8 @@ export class GameRenderer {
     this.particles.clear();
     this.wounds.clear();
     this.impacts.clear();
+    this.shakeAt = -1;
+    this.peakShake = 0;
     this.sim = null;
   }
 
@@ -198,9 +202,23 @@ export class GameRenderer {
 
   /** Угол направления в мире на экране (для вытянутого контура удара). */
   private screenAngle(at: THREE.Vector3, dir: THREE.Vector3): number {
-    const a = this.rig.project(_a.copy(at));
-    const b = this.rig.project(_b.copy(at).addScaledVector(dir, 0.3));
-    return Math.atan2(-(b.y - a.y), b.x - a.x);
+    const a = this.rig.project(at, _a);
+    const b = this.rig.project(_b.copy(at).addScaledVector(dir, 0.3), _b);
+    // project возвращает доли ширины и высоты. Для угла нужны одинаковые единицы.
+    return Math.atan2(a.y - b.y, (b.x - a.x) * this.rig.camera.aspect);
+  }
+
+  /** Несколько контактов одного взмаха дают один толчок по самому сильному событию. */
+  private shake(amount: number): void {
+    if (this.time - this.shakeAt > 0.075) {
+      this.shakeAt = this.time;
+      this.peakShake = 0;
+    }
+    const peak = Math.min(0.07, amount);
+    if (peak > this.peakShake) {
+      this.rig.shake(peak - this.peakShake);
+      this.peakShake = peak;
+    }
   }
 
   /**
@@ -213,25 +231,25 @@ export class GameRenderer {
         case 'clash': {
           const parry = e.kind === 'parry';
           const shield = e.kind === 'block';
-          const n = parry ? 26 : shield ? 7 : 12;
-          const col = parry ? 0xfff3b0 : shield ? 0xd9b38a : 0xffd27a;
-          this.particles.burst(e.pos, n, col, parry ? 5.5 : 3.5, { size: parry ? 0.07 : 0.05, life: parry ? 0.45 : 0.3, gravity: 6, dir: e.dir });
-          if (!shield) this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.dir), 'light', parry ? 0.75 : 0.4 + 0.15 * Math.min(1, e.intensity));
-          if (parry) this.rig.shake(0.05);
-          if (e.attacker === this.heroId || e.defender === this.heroId) this.rig.shake(0.03 * e.intensity * (e.heavy ? 2 : 1));
+          const n = parry ? 14 : shield ? 5 : 8;
+          const col = parry ? 0x8be4ff : shield ? 0xd9b38a : 0xffc25e;
+          this.particles.burst(e.pos, n, col, parry ? 4.5 : 3, { size: parry ? 0.048 : 0.033, life: parry ? 0.31 : 0.22, gravity: 6, dir: e.dir });
+          this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.dir), e.kind, parry ? 0.8 : 0.46 + 0.14 * Math.min(1, e.intensity));
+          if (e.attacker === this.heroId || e.defender === this.heroId) this.shake(parry ? 0.048 : 0.024 * e.intensity * (e.heavy ? 1.5 : 1));
           break;
         }
         case 'hit': {
           const fv = this.fighters.get(e.fighter);
           const impact = e.torsoImpact ?? 0;
+          const mine = e.by === this.heroId || e.fighter === this.heroId;
           if (impact) {
-            this.particles.burst(e.pos, 5, e.armored ? 0xffdf98 : 0xe9d5b7, 2.2 + impact, {
-              size: 0.075, life: 0.23, gravity: 3, drag: 3, up: 0.25, dir: e.dir,
+            this.particles.burst(e.pos, 4, e.armored ? 0xffdf98 : 0xe9d5b7, 2.2 + impact, {
+              size: 0.041, life: 0.18, gravity: 3, drag: 3, up: 0.25, dir: e.dir,
             });
           }
           if (e.cut === 'mark' || e.cut === 'deep') {
             const deep = e.cut === 'deep';
-            fv?.flash(e.seg, deep ? Math.min(1, 0.6 + e.intensity * 0.4) : 0.25);
+            fv?.flash(e.seg, deep ? Math.min(0.8, 0.4 + e.intensity * 0.25 + impact * 0.15) : 0.24);
             if (fv && e.mark) {
               const local = fv.addMark(e.seg, e.mark, e.cut, e.armored);
               const anchor = fv.segs.get(e.seg)?.group;
@@ -240,26 +258,24 @@ export class GameRenderer {
               }
             }
             if (e.armored || !this.hitMarks) {
-              this.particles.burst(e.pos, deep ? 12 : 3, e.armored ? 0xeef2f6 : 0xd8ccb8, deep ? 2.8 : 1.4,
-                { size: deep ? 0.05 : 0.03, life: deep ? 0.4 : 0.22, gravity: 9, up: 0.5, dir: e.pass });
+              this.particles.burst(e.pos, deep ? 7 : 3, e.armored ? 0xeef2f6 : 0xd8ccb8, deep ? 2.8 : 1.4,
+                { size: deep ? 0.04 : 0.03, life: deep ? 0.26 : 0.18, gravity: 9, up: 0.5, dir: e.pass });
             }
-            if (deep) this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.pass), e.armored || !this.hitMarks ? 'light' : 'dark', 0.5 + 0.25 * Math.min(1.2, e.intensity) + 0.21 * impact);
-            this.rig.shake(deep ? 0.06 * Math.min(1.4, e.intensity) * (e.heavy ? 1.3 : 1) + 0.045 * impact : 0.015);
+            if (deep) {
+              this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.pass), e.armored ? 'clash' : 'hit', 0.5 + 0.25 * Math.min(1.2, e.intensity) + 0.21 * impact);
+              if (mine) this.shake(0.035 * e.intensity * (e.heavy ? 1.3 : 1) + 0.025 * impact);
+            }
             break;
           }
           if (e.cut === 'sever') {
             // отделение показывает своё событие; здесь — только вспышка звена
-            fv?.flash(e.seg, 1);
+            fv?.flash(e.seg, 0.8);
             break;
           }
-          fv?.flash(e.seg, Math.min(1, 0.4 + e.intensity));
-          if (this.hitMarks) {
-            const col = e.armored ? 0xd8dde3 : 0xc9b8a0;
-            this.particles.burst(e.pos, e.armored ? 10 : 8, col, 2.4, { size: 0.045, life: 0.35, gravity: 9, up: 0.5, dir: e.dir });
-            this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.dir), e.armored ? 'light' : 'dark', 0.35 + 0.3 * Math.min(1.2, e.intensity));
-          }
-          this.particles.burst(e.pos, 6, 0xcfc3ae, 1.5, { size: 0.08, life: 0.5, gravity: 1, drag: 3 });
-          this.rig.shake(0.09 * Math.min(1.4, e.intensity) * (e.heavy ? 1.4 : 1));
+          fv?.flash(e.seg, Math.min(0.72, 0.32 + e.intensity * 0.5));
+          this.particles.burst(e.pos, e.armored ? 7 : 4, e.armored ? 0xd8dde3 : 0xc9b8a0, 2.4, { size: 0.04, life: 0.27, gravity: 9, up: 0.5, dir: e.dir });
+          this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.dir), e.armored ? 'clash' : 'hit', 0.35 + 0.3 * Math.min(1.2, e.intensity));
+          if (mine) this.shake(0.042 * e.intensity * (e.heavy ? 1.4 : 1));
           break;
         }
         case 'sever': {
@@ -273,9 +289,9 @@ export class GameRenderer {
               const normal = e.mid ? new THREE.Vector3(0, -1, 0) : local.clone().normalize();
               this.wounds.spray(anchor, local, normal, e.dir, 1.15);
             }
-            this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.dir), 'dark', 0.85);
-          } else this.particles.burst(e.pos, 10, 0xe6dccb, 2.5, { size: 0.05, life: 0.4, gravity: 8, dir: e.dir });
-          this.rig.shake(0.08);
+          } else this.particles.burst(e.pos, 7, 0xe6dccb, 2.5, { size: 0.04, life: 0.26, gravity: 8, dir: e.dir });
+          this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.dir), 'hit', 0.85);
+          if (e.by === this.heroId || e.fighter === this.heroId) this.shake(0.07);
           break;
         }
         case 'fall':
@@ -320,11 +336,11 @@ export class GameRenderer {
         iv.group.quaternion.copy(_q);
         if (iv.trail) {
           const prof = iv.item.profile;
-          _a.copy(prof.activeA).lerp(prof.activeB, 0.35).applyQuaternion(_q).add(_p);
+          _a.copy(prof.activeA).lerp(prof.activeB, prof.kind === 'hammer' ? 0.2 : 0.8).applyQuaternion(_q).add(_p);
           _b.copy(prof.activeB).applyQuaternion(_q).add(_p);
           // шлейф — только у подтверждённой активной дуги
           const active = iv.item.held && iv.item.activeArc && iv.item.tipSpeed > 3;
-          iv.trail.push(_a, _b, simTime + alpha / 60, active);
+          iv.trail.push(_a, _b, this.time, active, iv.item.arcId);
         }
       }
     }

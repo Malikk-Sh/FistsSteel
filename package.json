@@ -10,7 +10,7 @@
     "preview": "vite preview --host",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "bench": "tsx scripts/weight-bench.ts"
+    "bench": "node --import tsx scripts/weight-bench.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",

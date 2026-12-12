@@ -23,6 +23,8 @@ export type SimEvent =
   | {
     type: 'hit'; pos: Vector3; dir: Vector3; fighter: number; seg: SegId; intensity: number; dmg: 'cut' | 'blunt'; armored: boolean;
     by: number; source: 'weapon' | 'fist' | 'kick'; heavy: boolean; material: 'cloth' | 'armor';
+    /** Общий ключ подтверждённого взмаха для всех затронутых им зон. */
+    attackKey?: string;
     /** Результат контакта кромки: поверхностный след, глубокий проруб или отделение (для дробящих — нет). */
     cut?: CutKind;
     /** Акцент попадания мечом в корпус, 0..1. Только подтверждённая активная дуга. */

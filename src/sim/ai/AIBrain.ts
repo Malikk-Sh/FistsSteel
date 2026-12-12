@@ -42,6 +42,11 @@ export class AIBrain {
   private parryAt = -1;
   /** Атака соперника, на которую уже принято решение (номер его замаха). */
   private judgedSwing = -1;
+  private guardAgainAt = -1;
+  private previousHit = { key: '', time: -10, height: 0 };
+  private evadeAt = -1;
+  private evadeCooldown = -1;
+  private counterUntil = -1;
   private pendingAttack: AttackDir | null = null;
   /** Разрешение атаковать от координатора группы. */
   allowAttack = true;
@@ -49,6 +54,7 @@ export class AIBrain {
   startDelay = 0.6;
   attacksDone = 0;
   parriesTried = 0;
+  sidesteps = 0;
 
   constructor(f: Fighter, sim: Simulation, seed: number) {
     this.f = f;
@@ -109,6 +115,8 @@ export class AIBrain {
       it.armed = false;
       return;
     }
+    // Результаты завершившегося шага доступны до очередного sim.tick().
+    if (f.spec.resilience > 0 && !f.isHero) this.noticeRhythm(t);
     if (t >= this.nextThink) {
       this.think(t);
       this.nextThink = t + 0.08 + this.rng.next() * 0.04;
@@ -259,6 +267,25 @@ export class AIBrain {
     this.setState('windup');
   }
 
+  /** Два разных чистых удара на схожей высоте открывают шанс сменить угол.
+   * Реагируем с задержкой, только по уже случившимся контактам. */
+  private noticeRhythm(t: number): void {
+    const f = this.f, foe = f.focus;
+    if (!foe?.arms.manualDrive || f.motor.mode !== 'stand' || f.caps.move !== 'walk') return;
+    for (const e of this.sim.events) {
+      if (e.type !== 'hit' || e.fighter !== f.id || e.by !== foe.id || !e.attackKey ||
+          e.armored || e.cut === 'mark' || e.source !== 'weapon' || e.attackKey === this.previousHit.key) continue;
+      const prev = this.previousHit;
+      if (t >= this.evadeCooldown && t - prev.time < 1.4 && Math.abs(e.pos.y - prev.height) < 0.36) {
+        this.evadeAt = t + REACTION[f.spec.resilience] * 0.65;
+        this.evadeCooldown = t + 2.4;
+      }
+      prev.key = e.attackKey;
+      prev.height = e.pos.y;
+      prev.time = t;
+    }
+  }
+
   /** Реакция на подготовку и дугу соперника: отбив в рассчитанный момент или отступление. */
   private considerDefense(t: number, tgt: Fighter, dist: number): boolean {
     const f = this.f;
@@ -267,12 +294,17 @@ export class AIBrain {
     const active = ta.isAttacking();
     const reach = (tgt.weaponProfile()?.reach ?? 0.5) * 0.62 + 1.1;
     if (!(prepping || active) || dist > reach + 0.4) return false;
+    // Игрок может быстро вести клинок туда и обратно. Не отменяем
+    // каждую подготовку ИИ и не зацикливаем уход в ответ на каждый реверс.
+    const manual = ta.manualDrive && ta.manualCut;
+    if (manual && (t < this.guardAgainAt || this.state === 'windup' || (f.spec.prep ?? 1) >= 2)) return false;
     if (this.judgedSwing === ta.swingsStarted) return this.state === 'retreat';
     // реакция на видимую подготовку
     const seen = t - ta.strikeStartedAt;
     const reaction = REACTION[f.spec.resilience] ?? 0.3;
     if (seen < reaction * 0.5) return false;
     this.judgedSwing = ta.swingsStarted;
+    if (manual) this.guardAgainAt = t + (f.spec.resilience === 2 ? 0.85 : 1.25);
     const prof = f.weaponProfile();
     const tp = tgt.weaponProfile();
     if (prof && prof.parry && tp && this.state !== 'attack' && this.rng.chance(PARRY_CHANCE[f.spec.resilience] ?? 0.3)) {
@@ -374,6 +406,32 @@ export class AIBrain {
     // ветеран без свободной кисти сбрасывает щит ради меча
     if (!f.caps.weaponHand && !f.caps.freeHand && f.caps.canDropShield && this.pickCandidate()) {
       f.intent.drop = true;
+    }
+
+    // Если успели заметить повтор, уходим под углом от линии боя. У бортика
+    // выбираем сторону к центру. Ответ проходит обычную видимую подготовку.
+    if (this.evadeAt >= 0 && t >= this.evadeAt) {
+      const recent = t - this.evadeAt < 0.26;
+      this.evadeAt = -1;
+      if (recent && f.caps.move === 'walk' && f.motor.mode === 'stand' && dist < 2.25 &&
+          this.state !== 'attack' && this.state !== 'windup' && this.state !== 'pickup') {
+        const step = new Vector3(-dirTo.z, 0, dirTo.x);
+        const edge = Math.hypot(p.x, p.z) > this.sim.arena.radius - 1.15;
+        step.multiplyScalar(edge ? (step.dot(p) > 0 ? -1 : 1) : this.strafeSign);
+        this.strafeSign *= -1;
+        this.press(step.addScaledVector(dirTo, edge ? 0.4 : -0.5), 0.9);
+        this.sidesteps++;
+        this.counterUntil = t + 0.78;
+        this.guardAgainAt = this.counterUntil;
+        this.setState('retreat');
+        return;
+      }
+    }
+    if (this.state === 'retreat' && this.counterUntil > t && this.stateT >= 0.23 &&
+        this.allowAttack && dist <= this.strikeRange() + 0.12) {
+      this.counterUntil = -1;
+      this.startWindup(t, tgt, 0.7);
+      return;
     }
 
     // 3) защита при замеченной подготовке соперника

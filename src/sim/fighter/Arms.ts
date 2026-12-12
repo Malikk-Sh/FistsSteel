@@ -186,10 +186,18 @@ export class Arms {
   private readonly lastStick = new Vector2();
   private readonly rawStick = new Vector2();
   private verticalStickStroke = false;
+  /** Насколько текущий ход вышел на боковую проводку. У центра сохраняем принятую высоту. */
+  private sweepMix = 0;
+  private sweepSign = 0;
+  private turningTime = 0;
+  /** Направление активного торможения при реверсе, в системе корпуса. */
+  turnDrive = 0;
+  get levelSweep(): number { return this.sweepMix; }
   private stickHeld = false;
   private stickTailUntil = -10;
   private stickSide = 1;
   private stickForward = 0;
+  private stickFacing = 1;
   /** Остановка и отскок сами по себе не запускают второй удар. */
   private lastStickArc = -10;
 
@@ -492,6 +500,16 @@ export class Arms {
   parryPose(out: number): WPose {
     const foe = this.f.focus;
     const busy = foe && foe.status === 'active' && (foe.arms.isPreparing() || foe.arms.isAttacking());
+    // У свободного хода нет шаблонного attackDir. Оцениваем траекторию уже
+    // движущегося предмета. Против поперечного хода защита закрывает корпус.
+    if (busy && foe!.arms.manualCut && foe!.caps.weaponHand) {
+      const blade = foe!.hands[foe!.caps.weaponHand]!;
+      const v = _v8b.subVectors(blade.tip, blade.prevTip);
+      if (Math.hypot(v.x, v.z) > Math.abs(v.y) * 1.4 + 0.015) {
+        const height = clamp((blade.tip.y + blade.cache.pos.y) * 0.5 - 0.26, 0.76, 1.26);
+        return mk(out * 0.1, height, 0.42, -out * 0.45, 1.18, 0);
+      }
+    }
     const fa = busy ? foe!.arms.attackDir : null;
     const fh = foe?.caps.weaponHand ?? 'R';
     const hs = fh === 'R' ? 1 : -1;
@@ -517,7 +535,7 @@ export class Arms {
   // ---------- состояние для других систем ----------
   /** Идёт активная дуга (урон по телу разрешён). */
   isAttacking(): boolean {
-    return this.wState === 'strike' || this.wState === 'side' || this.fState === 'active' || this.kState === 'active';
+    return (this.manualDrive && this.manualCut) || this.wState === 'strike' || this.wState === 'side' || this.fState === 'active' || this.kState === 'active';
   }
   /** Видимая подготовка: замах, кулак или нога в подготовке, палец в зоне атаки. */
   isPreparing(): boolean {
@@ -601,6 +619,13 @@ export class Arms {
     this.manualDrive = false;
     const mode = f.motor.mode;
     const it = f.intent;
+    // Без управления в падении и после потери предмета нельзя сохранить
+    // активную поверхность от предыдущего тика.
+    if (!f.caps.weaponHand || f.status !== 'active' || (mode !== 'stand' && mode !== 'crawl')) {
+      this.manualCut = this.inEpisode = false;
+      this.sweepMix = 0;
+      this.stickTailUntil = -10;
+    }
     // команда атаки: принять, отложить в буфер или отбросить
     if (it.attack) this.command(it.attack, t);
     if (this.buffered && t - this.bufferedAt > ATTACK_BUFFER + 0.2) this.buffered = null;
@@ -1108,8 +1133,17 @@ export class Arms {
     if (!held || newTouch) this.verticalStickStroke = false;
     else if (Math.hypot(rx, ry) > 0.0001) this.verticalStickStroke = Math.abs(ry) > Math.abs(rx) * 1.25;
     this.rawStick.set(rawX, y);
+    // В начале жеста есть поднятая стойка для удара вниз. При ходе вбок обе
+    // половины площадки соединены одной плоскостью, в том числе при реверсе.
+    if (!held || !sword || newTouch) this.sweepMix = 0;
+    if (sword && held) {
+      const across = smoothstep(0.10, 0.34, Math.abs(rawX));
+      this.sweepMix = Math.max(this.sweepMix, across);
+      if (Math.abs(y) > 0.85 && Math.abs(rawX) < 0.14) this.sweepMix = 0;
+    }
     // Подавление поперечного дрожания относится только к вертикальной проводке, не к малым боковым ходам.
-    const x = sword && this.verticalStickStroke ? rawX * smoothstep(0.10, 0.25, Math.abs(rawX)) : rawX;
+    const x = sword && this.verticalStickStroke
+      ? rawX * lerp(smoothstep(0.10, 0.25, Math.abs(rawX)), 1, this.sweepMix) : rawX;
     const extent = Math.min(1, Math.hypot(x, y));
     const firstStick = isFirstStickReplay(input);
     if (!held || newTouch || this.manualAnchor) {
@@ -1129,6 +1163,16 @@ export class Arms {
 
     const dx = x - this.lastStick.x, dy = y - this.lastStick.y;
     this.lastStick.set(x, y);
+    // Короткое окно только при осмысленной смене стороны. Мелкое дрожание
+    // не меняет направления, вертикальная команда сразу выключает торможение.
+    this.turningTime -= dt;
+    if (!sword || newTouch || !held || this.sweepMix < 0.6 || Math.abs(dy) > 0.16) {
+      this.sweepSign = this.turningTime = 0;
+    } else if (Math.abs(dx) > Math.max(0.026, Math.abs(dy) * 1.25)) {
+      if (this.sweepSign * dx < 0) this.turningTime = 0.064;
+      this.sweepSign = Math.sign(dx);
+    }
+    this.turnDrive = this.turningTime > 0 ? this.sweepSign * this.stickSide : 0;
     const travel = Math.hypot(dx, dy) * f.sk.armLen;
     this.manualCmd = travel / dt;
     this.manualMoved = held && travel > 0.0001;
@@ -1145,7 +1189,7 @@ export class Arms {
     } else this.handSpeed = 0;
 
     const speed = this.manualMoved ? smoothstep(0.18, 0.8, this.handSpeed) : 0;
-    const boost = speed * (0.36 + 0.64 * Math.max(0, -this.cmdScreen.y));
+    const boost = speed * (0.36 + 0.64 * Math.max(0, -this.cmdScreen.y, 0.65 * this.sweepMix * Math.abs(this.cmdScreen.x)));
     this.stickBoost = held && !firstStick ? Math.max(boost, this.stickBoost * Math.exp(-7 * dt)) : 0;
 
     if (held) {
@@ -1163,6 +1207,7 @@ export class Arms {
         if (Math.abs(side) > (fixedStick ? 0.14 : 0.2)) this.stickSide = Math.sign(side);
         this.stickForward = forward;
       }
+      if (newTouch || this.manualMoved || extent < 0.08) this.stickFacing = side;
       const lateral = x * (walkingStick ? side : this.stickSide);
       const along = fixedStick ? this.stickForward : forward;
       const paired = fixedStick && this.supportHand() !== null;
@@ -1198,6 +1243,24 @@ export class Arms {
         // удлиняет проекцию даже при команде назад.
         const sideReach = profile * clamp(x * along * 3, -1, 1) * (1 - smoothstep(0.1, 0.55, Math.abs(y)));
         this.to.pitch = lerp(this.to.pitch, lerp(0.78 + high * 0.64 - 0.18 * sideReach, finish, drop), plane);
+        const mix = this.sweepMix * (1 - smoothstep(0.48, 0.84, Math.abs(y)) * plane);
+        if (mix > 0) {
+          const bend = lateral * (1.22 - (x * along > 0 ? 1.17 : 0.88) * Math.sign(x) * along);
+          const angle = bend - reserve * (1 - Math.abs(x));
+          const sideTravel = Math.abs(x);
+          const fore = 0.39 - 0.055 * sideTravel + x * along * 0.12;
+          // У наклонённой камеры ближний конец траектории выглядит ниже.
+          // Частично компенсируем разницу в глубине относительно положения перед
+          // корпусом. В середине сохраняем физическую высоту попадания.
+          const near = this.stickFacing * (Math.cos(angle) - 1 + (fore - 0.39) / reach)
+            - along * (Math.sin(angle) + lateral * 0.24 / reach);
+          const level = y * smoothstep(0.02, 0.48, Math.abs(y));
+          const lift = clamp((0.59 - 0.09 * this.stickFacing) * near, -0.64, 0.64) * (1 - smoothstep(0.25, 0.83, Math.abs(y)));
+          this.to.fwd = lerp(this.to.fwd, fore, mix);
+          this.to.up = lerp(this.to.up, 1.23 + 0.36 * level + f.motor.crouch * 0.6, mix);
+          this.to.yaw = lerp(this.to.yaw, angle, mix);
+          this.to.pitch = lerp(this.to.pitch, Math.max(floorPitch, 0.025 + lift + level * (y > 0 ? 1.25 : 1.03)), mix);
+        }
         if (t - this.weakMoveAt > MANUAL.intentWindow) {
           const clearance = Math.asin(clamp((tipFloor - wristY) / reach, -1, 1));
           this.to.pitch = lerp(this.to.pitch, Math.max(this.to.pitch, clearance), plane * drop);
@@ -1495,6 +1558,10 @@ export class Arms {
       this.episodeArmed = false;
       this.inEpisode = true;
       this.episodeDir.copy(this.strokeDir.lengthSq() > 0.5 ? this.strokeDir : this.cmdScreen);
+      // У ручной дуги нет шаблонной фазы prep. Сообщаем ИИ о ней
+      // только после разгона предмета, когда движение уже можно заметить.
+      this.strikeStartedAt = t;
+      this.swingsStarted++;
       this.arcsStarted++;
       if (bodyStroke) this.lastStickArc = t;
       f.sim.newArc(f);

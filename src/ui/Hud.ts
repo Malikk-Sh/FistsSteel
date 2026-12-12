@@ -69,6 +69,7 @@ export class Hud {
   private aimKnob: HTMLElement;
   private aimDir: HTMLElement;
   private aimCaption: HTMLElement;
+  private range: 'far' | 'near' | 'turn' | null = null;
   private atk: HTMLElement;
   private atkRing: HTMLElement;
   private atkCaption: HTMLElement;
@@ -186,7 +187,7 @@ export class Hud {
 
   /** Учебная цель боя: видна с начала, отмечается при выполнении. */
   setGoal(text: string, done = false): void {
-    this.goal.textContent = text;
+    if (this.goal.textContent !== text) this.goal.textContent = text;
     this.goal.classList.toggle('hidden', !text);
     this.goal.classList.toggle('done', done);
   }
@@ -275,7 +276,21 @@ export class Hud {
     // правая зона: стик оружия у вооружённого бойца, жесты — у безоружного
     const stickMode = rec.hasAimPad;
     const analog = rec.rightMode === 'analog';
-    const hint = analog ? 'держи и веди меч' : 'веди кисть · быстрый ход — удар';
+    // Подсказка дистанции не влияет на физику. С небольшим запасом на
+    // шаг и дыхание, чтобы кольцо не мигало у границы досягаемости.
+    const weapon = hero?.weaponProfile();
+    if (analog && hero && enemy && weapon && hero.motor.mode === 'stand') {
+      const a = hero.pelvisPos(), b = enemy.pelvisPos(), yaw = hero.motor.heading;
+      const d = hero.distTo(enemy);
+      const forward = ((b.x - a.x) * Math.sin(yaw) + (b.z - a.z) * Math.cos(yaw)) / Math.max(0.01, d);
+      const far = d > weapon.reach + (this.range === 'near' ? 0.48 : 0.36);
+      this.range = far ? 'far' : forward < (this.range === 'turn' ? 0.38 : 0.24) ? 'turn' : 'near';
+    } else this.range = null;
+    this.aim.classList.toggle('near', this.range === 'near');
+    this.aim.classList.toggle('level', analog && rec.aim.active && (hero?.arms.levelSweep ?? 0) > 0.8 && Math.abs(rec.aim.dy * rec.aim.mag) < 0.32);
+    const hint = !analog ? 'веди кисть · быстрый ход — удар'
+      : this.range === 'far' ? 'подойди ближе' : this.range === 'turn' ? 'развернись'
+      : '↔ сбоку    ↓ сверху';
     if (this.aimCaption.textContent !== hint) this.aimCaption.textContent = hint;
     this.aim.classList.toggle('hidden', !stickMode);
     this.atk.classList.toggle('gone', stickMode);
@@ -294,9 +309,12 @@ export class Hud {
         // точка — там, где палец: стрелка показывает направление движения кисти
         this.aimKnob.style.left = `${analog ? bx + s.dx * s.mag * knobTravel : clampDraw(s.x, 26, W)}px`;
         this.aimKnob.style.top = `${analog ? by + s.dy * s.mag * knobTravel : clampDraw(s.y, 26, Hh)}px`;
-        // стрелка хода: короткая и бледная — прицеливание, длинная и яркая — удар
-        this.aimDir.style.opacity = s.mag > 0.05 ? `${0.35 + 0.65 * s.mag}` : '0';
-        this.aimDir.style.transform = `rotate(${Math.atan2(s.dy, s.dx)}rad) scaleX(${0.4 + 0.9 * s.mag})`;
+        // Ручка показывает положение, штрих — ход пальца. При реверсе
+        // направление меняется ещё до перехода на другую половину круга.
+        const speed = analog ? Math.min(1, rec.aimSpeedAt(performance.now()) / 520) : s.mag;
+        const angle = analog ? Math.atan2(rec.track.vy, rec.track.vx) : Math.atan2(s.dy, s.dx);
+        this.aimDir.style.opacity = speed > 0.05 ? `${0.35 + 0.65 * speed}` : '0';
+        this.aimDir.style.transform = `rotate(${angle}rad) scaleX(${0.4 + 0.9 * speed})`;
       } else {
         this.aim.classList.add('idle');
         const x = analog ? rec.fixedAimX : this.mirror ? 150 : W - 196;

@@ -3,7 +3,8 @@ import { Simulation } from '../Simulation';
 import { Fighter } from '../fighter/Fighter';
 import { FighterSpec } from '../fighter/profiles';
 import { AIBrain, reachableItem } from '../ai/AIBrain';
-import { MissionDef } from './missions';
+import { MissionDef, roundSeconds } from './missions';
+import { ArenaRound } from './ArenaRound';
 import { yawOf } from '../math';
 
 export type Outcome = 'victory' | 'defeat' | 'draw';
@@ -19,6 +20,8 @@ export interface EncounterSetup {
   practice?: boolean;
   /** Учебная цель: «обезоружить» — победа, когда соперник выронил оружие от действия героя (обычная победа остаётся). */
   objective?: 'disarm';
+  /** Только для кампании с включённым судейством. */
+  roundSeconds?: number;
 }
 
 /**
@@ -40,6 +43,8 @@ export class Encounter {
   objectiveDone = false;
   /** Сколько секунд сцена остаётся без итогового экрана после решающего события. */
   outcomeDelay = 1.3;
+  round: ArenaRound | null = null;
+  previousScore = '';
   private waveClearedAt = -1;
   private stalemateT = 0;
   private lastAliveSnapshot = { hero: true, enemies: 0 };
@@ -50,8 +55,8 @@ export class Encounter {
     this.setup = setup;
   }
 
-  static fromMission(sim: Simulation, m: MissionDef, hero: FighterSpec, seed = 1): Encounter {
-    return new Encounter(sim, { hero, waves: m.waves, maxAttackers: m.maxAttackers, seed, objective: m.objective });
+  static fromMission(sim: Simulation, m: MissionDef, hero: FighterSpec, seed = 1, timed = true): Encounter {
+    return new Encounter(sim, { hero, waves: m.waves, maxAttackers: m.maxAttackers, seed, objective: m.objective, roundSeconds: roundSeconds(m, timed) });
   }
 
   start(): void {
@@ -67,6 +72,8 @@ export class Encounter {
 
   private spawnWave(i: number, initial: boolean): void {
     this.waveIndex = i;
+    const duration = this.setup.roundSeconds;
+    this.round = duration && !this.setup.practice && !this.setup.objective ? new ArenaRound(duration) : null;
     // убрать бойцов прошлой волны
     for (const e of this.enemies) {
       this.brains.delete(e.id);
@@ -168,7 +175,22 @@ export class Encounter {
         this.spawnWave(this.waveIndex + 1, false);
       }
     }
-    this.checkStalemate(dt);
+    // Обычное выбытие важнее счёта, включая последний тик. Убранные
+    // противники не приносят очки, пока идёт пауза перед следующей волной.
+    if (this.round && enemiesAlive > 0) {
+      const result = this.round.tick(dt, this.sim.events, this.hero.id, this.enemies);
+      if (result) {
+        const score = this.round.hero + ' — ' + this.round.opponents;
+        if (result === 'draw') this.finish('draw', 'Равный счёт  ' + score);
+        else if (result === 'loss') this.finish('defeat', 'По очкам  ' + score);
+        else if (lastWave) this.finish('victory', 'По очкам  ' + score);
+        else {
+          this.previousScore = score;
+          this.spawnWave(this.waveIndex + 1, false);
+        }
+        return;
+      }
+    } else if (!this.round) this.checkStalemate(dt);
     this.lastAliveSnapshot = { hero: heroAlive, enemies: enemiesAlive };
   }
 

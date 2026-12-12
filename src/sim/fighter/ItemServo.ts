@@ -59,7 +59,7 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   rotVecFromQuat(_qt, _e);
   const stickDrive = own && f.intent.swordStick && f.arms.manualDrive;
   const boost = stickDrive ? f.arms.stickBoost : 0;
-  const level = stickDrive ? smoothstep(0.30, 0.72, Math.abs(f.intent.aimX)) *
+  const level = stickDrive ? Math.max(f.arms.levelSweep, smoothstep(0.30, 0.72, Math.abs(f.intent.aimX))) *
     (1 - smoothstep(0.18, 0.5, Math.abs(f.intent.aimY))) : 0;
   if (level > 0) {
     // Проводим разворот через заданную высоту. Короткий путь полной ориентации при смене стороны
@@ -92,13 +92,20 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   }
   I = Math.max(I, 1e-3);
   // ручное ведение: потолок скорости и торможение своего оружия (молот тормозит раньше и мягче, ход хвата медленнее)
-  const tau = prof.servoTorque * k * f.sk.build.strength * (1 + 0.25 * level + 1.6 * boost);
+  const turnDrive = driveBlade && stickDrive && f.intent.aimActive ? f.arms.turnDrive : 0;
+  // Тормозим только остаток вращения в старую сторону. Как только
+  // клинок развернулся, его снова ведёт обычный привод с прежним весом.
+  const braking = turnDrive !== 0 && w.y * turnDrive < -1.5;
+  const tau = (braking ? 2.4 : 1) * prof.servoTorque * k * f.sk.build.strength * (1 + 0.25 * level + 1.6 * boost);
   const alpha = tau / I;
   const kv = 13 + 9 * boost;
   const wd = Math.min(kv * eMag, Math.sqrt(2 * alpha * (own ? (prof.servoBrake ?? 0.55) : 0.55) * eMag), prof.maxAngVel * (1 + 0.65 * boost));
   const gain = 1 - Math.exp(-40 * dt);
   if (eMag > 1e-6) _dw.copy(_e).multiplyScalar(wd / eMag).sub(w).multiplyScalar(gain);
   else _dw.copy(w).multiplyScalar(-gain);
+  if (braking) {
+    _dw.y = (1.6 * turnDrive - w.y) * (1 - Math.exp(-84 * dt));
+  }
   // импульс жёсткого поворота вокруг хвата
   _L.set(0, 0, 0);
   for (const b of bodies) {

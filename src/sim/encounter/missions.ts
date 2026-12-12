@@ -30,11 +30,11 @@ export const MISSIONS: MissionDef[] = [
   {
     id: 1, arena: 'yard', title: 'Первая дуэль', maxAttackers: 1, objective: 'disarm',
     lesson: 'Обезоружить мечника: медленный ход пальца прицеливает, быстрый бьёт — по руке и мечу соперника.',
-    waves: [{ enemies: [E({ behavior: 'swordsman', resilience: 0, equipment: { right: 'long_sword' }, prep: 2.2, speed: 0.75, power: 0.5, grip: 65, name: 'Медленный мечник' })] }],
+    waves: [{ enemies: [E({ behavior: 'swordsman', resilience: 0, equipment: { right: 'long_sword' }, prep: 2.2, speed: 0.75, power: 0.5, grip: 46, name: 'Медленный мечник' })] }],
   },
   {
     id: 2, arena: 'yard', title: 'Быстрые кулаки', maxAttackers: 1,
-    lesson: 'Оценить досягаемость клинка и изменить дугу до сближения.',
+    lesson: 'Следить за дистанцией, встретить противника чистым ударом.',
     waves: [{ enemies: [E({ behavior: 'brawler', resilience: 0, speed: 1.0, power: 0.7, name: 'Кулачник' })] }],
   },
   {
@@ -107,6 +107,11 @@ export const MISSIONS: MissionDef[] = [
     ],
   },
 ];
+
+// Секунды игрового времени на одну волну. Первая дуэль всегда учебная.
+export function roundSeconds(m: MissionDef, timed = true): number | undefined {
+  return !timed || m.objective ? undefined : m.waves.length > 1 ? 18 : 24;
+}
 
 export function missionById(id: number): MissionDef {
   return MISSIONS.find((m) => m.id === id) ?? MISSIONS[0];

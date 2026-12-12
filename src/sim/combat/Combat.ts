@@ -882,6 +882,7 @@ export class Combat {
     const mark = cut === 'mark' || cut === 'deep' ? this.markLocal(d) : undefined;
     this.sim.events.push({
       type: 'hit', pos: c.point.clone(), dir: kdir.clone(), fighter: f.id, seg, intensity: I, dmg, armored, by: s.owner.id,
+      attackKey: s.passive || s.weak ? undefined : s.arcKey,
       source: s.kind, heavy, torsoImpact, material: armored ? 'armor' : 'cloth',
       cut: cut ?? undefined, normal: c.normal.clone().negate(), pass: d.pass.clone(), at, mark,
     });
@@ -890,6 +891,12 @@ export class Combat {
     if (isCore(seg)) {
       // корпус и голова: локальный след, отдача и падение при достаточном импульсе — без счёта здоровья
       if (dmg === 'blunt' && (s.load >= 80 || s.kind === 'kick')) f.motor.staggerUntil = t + (s.load >= 80 ? 0.5 : 0.3);
+      // Тяжёлый незащищённый контакт расшатывает хват вместе с корпусом.
+      // Устойчивый двуручный хват теряет меньше, чем одноручный.
+      const holding = f.caps.weaponHand;
+      if (holding && cut === 'deep' && !armored && torsoImpact > 0 && !f.invulnerable) {
+        this.drainGrip(f, holding, (f.arms.supportHand() ? 9 : 15) * torsoImpact, c.point, t, kdir, s.owner.id);
+      }
       if (cut === 'deep') f.motor.staggerUntil = Math.max(f.motor.staggerUntil, t + (I > 1.0 ? 0.35 : 0.2));
       f.lastEvent = cut === 'deep' ? `${f.name}: глубокий проруб — ${SEG_NAMES_RU[seg]}` : `${s.owner.name} попал по корпусу (${f.name})`;
       if (cut === 'deep') this.record(f.lastEvent);
@@ -937,10 +944,15 @@ export class Combat {
       }
       if (limb && limb.kind === 'leg' && s.load >= 80) f.motor.staggerUntil = t + 0.45;
     }
-    // попадание по рабочей кисти расходует хват (след — немного)
-    if (limb && limb.kind === 'arm' && f.hands[limb.side] && cut !== 'sever') {
-      const k = cut === 'mark' ? 0.4 : 1;
-      this.drainGrip(f, limb.side, (s.load >= 80 ? 65 : 22) * I * k, c.point, t, kdir, s.owner.id);
+    // Обе ладони удерживают один предмет. Удар по вспомогательной руке
+    // слабее расшатывает тот же хват. Свободная рука на него не влияет.
+    if (limb && limb.kind === 'arm' && cut !== 'sever') {
+      const support = f.arms.supportHand() === limb.side;
+      const holding = support ? f.caps.weaponHand : limb.side;
+      const k = (cut === 'mark' ? 0.4 : 1) * (support ? 0.7 : 1);
+      if (holding && f.hands[holding]) {
+        this.drainGrip(f, holding, (s.load >= 80 ? 65 : 22) * I * k, c.point, t, kdir, s.owner.id);
+      }
     }
   }
 

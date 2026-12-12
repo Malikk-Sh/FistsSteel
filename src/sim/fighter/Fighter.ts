@@ -329,7 +329,7 @@ export class Fighter {
     for (const s of ['L', 'R'] as LimbSide[]) {
       const it = this.hands[s];
       if (it) it.updateGrip(dt);
-      if (t >= this.gripPauseUntil[s]) this.grip[s] = Math.min(this.gripMax, this.grip[s] + 18 * dt);
+      if (t >= this.gripPauseUntil[s]) this.grip[s] = Math.min(this.gripMax, this.grip[s] + 0.18 * this.gripMax * dt);
     }
     for (const id of SEG_IDS) {
       const g = this.rag.seg[id];

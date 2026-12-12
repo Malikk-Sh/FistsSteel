@@ -32,7 +32,7 @@ export interface BattleHooks {
 const ARENA_RADIUS = 6.5;
 const _v = new THREE.Vector3();
 const ATTACK_HINTS = {
-  analog: ['Проведи вниз из центра или замахнись сверху', 'Для шага во время взмаха используй стик ходьбы'],
+  analog: ['Проведи вбок через центр круга и обратно', 'Для удара сверху проведи вниз из центра'],
   stick: ['Веди кисть пальцем. Медленно — прицел, быстро — удар', 'Не отрывая палец, веди обратно — новый удар'],
   sword: ['Свайп вниз — рубящий удар', 'Свайп влево или вправо — боковой удар'],
   gesture: ['Тап в зоне удара — удар', 'Свайп вверх / вниз — высокий / низкий удар'],
@@ -477,7 +477,19 @@ export class Battle {
     const hero = this.enc.hero;
     const enemy = this.enc.enemies.filter((e) => e.status === 'active').sort((a, b) => a.distTo(hero) - b.distTo(hero))[0] ?? null;
     this.hud.setWaves(this.enc.totalWaves, this.enc.waveIndex);
-    if (this.enc.objectiveDone) this.hud.setGoal('Мечник обезоружен', true);
+    const round = this.enc.round;
+    if (round) {
+      const clock = round.overtime ? 'Ещё ' + round.remaining + ' с' : round.remaining + ' с';
+      const msg = this.enc.previousScore && round.remaining >= round.seconds - 1
+        ? 'Волна выиграна  ' + this.enc.previousScore
+        : 'Вы ' + round.hero + '  ·  ' + clock + '  ·  ' + (this.enc.enemies.length > 1 ? 'Враги ' : 'Враг ') + round.opponents;
+      this.hud.setGoal(msg, round.overtime);
+    } else if (this.enc.objectiveDone) this.hud.setGoal('Мечник обезоружен', true);
+    else if (this.cfg.setup.objective === 'disarm') {
+      const hand = enemy?.caps.weaponHand;
+      const loose = hand && enemy.grip[hand] < 0.5 * enemy.gripMax;
+      this.hud.setGoal(loose ? 'Хват ослаб · выбей меч' : 'Цель — обезоружить мечника', !!loose);
+    }
     // контекстное действие: «Взять» при доступной рукояти, «Бросить» — удержанием
     let mode: 'take' | 'drop' | null = null;
     if (hero.status === 'active' && !this.enc.outcome) {
@@ -511,6 +523,10 @@ export class Battle {
   private updateTutorial(dt: number): void {
     const tut = this.cfg.tutorial;
     const hero = this.enc.hero;
+    if (this.cfg.missionId === 2 && this.enc.round && this.sim.time < 3.5 && !this.enc.outcome) {
+      this.hud.showHint('Чистый удар или точный отбив даёт одно очко');
+      return;
+    }
     if (!tut || this.enc.outcome) {
       this.hud.showHint('');
       return;
@@ -520,7 +536,7 @@ export class Battle {
       if (this.tutorialStage === 0) {
         const analog = this.input.rec.rightMode === 'analog';
         const walk = this.settings.mirrorHud ? 'Правый палец — ходьба' : 'Левый палец — ходьба';
-        this.hud.showHint(analog ? 'Коснись центра круга меча для стойки' : walk);
+        this.hud.showHint(analog ? 'Для бокового удара коснись края круга меча' : walk);
         if (analog ? this.input.rec.aim.active : hero.motor.distance > 1.0) {
           this.tutorialStage = 1;
           this.tutorialT = 0;
