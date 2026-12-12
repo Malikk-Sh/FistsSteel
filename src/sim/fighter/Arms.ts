@@ -1087,7 +1087,8 @@ export class Arms {
     const hand = f.caps.weaponHand!;
     const blade = f.hands[hand]!;
     const fixedStick = !input.legacyStickMode;
-    const steepCut = fixedStick && blade.profile.kind === 'long_sword' && f.motor.mode === 'stand';
+    const sword = fixedStick && blade.profile.damage === 'cut' && f.motor.mode === 'stand';
+    const steepCut = sword && blade.profile.kind === 'long_sword';
     const newTouch = this.aimSeqSeen !== input.aimSeq;
     // Обычное отпускание доводит только уже начатый взмах. Cancel меняет aimSeq и гасит его сразу.
     if (held || newTouch) this.stickTailUntil = -10;
@@ -1108,7 +1109,7 @@ export class Arms {
     else if (Math.hypot(rx, ry) > 0.0001) this.verticalStickStroke = Math.abs(ry) > Math.abs(rx) * 1.25;
     this.rawStick.set(rawX, y);
     // Подавление поперечного дрожания относится только к вертикальной проводке, не к малым боковым ходам.
-    const x = steepCut && this.verticalStickStroke ? rawX * smoothstep(0.10, 0.25, Math.abs(rawX)) : rawX;
+    const x = sword && this.verticalStickStroke ? rawX * smoothstep(0.10, 0.25, Math.abs(rawX)) : rawX;
     const extent = Math.min(1, Math.hypot(x, y));
     const firstStick = isFirstStickReplay(input);
     if (!held || newTouch || this.manualAnchor) {
@@ -1182,20 +1183,24 @@ export class Arms {
       const tipFloor = steepCut ? -BLADE_GROUND_DEPTH + blade.profile.activeR : 0.12;
       const floorPitch = Math.asin(clamp((tipFloor - baseHeight) / blade.profile.activeB.y, -1, 1));
       this.to.pitch = Math.max(floorPitch, -0.43 + Math.abs(x) * 0.52 + y * (y > 0 ? 1.85 : 0.5));
-      if (steepCut) {
-        const inPlane = 1 - smoothstep(0.16, 0.68, Math.abs(x));
-        const low = smoothstep(0.05, 0.86, -y) * inPlane;
-        const liftGrip = smoothstep(-0.2, 0.68, -y) * inPlane;
-        // Кисть выходит вперёд и вверх раньше острия, чтобы хват оставался над низкой целью.
-        const endGripY = Math.min(1.86, reach * 0.93 + tipFloor);
-        const endPitch = Math.asin(clamp((tipFloor - endGripY) / reach, -1, 1));
-        this.to.up = lerp(this.to.up, endGripY + f.motor.crouch * 0.6, liftGrip);
-        this.to.fwd = lerp(this.to.fwd, 0.40, liftGrip);
-        this.to.pitch = lerp(this.to.pitch, endPitch, low);
+      if (sword) {
+        // Нейтраль — поднятая стойка. Сам угол даёт запас для хода в профиль,
+        // поэтому вести рукоять по дуге можно без разворота клинка к камере в середине.
+        const plane = 1 - smoothstep(0.12, 0.74, Math.abs(x));
+        const drop = smoothstep(0, 0.92, -y);
+        const high = Math.max(0, y);
+        const grip = (steepCut ? 1.49 : 1.40) + 0.30 * high - (steepCut ? 0.19 : 0.37) * drop;
+        const finish = Math.asin(clamp((tipFloor - grip) / reach, -0.94, 0));
+        this.to.up = lerp(this.to.up, grip + f.motor.crouch * 0.6, plane);
+        this.to.fwd = lerp(this.to.fwd, 0.37 - 0.13 * high + 0.09 * Math.sin(drop * Math.PI), plane);
+        this.to.yaw = lerp(this.to.yaw, sweep - out * 0.035, plane);
+        // В профиль сначала меняем вылет. Иначе выпрямляющийся клинок на миг
+        // удлиняет проекцию даже при команде назад.
+        const sideReach = profile * clamp(x * along * 3, -1, 1) * (1 - smoothstep(0.1, 0.55, Math.abs(y)));
+        this.to.pitch = lerp(this.to.pitch, lerp(0.78 + high * 0.64 - 0.18 * sideReach, finish, drop), plane);
         if (t - this.weakMoveAt > MANUAL.intentWindow) {
-          // После доводки держим острие над полом по фактической высоте хвата.
           const clearance = Math.asin(clamp((tipFloor - wristY) / reach, -1, 1));
-          this.to.pitch = lerp(this.to.pitch, Math.max(this.to.pitch, clearance), low);
+          this.to.pitch = lerp(this.to.pitch, Math.max(this.to.pitch, clearance), plane * drop);
         }
       }
       this.to.horiz = Math.abs(x);
@@ -1475,9 +1480,13 @@ export class Arms {
       if (this.slowSince < 0) this.slowSince = t;
     } else this.slowSince = -1;
     const settledSlow = this.slowSince >= 0 && (t - this.slowSince >= MANUAL.rearmTime || !this.inEpisode);
-    if (settledSlow || turned) {
+    // Столкновение на одном непрерывном ходе кратко останавливает остриё.
+    // Повторно взводим стик только после паузы пальца либо смены направления.
+    const continuous = bodyStroke && !f.intent.legacyStickMode && t - this.lastFastAt < 0.065;
+    if ((settledSlow && !continuous) || turned) {
       this.episodeArmed = true;
       this.inEpisode = false;
+      if (bodyStroke && !f.intent.legacyStickMode && !turned && !fastNow) this.lastStickArc = t;
     }
     const strokeSpeed = Math.hypot(along, across);
     const realStroke = along > MANUAL.arcSpeed * ag && along >= MANUAL.arcAlong * strokeSpeed && this.strokeAlong >= MANUAL.arcTravel;
@@ -1967,7 +1976,7 @@ export class Arms {
     const R = quatFromYaw(yaw, _q1);
     _v2.set(sideSign(h) * 0.12, 0, 0.12).applyQuaternion(R);
     g.pos.set(sh.x + _v2.x, Math.max(0.15, sh.y - 0.45), sh.z + _v2.z);
-    _d.set(0, -1, 0);
+    _d.set(0, 0.15, 1).normalize().applyQuaternion(R);
     _n.set(1, 0, 0).applyQuaternion(R);
     _e.crossVectors(_n, _d).normalize();
     quatFromBasis(_n, _d, _e, _qw);

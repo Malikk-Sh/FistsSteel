@@ -33,7 +33,7 @@ export type SimEvent =
     /** Время встречи внутри шага. */
     at: number;
     /** След в системе звена: точка на оси, наружная нормаль, направление разреза и длина. */
-    mark?: { lp: Vector3; ln: Vector3; lt: Vector3; len: number };
+    mark?: { lp: Vector3; ln: Vector3; lt: Vector3; len: number; depth: number };
   }
   /** Отделение: по стыку звена seg или (mid) по сечению внутри него — тогда seg остаётся культёй. */
   | { type: 'sever'; pos: Vector3; dir: Vector3; fighter: number; seg: SegId; segs: SegId[]; by: number; intensity: number; mid?: boolean }

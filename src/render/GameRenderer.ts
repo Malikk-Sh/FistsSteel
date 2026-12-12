@@ -3,7 +3,7 @@ import { Simulation, SimEvent } from '../sim/Simulation';
 import { Item } from '../sim/items/Item';
 import { ArenaId, ARENA_THEMES, buildArena } from './arenas';
 import { CameraRig } from './CameraRig';
-import { ImpactFX, Particles, Trail, makeBlobTexture } from './Effects';
+import { ImpactFX, Particles, WoundFX, Trail, makeBlobTexture } from './Effects';
 import { FighterView } from './FighterView';
 import { buildItemMesh } from './itemModels';
 
@@ -25,6 +25,7 @@ export class GameRenderer {
   readonly scene = new THREE.Scene();
   readonly rig: CameraRig;
   readonly particles = new Particles(700);
+  readonly wounds = new WoundFX();
   readonly impacts = new ImpactFX();
   private arena: THREE.Group | null = null;
   private arenaId: ArenaId | null = null;
@@ -63,7 +64,7 @@ export class GameRenderer {
     this.pool = new THREE.SpotLight(0xffe6c4, 0, 18, 0.72, 0.8, 1.3);
     this.pool.castShadow = false;
     this.scene.add(this.hemi, this.sun, this.sun.target, this.fill, this.pool, this.pool.target);
-    this.scene.add(this.particles.points);
+    this.scene.add(this.particles.points, this.wounds.mesh);
     this.scene.add(this.impacts.group);
     this.resize();
   }
@@ -126,6 +127,7 @@ export class GameRenderer {
     for (const iv of this.items.values()) this.disposeItem(iv);
     this.items.clear();
     this.particles.clear();
+    this.wounds.clear();
     this.impacts.clear();
     this.sim = null;
   }
@@ -190,6 +192,7 @@ export class GameRenderer {
 
   setHitMarks(on: boolean): void {
     this.hitMarks = on;
+    if (!on) this.wounds.clear();
     for (const fv of this.fighters.values()) fv.setHitMarks(on);
   }
 
@@ -226,22 +229,22 @@ export class GameRenderer {
               size: 0.075, life: 0.23, gravity: 3, drag: 3, up: 0.25, dir: e.dir,
             });
           }
-          // три результата кромки различаются силуэтом следа, вспышкой и тряской
-          if (e.cut === 'mark') {
-            fv?.flash(e.seg, 0.25);
-            if (e.mark) fv?.addMark(e.seg, e.mark, 'mark', e.armored);
-            const col = e.armored ? 0xeef2f6 : this.hitMarks ? 0xb8483a : 0xd8ccb8;
-            this.particles.burst(e.pos, 3, col, 1.4, { size: 0.03, life: 0.22, gravity: 9, up: 0.3, dir: e.pass });
-            this.rig.shake(0.015);
-            break;
-          }
-          if (e.cut === 'deep') {
-            fv?.flash(e.seg, Math.min(1, 0.6 + e.intensity * 0.4));
-            if (e.mark) fv?.addMark(e.seg, e.mark, 'deep', e.armored);
-            const col = e.armored ? 0xd8dde3 : this.hitMarks ? 0xa8392e : 0xd8ccb8;
-            this.particles.burst(e.pos, e.armored ? 12 : 11, col, 2.8, { size: 0.05, life: 0.4, gravity: 9, up: 0.5, dir: e.pass });
-            this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.pass), e.armored || !this.hitMarks ? 'light' : 'dark', 0.5 + 0.25 * Math.min(1.2, e.intensity) + 0.21 * impact);
-            this.rig.shake(0.06 * Math.min(1.4, e.intensity) * (e.heavy ? 1.3 : 1) + 0.045 * impact);
+          if (e.cut === 'mark' || e.cut === 'deep') {
+            const deep = e.cut === 'deep';
+            fv?.flash(e.seg, deep ? Math.min(1, 0.6 + e.intensity * 0.4) : 0.25);
+            if (fv && e.mark) {
+              const local = fv.addMark(e.seg, e.mark, e.cut, e.armored);
+              const anchor = fv.segs.get(e.seg)?.group;
+              if (this.hitMarks && !e.armored && local && anchor) {
+                this.wounds.spray(anchor, local, e.mark.ln, e.pass, e.mark.depth);
+              }
+            }
+            if (e.armored || !this.hitMarks) {
+              this.particles.burst(e.pos, deep ? 12 : 3, e.armored ? 0xeef2f6 : 0xd8ccb8, deep ? 2.8 : 1.4,
+                { size: deep ? 0.05 : 0.03, life: deep ? 0.4 : 0.22, gravity: 9, up: 0.5, dir: e.pass });
+            }
+            if (deep) this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.pass), e.armored || !this.hitMarks ? 'light' : 'dark', 0.5 + 0.25 * Math.min(1.2, e.intensity) + 0.21 * impact);
+            this.rig.shake(deep ? 0.06 * Math.min(1.4, e.intensity) * (e.heavy ? 1.3 : 1) + 0.045 * impact : 0.015);
             break;
           }
           if (e.cut === 'sever') {
@@ -261,7 +264,15 @@ export class GameRenderer {
         }
         case 'sever': {
           if (this.hitMarks) {
-            this.particles.burst(e.pos, 14, 0xa8392e, 3, { size: 0.05, life: 0.45, gravity: 10, up: 0.6, dir: e.dir });
+            const fv = this.fighters.get(e.fighter);
+            const seg = fv?.fighter.rag.seg[e.seg];
+            const id = e.mid ? e.seg : seg?.def.parent;
+            const anchor = id && fv?.segs.get(id)?.group;
+            if (seg && anchor) {
+              const local = e.mid ? new THREE.Vector3(0, seg.cutY ?? 0, 0) : seg.anchorParent;
+              const normal = e.mid ? new THREE.Vector3(0, -1, 0) : local.clone().normalize();
+              this.wounds.spray(anchor, local, normal, e.dir, 1.15);
+            }
             this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.dir), 'dark', 0.85);
           } else this.particles.burst(e.pos, 10, 0xe6dccb, 2.5, { size: 0.05, life: 0.4, gravity: 8, dir: e.dir });
           this.rig.shake(0.08);
@@ -324,12 +335,16 @@ export class GameRenderer {
       this.pool.target.position.set(f.x, 0, f.z - 0.2);
     }
     this.particles.update(dt);
+    if (this.hitMarks) this.wounds.update(dt);
     this.impacts.update(dt);
     this.renderer.render(this.scene, this.rig.camera);
   }
 
   dispose(): void {
     this.detach();
+    this.wounds.mesh.dispose();
+    this.wounds.mesh.geometry.dispose();
+    this.wounds.mesh.material.dispose();
     this.renderer.dispose();
   }
 }

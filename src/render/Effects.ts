@@ -276,3 +276,113 @@ export class ImpactFX {
     for (const p of this.pool) p.s.visible = false;
   }
 }
+
+interface SpraySource {
+  anchor: THREE.Object3D;
+  local: THREE.Vector3;
+  normal: THREE.Vector3;
+  pass: THREE.Vector3;
+  power: number;
+  age: number;
+  next: number;
+  pulses: number;
+}
+
+/** Капли и короткоживущие пятна в одном вызове отрисовки, без аддитивного свечения. */
+export class WoundFX {
+  private readonly capacity = 144;
+  readonly mesh = new THREE.InstancedMesh(
+    new THREE.IcosahedronGeometry(1, 0),
+    new THREE.MeshStandardMaterial({ roughness: 0.4 }), this.capacity,
+  );
+  private readonly drops = Array.from({ length: this.capacity }, () => ({
+    pos: new THREE.Vector3(), vel: new THREE.Vector3(), r: 0, life: 0, landed: false, color: new THREE.Color(),
+  }));
+  private readonly sources: SpraySource[] = [];
+  private readonly obj = new THREE.Object3D();
+  private readonly direction = new THREE.Vector3();
+  private readonly origin = new THREE.Vector3();
+  private readonly up = new THREE.Vector3(0, 1, 0);
+  private cursor = 0;
+
+  constructor() {
+    this.mesh.count = 0;
+    this.mesh.frustumCulled = false;
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  }
+
+  spray(anchor: THREE.Object3D, local: THREE.Vector3, normal: THREE.Vector3, pass: THREE.Vector3, power: number): void {
+    if (this.sources.length === 12) this.sources.shift();
+    this.sources.push({
+      anchor, local: local.clone(), normal: normal.clone(), pass: pass.clone().normalize(),
+      power, age: 0, next: 0, pulses: 0,
+    });
+  }
+
+  private pulse(s: SpraySource): void {
+    this.origin.copy(s.local).applyQuaternion(s.anchor.quaternion).add(s.anchor.position);
+    this.direction.copy(s.normal).applyQuaternion(s.anchor.quaternion).normalize();
+    const first = !s.pulses;
+    const count = first ? Math.ceil(1 + 13 * s.power) : 2;
+    for (let i = 0; i < count; i++) {
+      const d = this.drops[this.cursor++ % this.capacity];
+      d.pos.copy(this.origin);
+      d.vel.set(Math.random() - 0.5, 0.7 * Math.random(), Math.random() - 0.5)
+        .addScaledVector(this.direction, 0.68).addScaledVector(s.pass, first ? Math.random() * 0.95 : 0.05)
+        .normalize().multiplyScalar((0.6 + 2.6 * s.power) * (0.4 + Math.random() * 0.75) * (first ? 1 : 0.45));
+      d.r = (0.009 + s.power * 0.015) * (0.6 + 0.8 * Math.random());
+      d.color.setHex(Math.random() < 0.4 ? 0x861122 : 0xb01c2b);
+      d.landed = false;
+      d.life = 1.1;
+    }
+    s.next += 0.075 + 0.038 * s.pulses++;
+  }
+
+  update(dt: number): void {
+    for (let i = this.sources.length - 1; i >= 0; i--) {
+      const s = this.sources[i];
+      s.age += dt;
+      if (!s.anchor.parent) { this.sources.splice(i, 1); continue; }
+      if (s.age >= s.next) this.pulse(s);
+      if (s.pulses >= 1 + Math.floor(3 * s.power)) this.sources.splice(i, 1);
+    }
+    const o = this.obj;
+    let n = 0;
+    for (const d of this.drops) {
+      if (d.life <= 0) continue;
+      d.life -= dt;
+      if (!d.landed) {
+        d.vel.y -= 9.81 * dt;
+        d.pos.addScaledVector(d.vel, dt);
+        if (d.pos.y <= 0.009) {
+          d.pos.y = 0.009;
+          d.landed = true;
+          d.color.multiplyScalar(0.52);
+          d.life = 2.1 + 2 * Math.random();
+        }
+      }
+      const r = d.r * Math.min(1, Math.max(0, d.life * 2.5));
+      o.position.copy(d.pos);
+      if (d.landed) {
+        o.scale.set(r * 2.6, 0.003, r * 1.7);
+        o.quaternion.identity();
+      } else {
+        o.scale.set(r, r * (1 + Math.min(3, d.vel.length())), r);
+        o.quaternion.setFromUnitVectors(this.up, this.direction.copy(d.vel).normalize());
+      }
+      o.updateMatrix();
+      this.mesh.setMatrixAt(n, o.matrix);
+      this.mesh.setColorAt(n++, d.color);
+    }
+    this.mesh.count = n;
+    if (n) {
+      this.mesh.instanceMatrix.needsUpdate = true;
+      this.mesh.instanceColor!.needsUpdate = true;
+    }
+  }
+
+  clear(): void {
+    this.sources.length = this.mesh.count = this.cursor = 0;
+    for (const d of this.drops) d.life = 0;
+  }
+}

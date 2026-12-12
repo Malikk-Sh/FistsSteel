@@ -32,7 +32,7 @@ export interface BattleHooks {
 const ARENA_RADIUS = 6.5;
 const _v = new THREE.Vector3();
 const ATTACK_HINTS = {
-  analog: ['Веди стик — кисть и корпус следуют за пальцем', 'Для шага во время взмаха используй стик ходьбы'],
+  analog: ['Проведи вниз из центра или замахнись сверху', 'Для шага во время взмаха используй стик ходьбы'],
   stick: ['Веди кисть пальцем. Медленно — прицел, быстро — удар', 'Не отрывая палец, веди обратно — новый удар'],
   sword: ['Свайп вниз — рубящий удар', 'Свайп влево или вправо — боковой удар'],
   gesture: ['Тап в зоне удара — удар', 'Свайп вверх / вниз — высокий / низкий удар'],
@@ -520,7 +520,7 @@ export class Battle {
       if (this.tutorialStage === 0) {
         const analog = this.input.rec.rightMode === 'analog';
         const walk = this.settings.mirrorHud ? 'Правый палец — ходьба' : 'Левый палец — ходьба';
-        this.hud.showHint(analog ? 'Коснись площадки меча — кисть опустится' : walk);
+        this.hud.showHint(analog ? 'Коснись центра круга меча для стойки' : walk);
         if (analog ? this.input.rec.aim.active : hero.motor.distance > 1.0) {
           this.tutorialStage = 1;
           this.tutorialT = 0;

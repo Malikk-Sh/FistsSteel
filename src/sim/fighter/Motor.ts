@@ -84,6 +84,7 @@ export class Motor {
   noGetup = false;
   private getupPlanned = false;
   private getupStable = 0;
+  private stoodAt = -10;
   private readonly getupPlant: Record<LimbSide, Vector3> = { L: new Vector3(), R: new Vector3() };
   private readonly getupFrom: Record<LimbSide, Vector3> = { L: new Vector3(), R: new Vector3() };
   private getupFromT: Record<LimbSide, number> = { L: 0, R: 0 };
@@ -117,10 +118,18 @@ export class Motor {
     if (this.mode === m) return;
     const prev = this.mode;
     this.mode = m;
+    const recovering = m === 'fallen' || m === 'getup';
+    if (recovering !== (prev === 'fallen' || prev === 'getup')) {
+      for (const b of this.f.coreBodies()) b.body.setAngularDamping(recovering ? 7 : 0.6);
+    }
     this.modeT = 0;
     this.modeLog.push({ t: this.f.sim.time, from: prev, to: m });
     if (this.modeLog.length > 40) this.modeLog.shift();
-    if (m === 'fallen') this.fallCount++;
+    if (m === 'fallen') {
+      this.fallCount++;
+      this.knockVel.set(0, 0, 0);
+      this.crouchTarget = 0;
+    }
     if (m === 'getup') {
       this.getupPlanned = false;
       this.getupStable = 0;
@@ -136,7 +145,10 @@ export class Motor {
       this.hopPhase = 'ground';
       this.hopT = 0;
       // стойка начинается с той высоты, на которой боец поднялся: без рывка к полному росту
-      if (prev === 'getup') this.crouch = clamp(this.f.sk.standPelvisY - this.pelvis.pos.y, 0, 0.45);
+      if (prev === 'getup') {
+        this.stoodAt = this.f.sim.time;
+        this.crouch = clamp(this.f.sk.standPelvisY - this.pelvis.pos.y, 0, 0.45);
+      }
     }
   }
 
@@ -363,7 +375,10 @@ export class Motor {
   private updateStand(dt: number, t: number): void {
     const f = this.f;
     const hop = f.caps.move === 'hop';
+    // Не совмещать первый разворот и толчок со сменой позы рук на выходе из подъёма.
+    const balance = smoothstep(0, 0.28, t - this.stoodAt);
     const loc = this.computeLocomotion(dt, hop ? 0.42 : 1);
+    if (balance < 1) this.wantVel.multiplyScalar(balance);
     if (this.knockVel.lengthSq() > 1e-4) {
       this.wantVel.add(this.knockVel);
       this.knockVel.multiplyScalar(Math.exp(-5 * dt));
@@ -398,7 +413,7 @@ export class Motor {
     }
     // При смене направления кисть начинает дугу сразу, а таз успевает переставить опорную ногу.
     const stickTurn = f.intent.legacyStickMode === 'walk' && f.intent.aimActive;
-    this.heading = approachAngle(this.heading, loc.desiredHeading, (stickTurn ? 8 : 13) * dt);
+    this.heading = approachAngle(this.heading, loc.desiredHeading, (stickTurn ? 8 : 13) * balance * dt);
 
     // Опора: хотя бы одна рабочая стопа у земли.
     let grounded = 0;
@@ -422,7 +437,8 @@ export class Motor {
     }
     const speed = Math.hypot(this.moveVel.x, this.moveVel.z);
     this.lean = approach(this.lean, clamp(speed * 0.045, 0, 0.16) + this.f.arms.leanExtra + this.f.arms.chestLean * 0.35, dt * 2.5);
-    this.crouch = approach(this.crouch, Math.max(this.crouchTarget, f.arms.crouchWant), dt * (hop ? 4 : 1.6));
+    const crouch = Math.max(this.crouchTarget, f.arms.crouchWant);
+    this.crouch = approach(this.crouch, hop ? Math.min(0.10, crouch) : crouch, dt * (hop ? 4 : 1.6));
     // в прыжке корпус сохраняет позу собственными мышцами, опоры нет
     this.applyRoot(dt, t, this.support, hop && this.airborne ? 0.55 : this.support);
     this.applySpine();
@@ -531,7 +547,7 @@ export class Motor {
         this.airborne = false;
         this.support = approach(this.support, grounded ? 1 : 0, dt * 6);
         this.crouchTarget = 0.02;
-        if (wantsMove && grounded && this.hopT > 0.08) {
+        if (wantsMove && grounded && this.hopT > 0.08 && t - this.stoodAt > 0.32 && p.y > f.sk.standPelvisY * 0.86 && this.uprightness() > 0.75 && this.pelvis.lin.y > -0.5) {
           this.hopPhase = 'crouch';
           this.hopT = 0;
         }
@@ -541,7 +557,7 @@ export class Motor {
         this.crouchTarget = 0.1;
         if (this.hopT > 0.12) {
           // отталкивание
-          const up = 2.1;
+          const up = 1.72;
           _v1.set(0, 0, 0);
           const v = this.pelvis.lin;
           _v1.set(this.wantVel.x * 0.85 - v.x, up - v.y, this.wantVel.z * 0.85 - v.z);
@@ -558,7 +574,7 @@ export class Motor {
         this.support = 0;
         this.crouchTarget = 0;
         // в воздухе повторное отталкивание запрещено
-        if (this.hopT > 0.1 && grounded && this.pelvis.lin.y <= 0.3) {
+        if (this.hopT > 0.1 && grounded && this.pelvis.lin.y <= -0.35) {
           this.hopPhase = 'land';
           this.hopT = 0;
           this.airborne = false;
@@ -569,8 +585,9 @@ export class Motor {
         }
         break;
       case 'land':
-        this.support = approach(this.support, grounded ? 1 : 0, dt * 10);
-        this.crouchTarget = 0.08;
+        // Снимаем скорость приземления за несколько тиков, прежде чем снова согнуть колено.
+        this.support = approach(this.support, grounded ? 1 : 0, dt * 26);
+        this.crouchTarget = 0.055;
         if (this.hopT > 0.12) {
           this.hopPhase = 'ground';
           this.hopT = 0;
@@ -586,10 +603,10 @@ export class Motor {
       if (this.hopPhase === 'land' && this.hopT < dt * 1.5) {
         ft.plant.set(p.x, 0, p.z).addScaledVector(left, sx * 0.04);
       }
-      if (this.hopPhase === 'ground' && !wantsMove) {
-        // стоим: ступня под тазом
+      if (this.hopPhase === 'ground' || this.hopPhase === 'crouch') {
+        // В том числе при разгоне: не оставлять опору позади, пока тело ещё не готово к прыжку.
         _v1.set(p.x, 0, p.z).addScaledVector(left, sx * 0.03);
-        if (_v1.distanceTo(ft.plant) > 0.18) ft.plant.lerp(_v1, 0.2);
+        if (_v1.distanceTo(ft.plant) > 0.14) ft.plant.lerp(_v1, 1 - Math.exp(-22 * dt));
       }
       ft.target.copy(ft.plant);
     }
@@ -641,7 +658,8 @@ export class Motor {
     const fv = 10;
     const kpv = fv * fv, kdv = 2 * fv;
     let dvy = ((kpv * (yT - y - dt * vy) - kdv * vy) * dt) / (1 + kpv * dt * dt + kdv * dt);
-    dvy = clamp(dvy, -6 * dt, 14 * dt);
+    const landing = this.mode === 'stand' && f.caps.move === 'hop' && this.hopPhase === 'land';
+    dvy = clamp(dvy, -6 * dt, (landing ? 27 : 14) * dt);
     if (vy + dvy > maxVy) dvy = Math.max(-6 * dt, maxVy - vy);
     if (this.airborne) dvy = 0;
     const g = this.airborne ? 0 : GRAVITY * dt;
@@ -699,6 +717,13 @@ export class Motor {
     for (const s of ['L', 'R'] as LimbSide[]) {
       const [th, sn, ft] = LEG_CHAIN[s];
       if (!rag.seg[th].attached) continue;
+      if ((this.mode === 'getup' || f.caps.move === 'hop') && !f.legOk(s)) {
+        // У повреждённой цепи нет опорной стопы. Старая цель могла остаться далеко за спиной.
+        rag.seg[th].relTarget.setFromAxisAngle(_X, -0.34);
+        rag.seg[sn].relTarget.setFromAxisAngle(_X, 0.72);
+        for (const id of [th, sn, ft]) rag.seg[id].muscleScale = 0.2;
+        continue;
+      }
       const hip = rag.jointWorld(th, _v1);
       // IK от желаемой высоты таза: колени сгибаются заранее, тело опускается (приседание, приземление)
       if (this.mode === 'stand' || this.mode === 'getup' || this.mode === 'down') {
@@ -803,8 +828,17 @@ export class Motor {
       // курс — по направлению таза на земле (на спине — от таза к голове)
       const chestF = _v1.set(0, 0, 1).applyQuaternion(pel.rot);
       const chestU = _v2.set(0, 1, 0).applyQuaternion(pel.rot);
-      const dir = Math.abs(chestF.y) > 0.6 ? chestU : chestF;
+      // На спине голова лежит позади стоп. Не требуем ещё и оборота вокруг вертикали.
+      const dir = Math.abs(chestF.y) > 0.6 ? chestU.multiplyScalar(-Math.sign(chestF.y)) : chestF;
       if (dir.x * dir.x + dir.z * dir.z > 0.05) this.heading = yawOf(dir.x, dir.z);
+      // У бортика оставляем место для подъёма руки, чтобы предмет не упёрся в стену.
+      const r = Math.hypot(p.x, p.z);
+      const hand = f.caps.weaponHand;
+      const clearance = hand ? (f.hands[hand]?.profile.reach ?? 0) + 0.65 : 0;
+      if (r > f.sim.arena.radius - clearance) {
+        const inward = yawOf(-p.x, -p.z);
+        this.heading = inward + clamp(wrapAngle(this.heading - inward), -1.45, 1.45);
+      }
       this.planGetupFeet(legs, hop);
       this.getupPlanned = true;
     }
@@ -823,11 +857,18 @@ export class Motor {
       ft.plant.copy(this.getupPlant[s]);
       const tk = smoothstep(0, 0.5, this.modeT - this.getupFromT[s]);
       ft.target.lerpVectors(this.getupFrom[s], ft.plant, tk);
-      ft.target.y = this.getupFrom[s].y * (1 - tk);
+      // Небольшой прижим стопы при переносе веса, плавно уходит при выпрямлении.
+      ft.target.y = this.getupFrom[s].y * (1 - tk) - tk * 0.055 * (1 - smoothstep(0.5, 0.8, p.y));
+      if (hop && !c && p.y < 0.26 && this.modeT > 1.45) {
+        // Если колено сложилось под корпусом и стопа висит, сначала вынести её из-под таза.
+        const reach = smoothstep(1.45, 1.85, this.modeT) * (1 - smoothstep(0.14, 0.26, p.y));
+        ft.target.addScaledVector(fwd, 0.32 * reach);
+        ft.target.y -= 0.11 * reach;
+      }
     }
     const need = hop ? 1 : Math.min(2, legs.length);
     const sup = legs.length > 0 ? contacts / legs.length : 0;
-    this.support = sup * k * (hop ? 0.85 : 1);
+    this.support = approach(this.support, sup * k * (hop ? 0.85 : 1), 6 * dt);
     // таз над центром опоры
     _v3.set(this.getupCenter.x - p.x, 0, this.getupCenter.z - p.z).multiplyScalar(2);
     if (_v3.length() > 0.5) _v3.setLength(0.5);
@@ -837,10 +878,10 @@ export class Motor {
     this.twist = 0;
     this.solveLegs(fwd);
     // ноги подводятся мягко: сильный привод ног без опоры подбрасывает корпус
-    const legTone = 0.4 + 0.35 * sup;
+    const legTone = 0.4 + 0.35 * this.support;
     for (const s of legs) for (const id of LEG_CHAIN[s]) f.rag.seg[id].muscleScale = legTone;
     // вертикаль — только при фактической опоре и с ограничением скорости подъёма таза
-    this.applyRoot(dt, t, this.support, Math.max(this.support, 0.35 * k), 0.9, 2.4);
+    this.applyRoot(dt, t, contacts ? this.support : 0, Math.max(this.support, 0.45 * k), 0.9, 2.4);
     this.applySpine();
     for (const id of ['lumbar', 'chest', 'head'] as SegId[]) f.rag.seg[id].muscleScale = 0.5 + 0.5 * k;
     // стойка: опора, таз высоко и над опорой, скорости малы — несколько тиков подряд

@@ -323,6 +323,8 @@ export class Fighter {
     this.rag.tuning.reactionLegs = this.motor.mode === 'getup' ? 0 : undefined;
     const m = this.motor.mode;
     this.rag.tuning.reducedInertia = m === 'getup' || m === 'down' || (m === 'fallen' && !this.arms.kickActive) || this.status !== 'active';
+    this.rag.tuning.recovery = m === 'getup' || (m === 'fallen' && !this.arms.kickActive);
+    this.rag.tuning.damping = this.rag.tuning.recovery ? 10 : undefined;
     this.rag.applyMuscles(dt);
     for (const s of ['L', 'R'] as LimbSide[]) {
       const it = this.hands[s];

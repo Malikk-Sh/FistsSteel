@@ -69,6 +69,7 @@ const _sym = new Sym3();
 export interface MuscleTuning {
   /** Доля реактивного момента, передаваемая родителю (1 — полностью внутренняя мышца). */
   reaction: number;
+  recovery?: boolean;
   /** Приведённая инерция для стыков с реакцией (пассивное лежание, подъём): гасит раскачку лёгкого таза. */
   reducedInertia?: boolean;
   /** Отдельная доля реакции для ног (если задана). */
@@ -253,7 +254,7 @@ export class Ragdoll {
     rotVecFromQuat(_qd, _e);
     // С реакцией на родителя берём живые скорости: импульсы предыдущих стыков в этом же проходе
     // уже изменили их (последовательный решатель). Без реакции — кэш шага, как прежде.
-    if (this.reactionFor(s.id) > 0) {
+    if (this.tuning.recovery || this.reactionFor(s.id) > 0) {
       const wa = s.cache.body.angvel(), wb = p.cache.body.angvel();
       _w.set(wa.x - wb.x, wa.y - wb.y, wa.z - wb.z);
     } else _w.subVectors(s.cache.ang, p.cache.ang);
@@ -277,7 +278,7 @@ export class Ragdoll {
     }
     const alpha = strength / I;
     const kv = freq * 0.85;
-    const wd = Math.min(kv * eMag, Math.sqrt(2 * alpha * 0.75 * eMag), 38);
+    const wd = Math.min(kv * eMag, Math.sqrt(2 * alpha * 0.75 * eMag), this.tuning.recovery ? 4.5 : 38);
     const gain = 1 - Math.exp(-(this.tuning.damping ?? 48) * dt);
     if (eMag > 1e-6) _dw.copy(_e).multiplyScalar(wd / eMag).sub(_w).multiplyScalar(gain);
     else _dw.copy(_w).multiplyScalar(-gain);

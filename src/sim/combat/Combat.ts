@@ -789,7 +789,7 @@ export class Combat {
   }
 
   /** Локальные данные следа: точка на оси, наружная нормаль и направление разреза (система звена). */
-  private markLocal(d: BodyDecision): { lp: Vector3; ln: Vector3; lt: Vector3; len: number } {
+  private markLocal(d: BodyDecision): { lp: Vector3; ln: Vector3; lt: Vector3; len: number; depth: number } {
     const c = d.c;
     const inv = _q.copy(c.tRot).invert();
     const lp = new Vector3().lerpVectors(c.t.a, c.t.b, c.tParam);
@@ -810,7 +810,12 @@ export class Combat {
     const len = d.cut === 'deep'
       ? 0.13 + 0.06 * clamp((d.I - R.deepMin) / 0.6, 0, 1)
       : 0.07 + 0.05 * clamp((d.I - R.markMin) / (R.deepMin - R.markMin), 0, 1);
-    return { lp, ln: nOut.applyQuaternion(inv).normalize(), lt: tw.applyQuaternion(inv).normalize(), len };
+    // Нормированная глубина нужна модели и эффекту, на правила урона не влияет.
+    const incidence = Math.abs(d.pass.dot(nOut));
+    const depth = d.cut === 'deep'
+      ? 0.38 + 0.62 * clamp((d.I - R.deepMin) / 0.85, 0, 1) * (0.7 + 0.3 * Math.min(1, incidence))
+      : 0.06 + 0.16 * clamp((d.I - R.markMin) / (R.deepMin - R.markMin), 0, 1);
+    return { lp, ln: nOut.applyQuaternion(inv).normalize(), lt: tw.applyQuaternion(inv).normalize(), len, depth };
   }
 
   private applyDecision(d: BodyDecision, t: number): void {

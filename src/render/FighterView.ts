@@ -6,6 +6,7 @@ import { PALETTES } from '../sim/fighter/profiles';
 import { CUT_RULES } from '../sim/combat/Combat';
 import { buildArmorGeometry, buildCapGeometry, buildSegmentGeometry, lookFor } from './characterModels';
 import { splitByPlaneY } from './geo';
+import { carveSurface, Wound } from './wounds';
 import type { Piece } from '../sim/body/Ragdoll';
 
 interface SegView {
@@ -26,7 +27,7 @@ const _a = new THREE.Vector3();
 const _b = new THREE.Vector3();
 const _o = new THREE.Vector3();
 const _d = new THREE.Vector3();
-const _col = new THREE.Color();
+
 const gripIK = makeTwoBoneResult();
 const shoulder = new THREE.Vector3();
 const palm = new THREE.Vector3();
@@ -42,6 +43,8 @@ interface MarkView {
   /** Середина следа в системе звена. */
   center: THREE.Vector3;
   meshes: THREE.Mesh[];
+  wound?: Wound;
+  surface?: THREE.Mesh;
   /** Цвета: [яркий режим, нейтральный режим] для каждого слоя. */
   colors: [number, number][];
 }
@@ -52,6 +55,7 @@ export interface MarkData {
   ln: THREE.Vector3;
   lt: THREE.Vector3;
   len: number;
+  depth?: number;
 }
 
 export class FighterView {
@@ -64,6 +68,7 @@ export class FighterView {
   /** Бюджет следов на бойца (параметр правил контакта); старые поверхностные следы уходят первыми. */
   markBudget = CUT_RULES.marksPerFighter;
   readonly marks: MarkView[] = [];
+  private readonly originals = new Map<THREE.Mesh, THREE.BufferGeometry>();
   private readonly ray = new THREE.Raycaster();
   private readonly probes = new Map<THREE.BufferGeometry, THREE.Mesh>();
   private readonly probeMat = new THREE.MeshBasicMaterial({ side: THREE.FrontSide });
@@ -139,9 +144,56 @@ export class FighterView {
   }
 
   setHitMarks(on: boolean): void {
+    if (on === this.hitMarks) return;
     this.hitMarks = on;
+    for (const mesh of this.originals.keys()) this.rebuild(mesh);
     for (const m of this.marks) this.paintMark(m);
-    for (const m of this.midCapMats) m.color.set(on ? 0xffffff : 0xb8a58e);
+    for (const m of this.midCapMats) this.capColor(m);
+    for (const seg of this.segs.values()) {
+      if (seg.capSelf) this.capColor(seg.capSelf.material as THREE.MeshStandardMaterial);
+      if (seg.capParent) this.capColor(seg.capParent.material as THREE.MeshStandardMaterial);
+    }
+  }
+
+  private capColor(m: THREE.MeshStandardMaterial): void {
+    m.color.set(this.hitMarks ? 0xffffff : 0x9a8169);
+    if (m.vertexColors !== this.hitMarks) {
+      m.vertexColors = this.hitMarks;
+      m.needsUpdate = true;
+    }
+  }
+
+  private rebuild(mesh: THREE.Mesh): void {
+    const wounds: Wound[] = [];
+    for (const m of this.marks) if (m.surface === mesh && m.wound) wounds.push(m.wound);
+    const base = this.originals.get(mesh) ?? mesh.geometry;
+    this.probes.delete(mesh.geometry);
+    if (mesh.geometry !== base) mesh.geometry.dispose();
+    if (!wounds.length) {
+      mesh.geometry = base;
+      this.originals.delete(mesh);
+      return;
+    }
+    this.originals.set(mesh, base);
+    mesh.geometry = carveSurface(base, wounds, this.hitMarks);
+  }
+
+  private remember(m: MarkView): void {
+    this.marks.push(m);
+    const changed = new Set<THREE.Mesh>();
+    if (m.surface) changed.add(m.surface);
+    while (this.marks.length > this.markBudget) {
+      let i = this.marks.findIndex(x => !x.deep);
+      if (i < 0) i = 0;
+      const old = this.marks.splice(i, 1)[0];
+      if (old.surface) changed.add(old.surface);
+      for (const mesh of old.meshes) {
+        mesh.removeFromParent();
+        mesh.geometry.dispose();
+        (mesh.material as THREE.Material).dispose();
+      }
+    }
+    for (const mesh of changed) this.rebuild(mesh);
   }
 
   /**
@@ -153,7 +205,9 @@ export class FighterView {
     const group = new THREE.Group();
     this.pieceViews.push({ piece: p, group });
     if (!sv) return;
-    const old = sv.mesh.geometry as THREE.BufferGeometry;
+    const old = this.originals.get(sv.mesh) ?? sv.mesh.geometry;
+    if (old !== sv.mesh.geometry) sv.mesh.geometry.dispose();
+    this.originals.delete(sv.mesh);
     const { above, below, radius } = splitByPlaneY(old, p.cutY);
     sv.mesh.geometry = above;
     this.probes.delete(old);
@@ -169,17 +223,20 @@ export class FighterView {
     const capGeo = buildCapGeometry(r);
     for (const parent of [sv.group, inner]) {
       const cm = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 });
-      cm.color.set(this.hitMarks ? 0xffffff : 0xb8a58e);
+      this.capColor(cm);
       this.midCapMats.push(cm);
       const cap = new THREE.Mesh(parent === sv.group ? capGeo : capGeo.clone(), cm);
       cap.position.set(0, p.cutY, 0);
+      if (parent === sv.group) cap.rotation.x = Math.PI;
       parent.add(cap);
     }
     // следы на отрезанной части уходят вместе с ней
     for (const m of this.marks) {
       if (m.seg !== p.seg || m.armored || m.center.y >= p.cutY) continue;
-      for (const mesh of m.meshes) inner.add(mesh);
+      if (m.surface === sv.mesh) m.surface = pm;
     }
+    this.rebuild(sv.mesh);
+    this.rebuild(pm);
     group.add(inner);
     this.root.add(group);
   }
@@ -206,9 +263,9 @@ export class FighterView {
 
   /**
    * Проекция точки на видимую поверхность звена: луч снаружи к оси капсулы попаданий.
-   * Возвращает точку, нормаль и цвет поверхности (для нейтрального режима следов).
+   * Возвращает точку и нормаль поверхности.
    */
-  private project(id: SegId, q: THREE.Vector3, fallbackN: THREE.Vector3, onArmor: boolean, out: THREE.Vector3, outN: THREE.Vector3, outCol?: THREE.Color): boolean {
+  private project(id: SegId, q: THREE.Vector3, fallbackN: THREE.Vector3, onArmor: boolean, out: THREE.Vector3, outN: THREE.Vector3): boolean {
     const sv = this.segs.get(id)!;
     const d = this.fighter.sk.defs[id];
     // ближайшая точка оси капсулы
@@ -225,16 +282,11 @@ export class FighterView {
     this.ray.near = 0;
     this.ray.far = 0.8;
     const target = onArmor && sv.armor && sv.armor.visible ? sv.armor : sv.mesh;
-    const hits = this.ray.intersectObject(this.probe(target.geometry as THREE.BufferGeometry), false);
+    const hits = this.ray.intersectObject(this.probe(this.originals.get(target) ?? target.geometry), false);
     const h = hits[0];
     if (!h || !h.face) return false;
     out.copy(h.point);
     outN.copy(h.face.normal);
-    if (outCol) {
-      const ca = (target.geometry as THREE.BufferGeometry).getAttribute('color');
-      if (ca) outCol.setRGB(ca.getX(h.face.a), ca.getY(h.face.a), ca.getZ(h.face.a));
-      else outCol.setRGB(0.6, 0.55, 0.5);
-    }
     return true;
   }
 
@@ -242,17 +294,36 @@ export class FighterView {
    * След контакта на модели: узкая полоса (поверхностный след) или широкий тёмный проруб.
    * Полоса идёт по поверхности звена вдоль линии разреза и остаётся в системе звена.
    */
-  addMark(id: SegId, m: MarkData, kind: 'mark' | 'deep', armored: boolean): void {
+  addMark(id: SegId, m: MarkData, kind: 'mark' | 'deep', armored: boolean): THREE.Vector3 | undefined {
     const sv = this.segs.get(id);
     if (!sv) return;
     const onArmor = armored && !!sv.armor && sv.armor.visible;
     const center = new THREE.Vector3();
     const n0 = new THREE.Vector3();
-    const surf = new THREE.Color();
+
     // точка на оси сдвигается наружу по нормали — луч из неё находит поверхность
     const q0 = m.lp.clone().addScaledVector(m.ln, 0.02);
-    if (!this.project(id, q0, m.ln, onArmor, center, n0, surf)) return;
+    // Луч проходит через локальный контакт вдоль нормали, в т.ч. на торцах капсулы.
+    const target = onArmor ? sv.armor! : sv.mesh;
+    this.ray.set(m.lp.clone().addScaledVector(m.ln, 0.42), m.ln.clone().negate());
+    this.ray.far = 0.56;
+    const h = this.ray.intersectObject(this.probe(this.originals.get(target) ?? target.geometry), false)[0];
+    if (h?.face) {
+      center.copy(h.point);
+      n0.copy(h.face.normal);
+    } else if (!this.project(id, q0, m.ln, onArmor, center, n0)) return;
     const deep = kind === 'deep';
+    if (armored && !onArmor) return;
+    if (!onArmor) {
+      const tangent = m.lt.clone().projectOnPlane(n0);
+      if (tangent.lengthSq() < 1e-8) tangent.set(0, 1, 0).cross(n0);
+      if (tangent.lengthSq() < 1e-8) tangent.set(1, 0, 0).cross(n0);
+      const depth = THREE.MathUtils.clamp(m.depth ?? (deep ? 0.78 : 0.14), 0, 1);
+      const wound = { center, normal: n0, tangent: tangent.normalize(), length: m.len, depth };
+      this.remember({ seg: id, deep, armored: false, center, surface: sv.mesh, wound, meshes: [], colors: [] });
+      return center;
+    }
+    // Металл получает только след, без деформации ткани под ним.
     const K = deep ? 7 : 5;
     const half = m.len / 2;
     const step = half / K;
@@ -286,26 +357,8 @@ export class FighterView {
     }
     if (pts.length < 2) return;
     const layers: { w: number; lift: number; bright: number; neutral: number }[] = [];
-    // светлая кайма видна на тёмной ткани, тёмная сердцевина — на светлой; проруб шире и глубже следа
-    const shade = (k: number) => _col.copy(surf).multiplyScalar(k).getHex();
-    const lift = (k: number) => {
-      _col.copy(surf);
-      _col.r = Math.min(1, _col.r * k + 0.18);
-      _col.g = Math.min(1, _col.g * k + 0.16);
-      _col.b = Math.min(1, _col.b * k + 0.14);
-      return _col.getHex();
-    };
-    if (onArmor) {
-      layers.push({ w: deep ? 0.04 : 0.012, lift: 0.0015, bright: deep ? 0xd9dfe6 : 0xf6f8fa, neutral: deep ? 0xd9dfe6 : 0xf6f8fa });
-      if (deep) layers.push({ w: 0.016, lift: 0.0028, bright: 0x474e56, neutral: 0x474e56 });
-    } else if (deep) {
-      layers.push({ w: 0.05, lift: 0.0015, bright: 0xf0cdb6, neutral: lift(1.7) });
-      layers.push({ w: 0.032, lift: 0.0024, bright: 0x9e2318, neutral: shade(0.45) });
-      layers.push({ w: 0.014, lift: 0.0032, bright: 0x260604, neutral: shade(0.15) });
-    } else {
-      layers.push({ w: 0.013, lift: 0.0015, bright: 0xf6d6c2, neutral: lift(1.6) });
-      layers.push({ w: 0.005, lift: 0.0024, bright: 0xb3261e, neutral: shade(0.3) });
-    }
+    layers.push({ w: deep ? 0.04 : 0.012, lift: 0.0015, bright: deep ? 0xd9dfe6 : 0xf6f8fa, neutral: deep ? 0xd9dfe6 : 0xf6f8fa });
+    if (deep) layers.push({ w: 0.016, lift: 0.0028, bright: 0x474e56, neutral: 0x474e56 });
     const mv: MarkView = { seg: id, deep, armored: onArmor, center: center.clone(), meshes: [], colors: [] };
     const N = pts.length;
     for (const L of layers) {
@@ -345,18 +398,7 @@ export class FighterView {
       mv.colors.push([L.bright, L.neutral]);
     }
     this.paintMark(mv);
-    this.marks.push(mv);
-    // бюджет: сначала уходят старые поверхностные следы
-    while (this.marks.length > this.markBudget) {
-      let i = this.marks.findIndex((x) => !x.deep);
-      if (i < 0) i = 0;
-      const old = this.marks.splice(i, 1)[0];
-      for (const mesh of old.meshes) {
-        mesh.removeFromParent();
-        mesh.geometry.dispose();
-        (mesh.material as THREE.Material).dispose();
-      }
-    }
+    this.remember(mv);
   }
 
   flash(id: SegId, k = 1): void {
@@ -407,6 +449,39 @@ export class FighterView {
   }
 
   /** Синхронизация с физикой, alpha — доля интерполяции между тиками. */
+  /** При отделении у сустава убираем старую округлую оконечность из-под среза. */
+  private revealCap(id: SegId, cap: THREE.Mesh, anchor: THREE.Vector3, top: boolean): void {
+    const sv = this.segs.get(id)!;
+    const limb = /^(upperArm|foreArm|shin|thigh)/.test(id);
+    const dir = limb ? new THREE.Vector3(0, top ? 1 : -1, 0) : anchor.clone().normalize();
+    if (!dir.lengthSq()) dir.set(0, top ? 1 : -1, 0);
+    cap.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+    cap.visible = true;
+    this.capColor(cap.material as THREE.MeshStandardMaterial);
+    if (limb) {
+      const old = this.originals.get(sv.mesh) ?? sv.mesh.geometry;
+      const cut = anchor.y + (top ? -0.008 : 0.008);
+      const { above, below, radius } = splitByPlaneY(old, cut);
+      const kept = top ? below : above;
+      (top ? above : below).dispose();
+      if (!kept.attributes.position.count || !radius) { kept.dispose(); return; }
+      this.probes.delete(old);
+      this.originals.delete(sv.mesh);
+      if (old !== sv.mesh.geometry) sv.mesh.geometry.dispose();
+      old.dispose();
+      sv.mesh.geometry = kept;
+      this.rebuild(sv.mesh);
+      cap.position.set(0, cut, 0);
+      cap.geometry = buildCapGeometry(radius);
+    } else {
+      // Плечо, таз и ладонь перекрывают стык. Находим внешний слой, чтобы срез был видим.
+      this.ray.set(anchor.clone().addScaledVector(dir, 0.28), dir.clone().negate());
+      this.ray.far = 0.55;
+      const hit = this.ray.intersectObject(this.probe(sv.mesh.geometry), false)[0];
+      if (hit) cap.position.copy(hit.point);
+    }
+  }
+
   sync(alpha: number, dt: number): void {
     const f = this.fighter;
     for (const id of SEG_IDS) {
@@ -417,21 +492,9 @@ export class FighterView {
       sv.group.position.copy(_p);
       sv.group.quaternion.copy(_q);
       const seg = f.rag.seg[id];
-      // разрез: показать заглушки
-      if (seg.cutHere) {
-        if (sv.capSelf) {
-          sv.capSelf.visible = true;
-          const anchor = seg.anchorSelf;
-          sv.capSelf.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), anchor.clone().normalize());
-          (sv.capSelf.material as THREE.MeshStandardMaterial).color.set(this.hitMarks ? 0xffffff : 0xb8a58e);
-        }
-        if (sv.capParent) {
-          sv.capParent.visible = true;
-          const anchor = seg.anchorParent;
-          const dir = anchor.lengthSq() > 1e-6 ? anchor.clone().normalize() : new THREE.Vector3(0, -1, 0);
-          sv.capParent.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
-          (sv.capParent.material as THREE.MeshStandardMaterial).color.set(this.hitMarks ? 0xffffff : 0xb8a58e);
-        }
+      if (seg.cutHere && sv.capSelf && !sv.capSelf.visible) {
+        this.revealCap(id, sv.capSelf, seg.anchorSelf, true);
+        if (sv.capParent && seg.def.parent) this.revealCap(seg.def.parent, sv.capParent, seg.anchorParent, false);
       }
       // броня
       if (sv.armor) {
@@ -475,6 +538,8 @@ export class FighterView {
 
   dispose(): void {
     this.probeMat.dispose();
+    for (const base of this.originals.values()) base.dispose();
+    this.originals.clear();
     this.root.traverse((o) => {
       const m = o as THREE.Mesh;
       if (m.geometry) m.geometry.dispose();
