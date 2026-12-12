@@ -35,6 +35,21 @@ describe('Первая дуэль: учебная цель «обезоружи�
     sim.dispose();
   });
 
+  it('ученик может прицелиться ещё раз, герой восстанавливает хват в обычном темпе', () => {
+    const { sim, enc, foe } = mission(1);
+    type Drain = (f: unknown, hand: string, amount: number, pos: Vector3, t: number) => void;
+    const combat = sim.combat as unknown as { drainGrip: Drain };
+    runEnc(enc, 0.8);
+    for (const f of [foe, enc.hero]) combat.drainGrip(f, 'R', 25, new Vector3(), sim.time);
+    runEnc(enc, 2.7);
+    expect(foe.grip.R).toBe(foe.gripMax - 25);
+    expect(enc.hero.grip.R).toBe(enc.hero.gripMax);
+    expect(enc.outcome).toBeNull();
+    runEnc(enc, 0.7);
+    expect(foe.grip.R).toBeGreaterThan(foe.gripMax - 25);
+    sim.dispose();
+  });
+
   it('мечник выронил меч от действия героя — победа по цели', () => {
     const { sim, enc, foe } = mission(1);
     runEnc(enc, 0.8);

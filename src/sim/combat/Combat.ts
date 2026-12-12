@@ -965,7 +965,7 @@ export class Combat {
       if (c && t - c.t <= GRIP_CREDIT_S) by = c.by;
     }
     f.grip[hand] -= amount;
-    f.gripPauseUntil[hand] = t + 0.6;
+    f.gripPauseUntil[hand] = t + (f.spec.gripRecoveryDelay ?? 0.6);
     if (f.grip[hand] <= 0 && !this.releaseQueue.some((q) => q.f === f && q.hand === hand)) {
       f.grip[hand] = 0;
       this.releaseQueue.push({ f, hand, pos: pos.clone(), dir: (dir ?? new Vector3(0, 1, 0)).clone(), by });

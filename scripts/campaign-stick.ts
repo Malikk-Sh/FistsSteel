@@ -1,7 +1,7 @@
 // Два синтетических пальца против штатного ИИ. Время — секунды симуляции без пауз hitstop.
 // LIMIT=30 MISSIONS=1,3,5 node --import tsx scripts/campaign-stick.ts 2 long_sword
 // Без MISSIONS — вся кампания. MODE=side повторяет только горизонтальные проводки.
-// TIMED=0 отключает гонг. Другие профили оружия доступны в стенде.
+// TIMED=0 отключает гонг. GAP задаёт паузу в тиках после отпускания стика.
 // JSONL: по записи на бой и сводка. Движения зависят от хода боя, не от версии игры.
 import { TwoThumb } from '../src/input/TwoThumb';
 import { CameraRig } from '../src/render/CameraRig';
@@ -17,10 +17,11 @@ const tries = Number(process.argv[2] ?? 1);
 const weapon = (process.argv[3] ?? 'long_sword') as ItemKind;
 const limit = Number(process.env.LIMIT ?? 45);
 const mode = process.env.MODE ?? 'mixed';
+const gapTicks = Number(process.env.GAP ?? 6);
 const ids = process.env.MISSIONS?.split(',').map(Number) ?? MISSIONS.map(m => m.id);
-if (!Number.isInteger(tries) || tries < 1 || !Number.isFinite(limit) || limit < DT ||
+if (!Number.isInteger(gapTicks) || gapTicks < 1 || !Number.isInteger(tries) || tries < 1 || !Number.isFinite(limit) || limit < DT ||
     !['long_sword', 'short_sword', 'hammer'].includes(weapon) || !['mixed', 'side'].includes(mode) ||
-    ids.some(id => !MISSIONS.some(m => m.id === id))) throw Error('Проверьте tries, weapon, LIMIT, MODE и MISSIONS');
+    ids.some(id => !MISSIONS.some(m => m.id === id))) throw Error('Проверьте tries, weapon, LIMIT, MODE, GAP и MISSIONS');
 
 // Каждый отрезок — движение пальца по экрану за N тиков, включая паузы в крайних точках.
 const horizontal = [[8, 54, 0], [5, 54, 0], [12, -54, 0], [5, -54, 0], [12, 54, 0], [6, 54, 0]];
@@ -71,7 +72,7 @@ class Player {
       this.combo++;
     } else if (n - this.start < 5) return; // без оружия — короткий тап
     this.release(t);
-    this.start = n + (p.hasAimPad ? 6 : 22);
+    this.start = n + (p.hasAimPad ? gapTicks : 22);
   }
 
   step(enc: Encounter) {
@@ -251,7 +252,7 @@ for (const m of MISSIONS.filter(m => ids.includes(m.id))) {
 const finished = rows.filter(r => r.outcome !== 'timeout');
 const sum = (f: (r: typeof rows[number]) => number) => rows.reduce((acc, row) => acc + f(row), 0);
 const arcs = sum(r => r.arcs);
-console.log(JSON.stringify({ summary: true, weapon, mode, tries, limit, fights: rows.length,
+console.log(JSON.stringify({ summary: true, weapon, mode, tries, limit, gapTicks, fights: rows.length,
   wins: rows.filter(r => r.outcome === 'victory').length, losses: rows.filter(r => r.outcome === 'defeat').length,
   draws: rows.filter(r => r.outcome === 'draw').length, timeouts: rows.length - finished.length,
   medianFinished: median(finished.map(r => r.duration)), medianContact: median(rows.map(r => r.firstContact)),
