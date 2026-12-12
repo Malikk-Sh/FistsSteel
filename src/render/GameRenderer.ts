@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Simulation, SimEvent } from '../sim/Simulation';
 import { Item } from '../sim/items/Item';
 import { ArenaId, ARENA_THEMES, buildArena } from './arenas';
+import { CanvasRenderer } from './CanvasRenderer';
 import { CameraRig } from './CameraRig';
 import { ImpactFX, Particles, WoundFX, Trail, makeBlobTexture } from './Effects';
 import { FighterView } from './FighterView';
@@ -21,7 +22,7 @@ const _a = new THREE.Vector3();
 const _b = new THREE.Vector3();
 
 export class GameRenderer {
-  readonly renderer: THREE.WebGLRenderer;
+  readonly renderer: THREE.WebGLRenderer | CanvasRenderer;
   readonly scene = new THREE.Scene();
   readonly rig: CameraRig;
   readonly particles = new Particles(700);
@@ -47,12 +48,19 @@ export class GameRenderer {
   private peakShake = 0;
 
   constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.0;
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    const gl = canvas.getContext('webgl2', { alpha: true, antialias: true, powerPreference: 'high-performance' });
+    if (gl) {
+      this.renderer = new THREE.WebGLRenderer({ canvas, context: gl, antialias: true, powerPreference: 'high-performance' });
+      this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.0;
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    } else {
+      const ctx = canvas.getContext('2d', { alpha: false });
+      if (!ctx) throw new Error('Включите поддержку WebGL 2 или Canvas в браузере');
+      this.renderer = new CanvasRenderer(canvas, ctx);
+    }
     this.rig = new CameraRig(1);
     this.hemi = new THREE.HemisphereLight(0xffffff, 0x888888, 1);
     this.sun = new THREE.DirectionalLight(0xffffff, 2);
@@ -74,7 +82,7 @@ export class GameRenderer {
   setQuality(q: Quality): void {
     this.quality = q;
     const dpr = Math.min(window.devicePixelRatio || 1, q === 'high' ? 2 : 1.25);
-    this.renderer.setPixelRatio(dpr);
+    if (this.renderer instanceof THREE.WebGLRenderer) this.renderer.setPixelRatio(dpr);
     this.sun.shadow.mapSize.set(q === 'high' ? 2048 : 1024, q === 'high' ? 2048 : 1024);
     if (this.sun.shadow.map) {
       this.sun.shadow.map.dispose();
@@ -99,6 +107,10 @@ export class GameRenderer {
       this.scene.remove(this.arena);
     }
     this.arenaId = id;
+    if (this.renderer instanceof CanvasRenderer) {
+      this.renderer.setArena(id, radius);
+      return;
+    }
     this.arena = buildArena(id, radius);
     this.scene.add(this.arena);
     const th = ARENA_THEMES[id];
@@ -317,9 +329,10 @@ export class GameRenderer {
     const c = this.renderer.domElement;
     const w = c.clientWidth || window.innerWidth;
     const h = c.clientHeight || window.innerHeight;
-    this.renderer.setSize(w, h, false);
+    if (this.renderer instanceof CanvasRenderer) this.renderer.setSize(w, h);
+    else this.renderer.setSize(w, h, false);
     this.rig.setAspect(w / Math.max(h, 1));
-    this.particles.setScale(h * this.renderer.getPixelRatio() * 0.9);
+    if (this.renderer instanceof THREE.WebGLRenderer) this.particles.setScale(h * this.renderer.getPixelRatio() * 0.9);
   }
 
   render(alpha: number, dt: number, simTime: number): void {
@@ -361,6 +374,6 @@ export class GameRenderer {
     this.wounds.mesh.dispose();
     this.wounds.mesh.geometry.dispose();
     this.wounds.mesh.material.dispose();
-    this.renderer.dispose();
+    if (this.renderer instanceof THREE.WebGLRenderer) this.renderer.dispose();
   }
 }
