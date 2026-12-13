@@ -26,7 +26,8 @@ for (const walk of [false, true]) for (const release of [false, true]) {
     a.aimX = -0.94 * dir;
     run(sim, 0.5);
     const foe = addDummy(sim, axis.clone().multiplyScalar(1.46), yaw + Math.PI);
-    if (walk) setMove(hero, right.x, right.z, 0.42);
+    // Курс теперь задаёт левый стик. Шагаем к манекену, чтобы он оставался перед бойцом.
+    if (walk) setMove(hero, axis.x, axis.z, 0.42);
     const angle = () => {
       const u = blade.tip.clone().sub(blade.cache.pos);
       return Math.atan2(u.dot(right), u.dot(axis)) * deg * dir;

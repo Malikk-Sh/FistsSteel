@@ -93,9 +93,10 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   I = Math.max(I, 1e-3);
   // ручное ведение: потолок скорости и торможение своего оружия (молот тормозит раньше и мягче, ход хвата медленнее)
   const turnDrive = driveBlade && stickDrive && f.intent.aimActive ? f.arms.turnDrive : 0;
-  // Тормозим только остаток вращения в старую сторону. Как только
-  // клинок развернулся, его снова ведёт обычный привод с прежним весом.
-  const braking = turnDrive !== 0 && w.y * turnDrive < -1.5;
+  // Правый стик задаёт поворот относительно героя. При реверсе гасим
+  // остаток старого взмаха, сохраняя скорость разворота с левого стика.
+  const rate = driveBlade && stickDrive && f.arms.freeSword ? f.motor.turnRate : 0;
+  const braking = turnDrive !== 0 && (w.y - rate) * turnDrive < -1.5;
   const tau = (braking ? 2.4 : 1) * prof.servoTorque * k * f.sk.build.strength * (1 + 0.25 * level + 1.6 * boost);
   const alpha = tau / I;
   const kv = 13 + 9 * boost;
@@ -103,8 +104,9 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   const gain = 1 - Math.exp(-40 * dt);
   if (eMag > 1e-6) _dw.copy(_e).multiplyScalar(wd / eMag).sub(w).multiplyScalar(gain);
   else _dw.copy(w).multiplyScalar(-gain);
+  _dw.y += rate * gain;
   if (braking) {
-    _dw.y = (1.6 * turnDrive - w.y) * (1 - Math.exp(-84 * dt));
+    _dw.y = (1.6 * turnDrive + rate - w.y) * (1 - Math.exp(-84 * dt));
   }
   // импульс жёсткого поворота вокруг хвата
   _L.set(0, 0, 0);

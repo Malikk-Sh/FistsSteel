@@ -167,11 +167,13 @@ describe('Проводка относительно плеч', () => {
     a.aimX = -0.94 * sign;
     run(sim, 0.5);
     const foe = addDummy(sim, new Vector3(0, 0, 1.46));
-    setMove(hero, -1, 0, 0.42);
+    setMove(hero, 0, 1, 0.42);
     let hit = false, passed = false, continued = false;
     for (let n = 1; n <= 34; n++) {
       if (n <= 14) a.aimX = sign * 0.94 * (n / 7 - 1);
       else a.aimActive = false;
+      // После прохода через цель меняем курс левым, пока ещё работает доведение.
+      if (n === 20) setMove(hero, -1, 0, 0.42);
       a.aimRX = Math.cos(n * 0.31);
       a.aimRZ = Math.sin(n * 0.31);
       sim.tick();
@@ -193,7 +195,7 @@ describe('Проводка относительно плеч', () => {
     sim.dispose();
   });
 
-  it('смена цели и камеры не разворачивает героя и не запускает дугу', () => {
+  it('при неподвижном левом стике смена цели и камеры не разворачивает героя и не запускает дугу', () => {
     const sim = newSim(7);
     const h = sim.addFighter(heroSpec(), new Vector3(), 0, 0, true);
     const a = h.intent;
@@ -208,7 +210,7 @@ describe('Проводка относительно плеч', () => {
       a.aimCam = true;
       a.aimCX = side * 5;
       a.aimRX = side;
-      setMove(h, side, 0, 0.28);
+      setMove(h, 0, 0, 0);
       run(sim, 0.36);
       expect(h.motor.heading).toBeCloseTo(0, 6);
       expect(h.hands.R!.tip.x - h.pelvisPos().x).toBeLessThan(-0.75);

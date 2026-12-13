@@ -93,6 +93,8 @@ export class Motor {
   readonly knockVel = new Vector3();
   /** Последняя скорость мягкого разведения (для стенда). */
   readonly sepVel = new Vector3();
+  /** Угловая скорость курса, отдельно от вращения оружия в руках. */
+  turnRate = 0;
   private readonly lastPelvis = new Vector3();
 
   constructor(f: Fighter, yaw: number) {
@@ -169,6 +171,7 @@ export class Motor {
   /** Главный шаг мотора перед физикой. */
   update(dt: number, t: number): void {
     const f = this.f;
+    this.turnRate = 0;
     this.modeT += dt;
     const p = this.pelvis.pos;
     this.distance += Math.hypot(p.x - this.lastPelvis.x, p.z - this.lastPelvis.z);
@@ -243,9 +246,8 @@ export class Motor {
     let desiredHeading = this.heading;
     let maxSpeed = 0;
     const want = this.wantVel.set(0, 0, 0);
-    // Пока удерживается правый стик, левый задаёт шаг с сохранением курса.
-    // После отпускания курс снова выбирается ходьбой. Сосед влияет только
-    // на физическое расхождение, но не выбирает момент смены стороны.
+    // Оба стика независимы. Шаг и курс задаёт левый палец, в том числе
+    // во время замаха, смены плеча и доведения движения после отпускания.
     const freeSword = f.arms.freeSword;
     const threat = freeSword ? null : f.focus;
     let threatDir: Vector3 | null = null;
@@ -289,13 +291,6 @@ export class Motor {
       // в покое разворачиваемся к ближайшей угрозе
       const ty = yawOf(threatDir.x, threatDir.z);
       desiredHeading = approachAngle(this.heading, ty, 3.0 * dt);
-    }
-    if (freeSword && f.arms.keepsStance) {
-      const along = it.dir.x * Math.sin(this.heading) + it.dir.z * Math.cos(this.heading);
-      const scale = along < -0.34 ? BACK_SPEED_FACTOR : along < 0.34 ? SIDE_SPEED_FACTOR : 1;
-      maxSpeed *= scale;
-      want.multiplyScalar(scale);
-      desiredHeading = this.heading;
     }
     if (it.legacyStickMode === 'walk' && it.aimActive && canMove && f.arms.wState === 'guard' && Math.abs(it.aimX) > 0.08) {
       // Ранние повторы записывали боковой ход правого стика как разворот всего бойца.
@@ -423,8 +418,10 @@ export class Motor {
       }
     }
     // При смене направления кисть начинает дугу сразу, а таз успевает переставить опорную ногу.
+    const lastHeading = this.heading;
     const stickTurn = f.intent.legacyStickMode === 'walk' && f.intent.aimActive;
     this.heading = approachAngle(this.heading, loc.desiredHeading, (stickTurn ? 8 : 13) * balance * dt);
+    this.turnRate = wrapAngle(this.heading - lastHeading) / dt;
 
     // Опора: хотя бы одна рабочая стопа у земли.
     let grounded = 0;
@@ -463,8 +460,24 @@ export class Motor {
     const fwd = dirFromYaw(this.heading, _fwd);
     const left = _v2.set(fwd.z, 0, -fwd.x); // +X локально при heading=0
     const width = f.sk.hipX * 1.25;
+    if (f.arms.freeSword && f.intent.active && f.intent.mag > 0 && speed > 0.1) {
+      // При резком развороте таз ещё смотрит по старому курсу. Доворачиваем
+      // опору постепенно, иначе стопы перекрещиваются и опрокидывают героя.
+      const pelvisDir = _v3.set(0, 0, 1).applyQuaternion(this.pelvis.rot);
+      const shift = Math.abs(wrapAngle(yawOf(pelvisDir.x, pelvisDir.z) - this.heading));
+      const catchup = smoothstep(0.55, 1.5, shift) * (1 - Math.exp(-dt * 12));
+      if (catchup > 0) {
+        for (const side of ['L', 'R'] as const) {
+          const ft = this.feet[side];
+          if (!ft.swing) ft.plant.lerp(_v1.set(p.x, 0, p.z).addScaledVector(left, sideSign(side) * width), catchup);
+        }
+      }
+    }
     const stanceBack = speed < 0.4 ? 0.1 : 0.03;
-    const lead = 0.16;
+    // На бегу быстрее переносим ногу и ставим её ближе к тазу. Далёкая
+    // цель предыдущего шага при реверсе резко разгибала колено и подбрасывала героя.
+    const running = f.arms.freeSword && f.intent.active ? smoothstep(0.65, 1, f.intent.mag) : 0;
+    const lead = 0.16 - running * 0.10;
     const ideal = (s: LimbSide, out: Vector3) => {
       const sx = sideSign(s);
       // ведущая рука — та же сторона ноги чуть сзади (боевая стойка)
@@ -498,7 +511,7 @@ export class Motor {
       }
       const thr = holdStance && speed < 0.3 ? 0.28 : speed > 0.3 ? 0.11 : 0.14;
       if (best && bestErr > thr) {
-        const dur = clamp(0.3 - speed * 0.04, 0.16, 0.3);
+        const dur = clamp(0.3 - speed * 0.04, 0.16, 0.3) - running * 0.025;
         best.swing = true;
         best.t = 0;
         best.dur = dur;
@@ -650,6 +663,15 @@ export class Motor {
     const kp = freq * freq, kd = 2 * freq;
     const denom = 1 + kp * dt * dt + kd * dt;
     const dw = _v2.copy(e).addScaledVector(w, -dt).multiplyScalar(kp).addScaledVector(w, -kd).multiplyScalar(dt / denom);
+    if (this.mode === 'stand' && f.arms.freeSword && f.intent.active && f.intent.mag > 0 && stagger === 1 && S > 0) {
+      // На быстром повороте гасим только крен и наклон. При оглушении,
+      // падении или подъёме действует обычная физика равновесия.
+      const turn = Math.max(smoothstep(0.16, 0.94, Math.abs(e.y)), smoothstep(2, 7, Math.abs(w.y)));
+      const up = _v3.set(0, 1, 0).applyQuaternion(pel.rot);
+      const k = 18;
+      dw.x += turn * (-up.z * k - w.x) * (1 - Math.exp(-dt * k));
+      dw.z += turn * (up.x * k - w.z) * (1 - Math.exp(-dt * k));
+    }
     if (maxW < Infinity) {
       // ограничение угловой скорости выравнивания (подъём: без рывка корпуса)
       _v3.copy(w).add(dw);
@@ -958,7 +980,7 @@ export class Motor {
     const it = f.intent;
     const wants = f.canLocomote() && it.active && it.mag > 0;
     const freeSword = f.arms.freeSword;
-    if (wants && !(freeSword && f.arms.keepsStance)) this.heading = approachAngle(this.heading, yawOf(it.dir.x, it.dir.z), 2.5 * dt);
+    if (wants) this.heading = approachAngle(this.heading, yawOf(it.dir.x, it.dir.z), 2.5 * dt);
     else if (!freeSword && f.focus) {
       const tp = f.focus.rag.seg.pelvis.cache.pos;
       const p = this.pelvis.pos;

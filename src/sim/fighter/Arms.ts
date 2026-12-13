@@ -185,6 +185,9 @@ export class Arms {
   private readonly anchorOffset = new Vector3();
   private readonly lastStick = new Vector2();
   private readonly rawStick = new Vector2();
+  // Считаем отклонение от начала хода, а не сумму мелких колебаний.
+  private readonly strokeOrigin = new Vector2();
+  private deliberateStroke = false;
   private verticalStickStroke = false;
   /** Насколько текущий ход вышел на боковую проводку. У центра сохраняем принятую высоту. */
   private sweepMix = 0;
@@ -203,9 +206,6 @@ export class Arms {
     return isHero && intent.swordStick && !intent.legacyStickMode && this.f.weaponProfile()?.damage === 'cut';
   }
 
-  get keepsStance(): boolean {
-    return this.f.intent.aimActive || (this.inEpisode && (this.stickHeld || this.f.sim.time < this.stickTailUntil));
-  }
   /** Остановка и отскок сами по себе не запускают второй удар. */
   private lastStickArc = -10;
 
@@ -1170,7 +1170,14 @@ export class Arms {
     }
 
     const dx = x - this.lastStick.x, dy = y - this.lastStick.y;
+    const newStroke = t - this.weakMoveAt > MANUAL.weakGap || this.cmdScreen.x * dx + this.cmdScreen.y * dy < 0;
+    if (!held || newTouch || newStroke) {
+      this.strokeOrigin.copy(this.lastStick);
+    }
     this.lastStick.set(x, y);
+    // Даже маленькая поправка двигает кисть. Чтобы включить удар, нужно
+    // выйти из зоны дрожания пальца (около 5 px на штатном круге).
+    this.deliberateStroke = !fixedStick || this.strokeOrigin.distanceToSquared(this.lastStick) >= 0.09 ** 2;
     // Короткое окно только при осмысленной смене стороны. Мелкое дрожание
     // не меняет направления, вертикальная команда сразу выключает торможение.
     this.turningTime -= dt;
@@ -1185,7 +1192,7 @@ export class Arms {
     this.manualCmd = travel / dt;
     this.manualMoved = held && travel > 0.0001;
     if (this.manualMoved) {
-      if (t - this.weakMoveAt > MANUAL.weakGap || this.cmdScreen.x * dx + this.cmdScreen.y * dy < 0) {
+      if (newStroke) {
         this.weakStroke++;
         this.weakTravel = 0;
       }
@@ -1196,7 +1203,7 @@ export class Arms {
       this.handSpeed = Math.max(input.aimSpeed, Math.hypot(dx, dy) * 0.15 / dt);
     } else this.handSpeed = 0;
 
-    const speed = this.manualMoved ? smoothstep(0.18, 0.8, this.handSpeed) : 0;
+    const speed = this.manualMoved && this.deliberateStroke ? smoothstep(0.18, 0.8, this.handSpeed) : 0;
     const boost = speed * (0.36 + 0.64 * Math.max(0, -this.cmdScreen.y, 0.65 * this.sweepMix * Math.abs(this.cmdScreen.x)));
     this.stickBoost = held && !firstStick ? Math.max(boost, this.stickBoost * Math.exp(-7 * dt)) : 0;
 
@@ -1270,8 +1277,14 @@ export class Arms {
         this.stickPitchStep = this.to.pitch - prevPitch;
       }
       if (this.manualMoved && !firstStick) this.aimStickEdge(dt, reach);
-      this.chestLean = 0.06 + extent * 0.14 - y * 0.13;
-      this.crouchWant = 0.04 + Math.max(0, -y) * 0.14;
+      // После низкого удара можно бежать с пальцем у нижнего края.
+      // Клинок остаётся внизу, но корпус выходит из глубокого выпада.
+      const walkingLow = fixedStick && sword && input.active
+        ? smoothstep(0, 0.6, input.mag) * smoothstep(0.35, 0.95, -y)
+          * smoothstep(MANUAL.intentWindow, MANUAL.intentWindow + 0.15, t - this.lastFastAt)
+        : 0;
+      this.chestLean = 0.06 + extent * 0.14 - y * 0.13 - walkingLow * 0.22;
+      this.crouchWant = 0.04 + Math.max(0, -y) * 0.14 - walkingLow * 0.10;
       f.motor.twist = lerp(f.motor.twist, lateral * (paired ? 0.52 : 0.65), 1 - Math.exp(-13 * dt));
     } else {
       this.stickRoll += 0.5 * wrapAngle(-2 * this.stickRoll) * (1 - Math.exp(-12 * dt));
@@ -1468,7 +1481,8 @@ export class Arms {
     const f = this.f;
     const guard = this.wState === 'guard' && this.manualEnabled;
     // удар — быстрый ход пальца, двигающий цель; доводка живёт короткое окно после него
-    const fastNow = guard && f.intent.aimActive && this.manualMoved && this.handSpeed >= MANUAL.strikeHand;
+    const fastNow = guard && f.intent.aimActive && this.manualMoved && this.handSpeed >= MANUAL.strikeHand
+      && (!f.intent.swordStick || this.deliberateStroke);
     if (fastNow) this.lastFastAt = t;
     const intent = guard && (!f.intent.swordStick || f.intent.aimActive || t < this.stickTailUntil) && t - this.lastFastAt <= MANUAL.intentWindow && t - this.blockedAt > MANUAL.blockHold;
     const canSwing = f.motor.mode === 'stand' || (f.intent.swordStick && f.motor.mode === 'crawl');

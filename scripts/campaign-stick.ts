@@ -1,6 +1,8 @@
 // Два синтетических пальца против штатного ИИ. Время — секунды симуляции без пауз hitstop.
 // LIMIT=30 MISSIONS=1,3,5 node --import tsx scripts/campaign-stick.ts 2 long_sword
 // Без MISSIONS — вся кампания. MODE=side повторяет только горизонтальные проводки.
+// HOLD=1 удерживает палец на площадке всё время с мечом, в том числе в паузах и на поворотах.
+// В этом сценарии свободного пальца для кнопки отбива нет.
 // GAP задаёт паузу в тиках после отпускания стика.
 // JSONL: по записи на бой и сводка. Движения зависят от хода боя, не от версии игры.
 import { TwoThumb } from '../src/input/TwoThumb';
@@ -17,6 +19,7 @@ const tries = Number(process.argv[2] ?? 1);
 const weapon = (process.argv[3] ?? 'long_sword') as ItemKind;
 const limit = Number(process.env.LIMIT ?? 45);
 const mode = process.env.MODE ?? 'mixed';
+const held = process.env.HOLD === '1';
 const gapTicks = Number(process.env.GAP ?? 6);
 const ids = process.env.MISSIONS?.split(',').map(Number) ?? MISSIONS.map(m => m.id);
 if (!Number.isInteger(gapTicks) || gapTicks < 1 || !Number.isInteger(tries) || tries < 1 || !Number.isFinite(limit) || limit < DT ||
@@ -29,7 +32,14 @@ const vertical = [[11, 0, -54], [7, 0, -54], [11, 0, 54], [6, 0, 54]];
 const diagonal = [[11, -39, -39], [5, -39, -39], [12, 39, 39], [6, 39, 39]];
 const strokes = mode === 'side' ? [horizontal] : [horizontal, vertical, horizontal, diagonal];
 
+const loop = mode === 'side' ? [[54, 0], [-54, 0]] :
+  [[54, 0], [-54, 0], [0, -54], [0, 54], [39, -39], [-39, 39], [-54, 0]];
+
 class Player {
+  touches = 0;
+  heldTicks = 0;
+  private segment = 0;
+  private phase = 0;
   pad = new TwoThumb();
   rig = new CameraRig(this.pad.width / this.pad.height);
   start = 0;
@@ -75,6 +85,25 @@ class Player {
     this.start = n + (p.hasAimPad ? gapTicks : 22);
   }
 
+  private holdSword(t: number, close: boolean) {
+    const p = this.pad;
+    if (!p.attackTouch) {
+      this.touches++;
+      this.segment = this.phase = 0;
+      p.down({ id: 2, t, x: p.fixedAimX - 54, y: p.fixedAimY });
+    }
+    this.heldTicks++;
+    if (!close) return;
+    const [x0, y0] = loop[(this.segment + loop.length - 1) % loop.length];
+    const [x1, y1] = loop[this.segment];
+    const k = Math.min(1, ++this.phase / 14);
+    p.move({ id: 2, t, x: p.fixedAimX + x0 + (x1 - x0) * k, y: p.fixedAimY + y0 + (y1 - y0) * k });
+    if (this.phase >= 19) {
+      this.phase = 0;
+      this.segment = (this.segment + 1) % loop.length;
+    }
+  }
+
   step(enc: Encounter) {
     const { hero, sim } = enc;
     const hp = hero.pelvisPos(), n = sim.tickCount, t = sim.time * 1000;
@@ -91,6 +120,7 @@ class Player {
     // рассчитывала на автонаведение. Только события двух стиков, без правок позы.
     const dxFoe = foe ? foe.pelvisPos().x - hp.x : 0, dzFoe = foe ? foe.pelvisPos().z - hp.z : 0;
     const alignment = (dxFoe * Math.sin(hero.motor.heading) + dzFoe * Math.cos(hero.motor.heading)) / Math.max(0.01, range);
+    const continuous = held && w?.damage === 'cut';
     const steer = w?.damage === 'cut' && foe && !hero.arms.reachItem && alignment < 0.84 && !hero.arms.isAttacking();
     // Подход, отход, шаг вбок. Фиксированные дистанции для сравнения версий разной длины.
     if (n % 6 === 0 || steer) {
@@ -99,8 +129,14 @@ class Player {
         const dx = target.x - hp.x, dz = target.z - hp.z, d = Math.hypot(dx, dz) || 1;
         const forward = spare ? (d > 0.7 ? 0.85 : 0) : d > gap + 0.1 ? Math.min(1, d - gap + 0.35) : d < gap - 0.35 ? -0.53 : 0;
         const side = !spare && d < gap + 0.6 && n % 120 >= 96 ? (n % 240 < 120 ? 0.5 : -0.5) : 0;
-        x = steer ? 0.35 * dx / d : (forward * dx - side * dz) / d;
-        y = steer ? 0.35 * dz / d : (forward * dz + side * dx) / d;
+        if (continuous) {
+          const approach = Math.max(0, forward, alignment < 0.97 ? 0.36 : 0);
+          x = approach * dx / d;
+          y = approach * dz / d;
+        } else {
+          x = steer ? 0.35 * dx / d : (forward * dx - side * dz) / d;
+          y = steer ? 0.35 * dz / d : (forward * dz + side * dx) / d;
+        }
       }
       p.move({ id: 1, x: 110 + x * p.radius, y: 270 + y * p.radius, t });
     }
@@ -112,6 +148,8 @@ class Player {
       p.push({ kind: 'pickup', t });
       this.nextPickup = this.start = n + 36;
       this.pickupPresses++;
+    } else if (continuous) {
+      this.holdSword(t, range <= gap + 0.4);
     } else if (w && n >= this.nextParry && this.windup >= 9) {
       this.release(t);
       p.push({ kind: 'parry', t });
@@ -138,7 +176,7 @@ class Player {
     i.aimSeq = a.seq;
     this.rig.update(DT, hp, enc.enemies.map(f => f.pelvisPos()), n === 0);
     const cam = this.rig.camera.position;
-    i.aimCam = true;
+    i.aimCam = !i.swordStick;
     i.aimCX = cam.x;
     i.aimCY = cam.y;
     i.aimCZ = cam.z;
@@ -234,7 +272,7 @@ function fight(m: typeof MISSIONS[number], k: number) {
   closeArc();
   sim.dispose();
   return { mission: m.id, seed, aiSeed, weapon, mode, outcome: enc.outcome ?? 'timeout', objective: enc.objectiveDone,
-    decision: enc.decisive,
+    decision: enc.decisive, touches: player.touches, heldSeconds: round(player.heldTicks * DT),
     enemyParryAttempts, enemySidesteps, wave: enc.waveIndex + 1, duration: round(sim.time), firstContact, firstWeaponHit, firstHitArc, ...counts,
     falls: hero.motor.fallCount, downSeconds: round(downTicks * DT),
     parryPresses: player.parryPresses, pickupPresses: player.pickupPresses };
@@ -257,7 +295,7 @@ for (const m of MISSIONS.filter(m => ids.includes(m.id))) {
 const finished = rows.filter(r => r.outcome !== 'timeout');
 const sum = (f: (r: typeof rows[number]) => number) => rows.reduce((acc, row) => acc + f(row), 0);
 const arcs = sum(r => r.arcs);
-console.log(JSON.stringify({ summary: true, weapon, mode, tries, limit, gapTicks, fights: rows.length,
+console.log(JSON.stringify({ summary: true, weapon, mode, held, tries, limit, gapTicks, fights: rows.length,
   wins: rows.filter(r => r.outcome === 'victory').length, losses: rows.filter(r => r.outcome === 'defeat').length,
   draws: rows.filter(r => r.outcome === 'draw').length, timeouts: rows.length - finished.length,
   medianFinished: median(finished.map(r => r.duration)), medianContact: median(rows.map(r => r.firstContact)),
