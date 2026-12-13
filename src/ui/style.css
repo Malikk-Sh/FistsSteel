@@ -286,3 +286,38 @@ select { font: inherit; font-weight: 700; padding: 6px 8px; border-radius: 10px;
   .menu .brand { max-width: none; }
   .menu-buttons { width: 100%; }
 }
+
+/* Осмотр модели в альбомном окне. */
+.anatomy { position: fixed; inset: 0; z-index: 8; touch-action: none; }
+.anatomy-pad { position: absolute; inset: 0; touch-action: none; cursor: grab; }
+.anatomy-top, .anatomy-panel, .anatomy-zoom {
+  position: absolute; display: flex; padding: 6px; gap: 5px;
+  background: var(--paper); border: 1px solid #fff9; border-radius: 17px; box-shadow: var(--shadow);
+}
+.anatomy-top, .anatomy-zoom { left: var(--pad-l); }
+.anatomy-top { top: max(9px, var(--safe-t)); }
+.anatomy-zoom { bottom: max(10px, var(--safe-b)); }
+.anatomy-top button, .anatomy-panel button, .anatomy-panel select, .anatomy-zoom button {
+  min-height: 39px; min-width: 38px; border-radius: 10px; padding: 5px 10px;
+  background: #e6decb; color: var(--ink); font-size: 13px; font-weight: 720; border: 0;
+}
+.anatomy-panel {
+  flex-direction: column; top: max(9px, var(--safe-t)); right: var(--pad-r);
+  width: clamp(188px, 24vw, 224px); max-height: calc(100dvh - 18px - var(--safe-b) - var(--safe-t));
+  padding: 12px; overflow-y: auto;
+}
+.anatomy-panel > * { flex: 0 0 auto; }
+.anatomy-title { font-weight: 850; font-size: 19px; margin: 0 3px 4px; }
+.anatomy-panel select { background: white; width: 100%; }
+.anatomy-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.anatomy-pair button { padding: 3px 5px; }
+.anatomy-pair:first-of-type button, .anatomy-panel > select + .anatomy-pair button, .anatomy-top button:first-child { background: var(--teal); color: white; }
+.anatomy-panel .separate { background: #973c31; color: white; }
+.anatomy-info { padding: 3px 1px 0; color: #485359; line-height: 1.25; font-size: 12px; text-align: center; }
+.anatomy-zoom button { font-size: 20px; min-width: 44px; }
+.anatomy button:active { background: var(--ink); color: white; }
+@media (max-height: 366px) {
+  .anatomy-panel { padding: 7px; gap: 3px; }
+  .anatomy-panel button, .anatomy-panel select { min-height: 34px; }
+  .anatomy-title { font-size: 16px; }
+}

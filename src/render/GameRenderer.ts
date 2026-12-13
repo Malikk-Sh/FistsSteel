@@ -6,7 +6,7 @@ import { CanvasRenderer } from './CanvasRenderer';
 import { CameraRig } from './CameraRig';
 import { ImpactFX, Particles, WoundFX, Trail, makeBlobTexture } from './Effects';
 import { FighterView } from './FighterView';
-import { buildItemMesh } from './itemModels';
+import { buildItemMesh, wetBlade } from './itemModels';
 
 interface ItemView {
   item: Item;
@@ -74,13 +74,15 @@ export class GameRenderer {
     this.pool = new THREE.SpotLight(0xffe6c4, 0, 18, 0.72, 0.8, 1.3);
     this.pool.castShadow = false;
     this.scene.add(this.hemi, this.sun, this.sun.target, this.fill, this.pool, this.pool.target);
-    this.scene.add(this.particles.points, this.wounds.mesh);
+    this.scene.add(this.particles.points);
+    this.wounds.mount(this.scene);
     this.scene.add(this.impacts.group);
     this.resize();
   }
 
   setQuality(q: Quality): void {
     this.quality = q;
+    this.wounds.quality(q);
     const dpr = Math.min(window.devicePixelRatio || 1, q === 'high' ? 2 : 1.25);
     if (this.renderer instanceof THREE.WebGLRenderer) this.renderer.setPixelRatio(dpr);
     this.sun.shadow.mapSize.set(q === 'high' ? 2048 : 1024, q === 'high' ? 2048 : 1024);
@@ -180,6 +182,7 @@ export class GameRenderer {
       if (!alive.has(id)) {
         fv.dispose();
         this.fighters.delete(id);
+        this.wounds.forget(id);
       }
     }
     const aliveItems = new Set<number>();
@@ -209,6 +212,10 @@ export class GameRenderer {
   setHitMarks(on: boolean): void {
     this.hitMarks = on;
     if (!on) this.wounds.clear();
+    for (const iv of this.items.values()) {
+      const stain = iv.group.getObjectByName('blade-stain');
+      if (stain) stain.visible = on;
+    }
     for (const fv of this.fighters.values()) fv.setHitMarks(on);
   }
 
@@ -237,9 +244,25 @@ export class GameRenderer {
    * Реакция на события симуляции. Каждый эффект привязан к точке и направлению контакта
    * и остаётся локальным: искра встречи, тёмный контур попадания, пыль, тряска по настройке.
    */
+  private transfer(id: number, power: number) {
+    const source = this.fighters.get(id);
+    if (!source) return;
+    const hand = source.fighter.caps.weaponHand;
+    const item = hand && source.fighter.hands[hand];
+    if (!item || item.profile.damage !== 'cut') return;
+    const view = this.items.get(item.id);
+    if (!view) return;
+    const tip = wetBlade(view.group, item.profile, power);
+    this.wounds.stainBlade(view.group, tip);
+    source.spatter(power);
+  }
+
   handleEvents(events: SimEvent[]): void {
     for (const e of events) {
       switch (e.type) {
+        case 'step':
+          if (this.hitMarks) this.wounds.step(e.fighter, e.pos, this.fighters.get(e.fighter)?.fighter.motor.heading ?? 0);
+          break;
         case 'clash': {
           const parry = e.kind === 'parry';
           const shield = e.kind === 'block';
@@ -262,11 +285,13 @@ export class GameRenderer {
           if (e.cut === 'mark' || e.cut === 'deep') {
             const deep = e.cut === 'deep';
             fv?.flash(e.seg, deep ? Math.min(0.8, 0.4 + e.intensity * 0.25 + impact * 0.15) : 0.24);
+            if (this.hitMarks && !e.armored && e.dmg === 'cut') this.transfer(e.by, deep ? 0.88 : 0.25);
             if (fv && e.mark) {
               const local = fv.addMark(e.seg, e.mark, e.cut, e.armored);
               const anchor = fv.segs.get(e.seg)?.group;
               if (this.hitMarks && !e.armored && local && anchor) {
-                this.wounds.spray(anchor, local, e.mark.ln, e.pass, e.mark.depth);
+                const volume = deep ? 0.42 + e.mark.depth * 0.56 : 0.08 + e.mark.depth;
+                this.wounds.spray(anchor, local, e.mark.ln, e.pass, volume, false, e.fighter);
               }
             }
             if (e.armored || !this.hitMarks) {
@@ -299,7 +324,16 @@ export class GameRenderer {
             if (seg && anchor) {
               const local = e.mid ? new THREE.Vector3(0, seg.cutY ?? 0, 0) : seg.anchorParent;
               const normal = e.mid ? new THREE.Vector3(0, -1, 0) : local.clone().normalize();
-              this.wounds.spray(anchor, local, normal, e.dir, 1.15);
+              const power = Math.min(1.25, 0.82 + e.intensity * 0.3);
+              this.wounds.spray(anchor, local, normal, e.dir, power, true, e.fighter);
+              if (e.mid) {
+                const end = fv?.distalAnchor(e.seg);
+                if (end) this.wounds.spray(end.group, local.clone().sub(end.piece.offset), new THREE.Vector3(0, 1, 0), e.dir, power * 0.85, true);
+              } else {
+                const end = fv?.segs.get(e.seg)?.group;
+                if (end) this.wounds.spray(end, seg.anchorSelf, seg.anchorSelf.clone().normalize(), e.dir, power * 0.85, true);
+              }
+              this.transfer(e.by, 1);
             }
           } else this.particles.burst(e.pos, 7, 0xe6dccb, 2.5, { size: 0.04, life: 0.26, gravity: 8, dir: e.dir });
           this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.dir), 'hit', 0.85);
@@ -340,7 +374,16 @@ export class GameRenderer {
     const sim = this.sim;
     if (sim) {
       this.syncViews();
-      for (const fv of this.fighters.values()) fv.sync(alpha, dt);
+      for (const fv of this.fighters.values()) {
+        fv.sync(alpha, dt);
+        const f = fv.fighter;
+        if (this.hitMarks) {
+          this.wounds.track(f.id, f.pelvisPos(), f.motor.mode === 'crawl');
+          const { footL, footR } = f.rag.seg;
+          if (footL.attached) this.wounds.touchFloor(f.id, footL.cache.pos);
+          if (footR.attached) this.wounds.touchFloor(f.id, footR.cache.pos);
+        }
+      }
       for (const iv of this.items.values()) {
         const c = iv.item.cache;
         _p.copy(c.prevPos).lerp(c.pos, alpha);
@@ -371,9 +414,7 @@ export class GameRenderer {
 
   dispose(): void {
     this.detach();
-    this.wounds.mesh.dispose();
-    this.wounds.mesh.geometry.dispose();
-    this.wounds.mesh.material.dispose();
+    this.wounds.dispose();
     if (this.renderer instanceof THREE.WebGLRenderer) this.renderer.dispose();
   }
 }

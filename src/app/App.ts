@@ -6,6 +6,7 @@ import { SaveStore } from '../save/Save';
 import { Battle, BattleConfig } from './Battle';
 import { MISSIONS, missionById } from '../sim/encounter/missions';
 import { ARENA_THEMES, ArenaId } from '../render/arenas';
+import { Anatomy } from '../ui/Anatomy';
 import { button, h } from '../ui/dom';
 import { ITEM_PROFILES, ItemKind } from '../sim/items/profiles';
 import { Behavior, BEHAVIORS, FighterSpec, Resilience } from '../sim/fighter/profiles';
@@ -113,7 +114,7 @@ export class App {
       const foeW = this.params.get('foe');
       if (foeW !== null) c.right = foeW === 'long_sword' || foeW === 'round_shield' ? foeW : '';
       c.heroDominant = this.urlHeroHand();
-      this.startTraining();
+      this.startTraining(tr === 'anatomy');
     } else this.showMenu();
     this.checkOrientation();
     requestAnimationFrame((t) => this.loop(t));
@@ -281,7 +282,7 @@ export class App {
     const started = d.completed.length > 0;
     const control = d.settings.swordControl;
     const instruction = {
-      analog: 'Веди меч от плеча к плечу, не отрывая палец. Стик ходьбы свободно поворачивает героя.',
+      analog: 'Веди меч от плеча к плечу, не отрывая палец. Герой сам смотрит на ближайшего врага.',
       relative: 'Вторым пальцем веди кисть. Быстрый ход даёт удар.',
       gestures: 'С мечом проведи вниз для рубящего удара или вбок для бокового. Вверх — замах.',
     }[control];
@@ -475,8 +476,9 @@ export class App {
       ),
       h('div', { class: 'row', style: 'margin-top:12px' },
         button('Начать', 'btn accent', () => this.startTraining()),
+        button('Анатомия', 'btn', () => this.startTraining(true)),
         button('Назад', 'btn secondary', () => this.showMenu()),
-        h('span', { class: 'small' }, 'В бою «↺ Обмен» повторяет одну схватку'),
+
       ),
     );
     this.setScreen('training', h('div', { class: 'screen dim' }, panel));
@@ -494,18 +496,33 @@ export class App {
     };
   }
 
-  startTraining(): void {
+  startTraining(anatomy = false): void {
     this.disposeMenuScene();
     const c = this.trainingCfg;
+    const specimen = this.trainingSpec();
+    const hero = this.heroSpec(c.heroDominant);
+    if (anatomy) {
+      specimen.behavior = 'swordsman';
+      specimen.resilience = 2;
+      specimen.equipment = { [c.dominant]: 'long_sword' };
+      hero.equipment = { [c.heroDominant]: 'long_sword' };
+    }
     const cfg: BattleConfig = {
       arena: c.arena, label: 'Тренировка', training: true,
       setup: {
-        hero: this.heroSpec(c.heroDominant), waves: [{ enemies: c.empty ? [] : [this.trainingSpec()] }], maxAttackers: 1, seed: 7,
-        passiveEnemies: c.passive, practice: c.empty,
+        hero, waves: [{ enemies: c.empty && !anatomy ? [] : [specimen] }], maxAttackers: 1, seed: 7,
+        passiveEnemies: anatomy || c.passive, practice: anatomy || c.empty,
       },
     };
     this.beginBattle(cfg);
-    this.buildBench();
+    const b = this.battle;
+    if (anatomy && b) {
+      this.input.enabled = false;
+      b.hud.setVisible(false);
+      b.anatomy = new Anatomy(b, () => { this.endBattle(); this.showTraining(); });
+      this.benchEl = b.anatomy.root;
+      this.ui.append(this.benchEl);
+    } else this.buildBench();
   }
 
   startMission(id: number): void {
@@ -657,11 +674,11 @@ export class App {
     const hero = () => b.hero;
     const sev = (who: () => import('../sim/fighter/Fighter').Fighter, seg: SegId) => () => {
       const f = who();
-      if (f) b.sim.combat.forceSever(f, seg);
+      if (f) b.sim.queueBench(f, { kind: 'sever', seg });
     };
     const dis = (who: () => import('../sim/fighter/Fighter').Fighter, hand: LimbSide) => () => {
       const f = who();
-      if (f) b.sim.combat.forceDisarm(f, hand);
+      if (f) b.sim.queueBench(f, { kind: 'disarm', hand });
     };
     const toggle = button('Стенд ▸', 'bench-toggle', () => {
       el.classList.toggle('collapsed');

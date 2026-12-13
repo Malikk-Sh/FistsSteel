@@ -104,3 +104,37 @@ export function buildItemMesh(p: ItemProfile, quality: 'high' | 'low'): ItemMesh
   }
   return { group, bladeMats };
 }
+
+/** Неровный потёк вдоль обеих граней. Геометрия создаётся при первом контакте. */
+export function wetBlade(group: THREE.Group, p: ItemProfile, amount: number) {
+  const end = p.reach / (p.lengthScale ?? 1);
+  let layer = group.getObjectByName('blade-stain') as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> | undefined;
+  if (!layer) {
+    const pts: number[] = [];
+    const long = p.look === 'long', taper = end - (long ? 0.2 : 0.14);
+    for (const face of [-1, 1]) for (const side of [-1, 1]) {
+      const row = (n: number) => {
+        const u = n / 20;
+        const y = 0.12 + (end - 0.12) * u;
+        const k = THREE.MathUtils.clamp((end - y) / (end - taper), 0, 1);
+        const w = ((long ? 0.0425 : 0.045) - 0.01 * u) * k;
+        const fraction = Math.min(1, 0.04 + u * 0.74 + 0.18 * Math.sin(n * 1.7 + side) + (n % 4) * 0.07);
+        return [[face * 0.001, y, side * w], [face * (0.0017 + 0.01 * fraction) * k, y, side * w * (1 - fraction)]];
+      };
+      for (let n = 0; n < 20; n++) {
+        const [a, b] = row(n), [c, d] = row(n + 1);
+        pts.push(...a, ...b, ...c, ...c, ...b, ...d);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    geo.computeVertexNormals();
+    layer = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0x8e1220, side: THREE.DoubleSide,
+      transparent: true, opacity: 0, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1 }));
+    layer.name = 'blade-stain';
+    group.add(layer);
+  }
+  layer.visible = true;
+  layer.material.opacity = Math.min(1, layer.material.opacity + amount);
+  return end;
+}

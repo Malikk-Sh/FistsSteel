@@ -54,6 +54,10 @@ export type SimEvent =
   | { type: 'itemFloor'; item: number; kind: ItemKind; pos: Vector3; intensity: number }
   | { type: 'fall'; fighter: number; pos: Vector3 };
 
+export type BenchAction =
+  | { kind: 'disarm'; hand: LimbSide }
+  | { kind: 'mark' | 'deep' | 'sever'; seg: SegId; anatomy?: boolean };
+
 export interface SimOptions {
   arena: ArenaGeom;
   seed?: number;
@@ -76,6 +80,13 @@ export class Simulation implements SimContext {
   time = 0;
   tickCount = 0;
   events: SimEvent[] = [];
+  private readonly benchQueue: { fighter: Fighter; action: BenchAction }[] = [];
+
+  /** Кнопки поступают между кадрами. Выполняем команды в следующем тике
+   * после очистки событий, в том числе при пошаговом воспроизведении. */
+  queueBench(fighter: Fighter, action: BenchAction): void {
+    if (!this.disposed && this.fighters.includes(fighter)) this.benchQueue.push({ fighter, action });
+  }
   /** Обработчики, вызываемые после каждого тика (например, логика встречи). */
   private nextFighterId = 1;
   private freeSlots: number[] = [0, 1, 2, 3, 4];
@@ -203,6 +214,16 @@ export class Simulation implements SimContext {
     // 1. Позы.
     for (const f of this.fighters) f.rag.readAll();
     for (const it of this.items) it.cache.read();
+    for (const { fighter, action } of this.benchQueue) {
+      if (!this.fighters.includes(fighter)) continue;
+      if (action.kind === 'disarm') this.combat.forceDisarm(fighter, action.hand);
+      else {
+        const actor = action.anatomy ? this.fighters.find(f => f.team !== fighter.team && f.status === 'active') : undefined;
+        if (action.kind === 'sever') this.combat.forceSever(fighter, action.seg, actor?.id);
+        else this.combat.benchCut(fighter, action.seg, action.kind, actor);
+      }
+    }
+    this.benchQueue.length = 0;
     this.updateFocus();
     // Подбор и бросок по намерению.
     for (const f of this.fighters) {
@@ -246,6 +267,7 @@ export class Simulation implements SimContext {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.benchQueue.length = 0;
     this.pw.dispose();
   }
 }
