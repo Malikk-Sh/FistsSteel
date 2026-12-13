@@ -1,7 +1,7 @@
 // Два синтетических пальца против штатного ИИ. Время — секунды симуляции без пауз hitstop.
 // LIMIT=30 MISSIONS=1,3,5 node --import tsx scripts/campaign-stick.ts 2 long_sword
 // Без MISSIONS — вся кампания. MODE=side повторяет только горизонтальные проводки.
-// TIMED=0 отключает гонг. GAP задаёт паузу в тиках после отпускания стика.
+// GAP задаёт паузу в тиках после отпускания стика.
 // JSONL: по записи на бой и сводка. Движения зависят от хода боя, не от версии игры.
 import { TwoThumb } from '../src/input/TwoThumb';
 import { CameraRig } from '../src/render/CameraRig';
@@ -87,15 +87,20 @@ class Player {
       .sort((a, b) => hp.distanceToSquared(a.cache.pos) - hp.distanceToSquared(b.cache.pos))[0] : null;
     const target = spare?.cache.pos ?? foe?.pelvisPos();
     const gap = !w ? 0.8 : w.kind === 'short_sword' ? 1.12 : 1.4;
+    // Ручной разворот, когда соперник сбоку или за спиной. Старая запись
+    // рассчитывала на автонаведение. Только события двух стиков, без правок позы.
+    const dxFoe = foe ? foe.pelvisPos().x - hp.x : 0, dzFoe = foe ? foe.pelvisPos().z - hp.z : 0;
+    const alignment = (dxFoe * Math.sin(hero.motor.heading) + dzFoe * Math.cos(hero.motor.heading)) / Math.max(0.01, range);
+    const steer = w?.damage === 'cut' && foe && !hero.arms.reachItem && alignment < 0.84 && !hero.arms.isAttacking();
     // Подход, отход, шаг вбок. Фиксированные дистанции для сравнения версий разной длины.
-    if (n % 6 === 0) {
+    if (n % 6 === 0 || steer) {
       let x = 0, y = 0;
       if (target && !hero.arms.reachItem) {
         const dx = target.x - hp.x, dz = target.z - hp.z, d = Math.hypot(dx, dz) || 1;
         const forward = spare ? (d > 0.7 ? 0.85 : 0) : d > gap + 0.1 ? Math.min(1, d - gap + 0.35) : d < gap - 0.35 ? -0.53 : 0;
         const side = !spare && d < gap + 0.6 && n % 120 >= 96 ? (n % 240 < 120 ? 0.5 : -0.5) : 0;
-        x = (forward * dx - side * dz) / d;
-        y = (forward * dz + side * dx) / d;
+        x = steer ? 0.35 * dx / d : (forward * dx - side * dz) / d;
+        y = steer ? 0.35 * dz / d : (forward * dz + side * dx) / d;
       }
       p.move({ id: 1, x: 110 + x * p.radius, y: 270 + y * p.radius, t });
     }
@@ -113,7 +118,7 @@ class Player {
       this.nextParry = n + 56;
       this.start = n + 15;
       this.parryPresses++;
-    } else if (hero.arms.reachItem || range > gap + 0.65) this.release(t);
+    } else if (steer || hero.arms.reachItem || range > gap + 0.65) this.release(t);
     else this.attack(n, t);
 
     // Та же нормализация, что в Battle.heroIntent при стандартной чувствительности.
@@ -151,7 +156,7 @@ function fight(m: typeof MISSIONS[number], k: number) {
   const seed = 100 + m.id + k * 17, aiSeed = 100 + m.id + k;
   const sim = new Simulation({ arena: { radius: 6.5, curbHeight: 0.5 }, seed });
   const enc = Encounter.fromMission(sim, m, { id: 'hero', behavior: 'hero', resilience: 2,
-    dominantHand: 'right', equipment: { right: weapon } }, aiSeed, process.env.TIMED !== '0');
+    dominantHand: 'right', equipment: { right: weapon } }, aiSeed);
   enc.start();
   const player = new Player(), hero = enc.hero;
   const counts = { arcs: 0, hitArcs: 0, defendedArcs: 0, misses: 0, weaponHits: 0, heavy: 0, torso: 0, unarmedHits: 0,
@@ -229,7 +234,7 @@ function fight(m: typeof MISSIONS[number], k: number) {
   closeArc();
   sim.dispose();
   return { mission: m.id, seed, aiSeed, weapon, mode, outcome: enc.outcome ?? 'timeout', objective: enc.objectiveDone,
-    decision: enc.decisive, score: enc.round ? [enc.round.hero, enc.round.opponents] : undefined,
+    decision: enc.decisive,
     enemyParryAttempts, enemySidesteps, wave: enc.waveIndex + 1, duration: round(sim.time), firstContact, firstWeaponHit, firstHitArc, ...counts,
     falls: hero.motor.fallCount, downSeconds: round(downTicks * DT),
     parryPresses: player.parryPresses, pickupPresses: player.pickupPresses };

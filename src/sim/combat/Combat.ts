@@ -5,6 +5,7 @@ import { ARM_CHAIN, LEG_CHAIN, LimbSide, SEG_IDS, SEG_NAMES_RU, SegId, isCore, l
 import type { Item } from '../items/Item';
 import { ARMOR_PROFILES } from '../items/profiles';
 import { clamp, segSegClosest } from '../math';
+import { fighterGroups } from '../constants';
 import { BodyCache } from '../physics';
 
 /** Поверхность, наносящая удар в этом тике. */
@@ -822,6 +823,10 @@ export class Combat {
     const { c, f, seg, I, dmg, cut, armored, mat, load, vrel } = d;
     const s = c.s;
     s.hitKeys.add(d.key);
+    if (s.item && s.owner.arms.freeSword && !s.passive && !s.weak && !armored
+        && (cut === 'sever' || cut === 'deep')) {
+      s.item.followThrough(f.slot, t);
+    }
     const segS = f.rag.seg[seg];
     // отдача: локальная реакция в точке контакта, часть импульса уходит соседнему звену;
     // след — лёгкий толчок, проруб — сильный рывок звена, отделение — толчок остатку тела
@@ -846,6 +851,7 @@ export class Combat {
       if (ar.durability <= 0) {
         ar.durability = 0;
         ar.broken = true;
+        if (segS.attached) segS.collider.setCollisionGroups(fighterGroups(f.slot));
         this.sim.events.push({ type: 'armorBreak', fighter: f.id, seg, pos: c.point.clone() });
         this.record(`${f.name}: ${ARMOR_PROFILES[ar.kind].name.toLowerCase()} расколот`);
       }

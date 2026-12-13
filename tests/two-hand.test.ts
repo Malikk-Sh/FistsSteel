@@ -113,7 +113,7 @@ describe('Двуручный хват', () => {
   });
 });
 
-describe('Экранная сторона взмаха', () => {
+describe('Сторона взмаха относительно плеч', () => {
   it('при восьми разворотах в обе стороны идёт физическое острие', () => {
     for (let turn = 0; turn < 8; turn++) {
       const sim = newSim(7);
@@ -124,7 +124,9 @@ describe('Экранная сторона взмаха', () => {
       input.aimActive = true;
       input.aimSeq++;
       run(sim, 0.45);
-      const tip = () => hero.hands.R!.tip.x - hero.pelvisPos().x;
+      const yaw = turn * Math.PI / 4;
+      const right = new Vector3(-Math.cos(yaw), 0, Math.sin(yaw));
+      const tip = () => hero.hands.R!.tip.clone().sub(hero.pelvisPos()).dot(right);
       for (const x of [1, -1, 0, -1, 1]) {
         const start = tip(), old = input.aimX;
         for (let n = 1; n <= 7; n++) {
@@ -138,7 +140,7 @@ describe('Экранная сторона взмаха', () => {
     }
   });
 
-  it('после разворота без отрыва пальца новый боковой ход учитывает текущую ось камеры', () => {
+  it('после разворота без отрыва пальца новый боковой ход остаётся у того же плеча', () => {
     const sim = newSim();
     const hero = sim.addFighter(heroSpec(), new Vector3(), 0, 0, true);
     const input = hero.intent;
@@ -150,10 +152,11 @@ describe('Экранная сторона взмаха', () => {
     input.aimRX = -1;
     run(sim, 0.5);
     const x = () => hero.hands.R!.tip.x - hero.pelvisPos().x;
-    expect(x()).toBeGreaterThan(0.1);
+    const first = x();
+    expect(first).toBeLessThan(-0.1);
     input.aimX = 0.85;
     run(sim, 0.5);
-    expect(x()).toBeLessThan(-0.5);
+    expect(x()).toBeLessThan(first - 0.15);
     sim.dispose();
   });
 });

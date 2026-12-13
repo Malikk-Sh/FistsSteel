@@ -1,5 +1,5 @@
 // node --import tsx scripts/stick-reverse.ts
-// Обратный ход сразу или через 100 мс. X острия относительно таза, без контактов.
+// Обратный ход сразу или через 100 мс. Положение острия поперёк курса относительно таза, без контактов.
 import { Vector3 } from 'three';
 import { heroSpec, newSim, ready, run, setMove } from '../tests/helpers';
 
@@ -18,7 +18,8 @@ for (const walking of [false, true]) for (const pause of [0, 6]) {
       a.aimX = side * 0.9;
       if (walking) setMove(f, Math.sin(yaw), Math.cos(yaw), 0.54);
       run(sim, 0.5);
-      const x = () => item.tip.x - f.pelvisPos().x;
+      const right = new Vector3(-Math.cos(yaw), 0, Math.sin(yaw));
+      const x = () => item.tip.clone().sub(f.pelvisPos()).dot(right);
       for (let i = 1; i <= 16; i++) {
         if (i % (60 / freq) === 0) a.aimX = side * 0.9 * (1 - 2 * i / 16);
         sim.tick();

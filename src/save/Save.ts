@@ -4,7 +4,7 @@ export interface Settings {
   sound: boolean;
   vibration: boolean;
   hitMarks: boolean;
-  timedRounds: boolean;
+  arcadeFinish: boolean;
   shake: number;
   mirrorHud: boolean;
   /** Чувствительность ходьбы (радиус левого джойстика). */
@@ -33,7 +33,7 @@ export interface SaveData {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  sound: true, vibration: true, hitMarks: true, timedRounds: true, shake: 1, mirrorHud: false, sensitivity: 1, bladeSens: 1, swordControl: 'analog', quality: 'high', fullscreen: false, swipe: 24,
+  sound: true, vibration: true, hitMarks: true, arcadeFinish: true, shake: 1, mirrorHud: false, sensitivity: 1, bladeSens: 1, swordControl: 'analog', quality: 'high', fullscreen: false, swipe: 24,
 };
 
 export function defaultSave(): SaveData {
@@ -63,7 +63,7 @@ export function validateSave(raw: unknown): SaveData {
     sound: typeof s.sound === 'boolean' ? s.sound : true,
     vibration: typeof s.vibration === 'boolean' ? s.vibration : true,
     hitMarks: typeof s.hitMarks === 'boolean' ? s.hitMarks : true,
-    timedRounds: s.timedRounds !== false,
+    arcadeFinish: s.arcadeFinish !== false,
     shake: num(s.shake, 0, 1.5, 1),
     mirrorHud: typeof s.mirrorHud === 'boolean' ? s.mirrorHud : false,
     sensitivity: num(s.sensitivity, 0.75, 1.4, 1),

@@ -53,7 +53,7 @@ describe('Меч: обратный ход и малые движения', () =>
     r.move({ id: 2, x: r.fixedAimX + px, y: r.fixedAimY, t: 700 });
     h.intent.aimX = r.aim.dx * r.aim.mag;
     sim.tick();
-    expect((h.arms.to.yaw - yaw) * Math.sign(px)).toBeGreaterThan(0.04);
+    expect((yaw - h.arms.to.yaw) * Math.sign(px)).toBeGreaterThan(0.04);
     run(sim, 0.3);
     expect(h.arms.arcsStarted).toBe(before);
     sim.dispose();

@@ -3,8 +3,7 @@ import { Simulation } from '../Simulation';
 import { Fighter } from '../fighter/Fighter';
 import { FighterSpec } from '../fighter/profiles';
 import { AIBrain, reachableItem } from '../ai/AIBrain';
-import { MissionDef, roundSeconds } from './missions';
-import { ArenaRound } from './ArenaRound';
+import { MissionDef } from './missions';
 import { yawOf } from '../math';
 
 export type Outcome = 'victory' | 'defeat' | 'draw';
@@ -20,8 +19,8 @@ export interface EncounterSetup {
   practice?: boolean;
   /** Учебная цель: «обезоружить» — победа, когда соперник выронил оружие от действия героя (обычная победа остаётся). */
   objective?: 'disarm';
-  /** Только для кампании с включённым судейством. */
-  roundSeconds?: number;
+  /** Кампания после обучения. Предыдущее ранение и новый удар открывают ранний исход. */
+  arcadeFinish?: boolean;
 }
 
 /**
@@ -43,8 +42,7 @@ export class Encounter {
   objectiveDone = false;
   /** Сколько секунд сцена остаётся без итогового экрана после решающего события. */
   outcomeDelay = 1.3;
-  round: ArenaRound | null = null;
-  previousScore = '';
+  private readonly openedBy = new Map<number, string>();
   private waveClearedAt = -1;
   private stalemateT = 0;
   private lastAliveSnapshot = { hero: true, enemies: 0 };
@@ -55,8 +53,8 @@ export class Encounter {
     this.setup = setup;
   }
 
-  static fromMission(sim: Simulation, m: MissionDef, hero: FighterSpec, seed = 1, timed = true): Encounter {
-    return new Encounter(sim, { hero, waves: m.waves, maxAttackers: m.maxAttackers, seed, objective: m.objective, roundSeconds: roundSeconds(m, timed) });
+  static fromMission(sim: Simulation, m: MissionDef, hero: FighterSpec, seed = 1): Encounter {
+    return new Encounter(sim, { hero, waves: m.waves, maxAttackers: m.maxAttackers, seed, objective: m.objective, arcadeFinish: !m.objective });
   }
 
   start(): void {
@@ -72,8 +70,7 @@ export class Encounter {
 
   private spawnWave(i: number, initial: boolean): void {
     this.waveIndex = i;
-    const duration = this.setup.roundSeconds;
-    this.round = duration && !this.setup.practice && !this.setup.objective ? new ArenaRound(duration) : null;
+    this.openedBy.clear();
     // убрать бойцов прошлой волны
     for (const e of this.enemies) {
       this.brains.delete(e.id);
@@ -151,6 +148,7 @@ export class Encounter {
         return;
       }
     }
+    if (this.setup.arcadeFinish && !this.setup.objective) this.resolveFinish();
     const heroAlive = this.hero.status === 'active';
     const enemiesAlive = this.enemies.filter((e) => e.status === 'active').length;
     const lastWave = this.waveIndex >= this.setup.waves.length - 1;
@@ -175,23 +173,31 @@ export class Encounter {
         this.spawnWave(this.waveIndex + 1, false);
       }
     }
-    // Обычное выбытие важнее счёта, включая последний тик. Убранные
-    // противники не приносят очки, пока идёт пауза перед следующей волной.
-    if (this.round && enemiesAlive > 0) {
-      const result = this.round.tick(dt, this.sim.events, this.hero.id, this.enemies);
-      if (result) {
-        const score = this.round.hero + ' — ' + this.round.opponents;
-        if (result === 'draw') this.finish('draw', 'Равный счёт  ' + score);
-        else if (result === 'loss') this.finish('defeat', 'По очкам  ' + score);
-        else if (lastWave) this.finish('victory', 'По очкам  ' + score);
-        else {
-          this.previousScore = score;
-          this.spawnWave(this.waveIndex + 1, false);
-        }
-        return;
-      }
-    } else if (!this.round) this.checkStalemate(dt);
+    this.checkStalemate(dt);
     this.lastAliveSnapshot = { hero: heroAlive, enemies: enemiesAlive };
+  }
+
+  /** Сначала меняются физические возможности, затем нужна отдельная
+   * подтверждённая атака. Ни время, ни количество попаданий не учитываются. */
+  private resolveFinish(): void {
+    for (const e of this.sim.events) {
+      if (e.type !== 'hit' || e.by !== this.hero.id || !e.attackKey || e.source !== 'weapon' || e.armored) continue;
+      const foe = this.enemies.find(f => f.id === e.fighter);
+      if (!foe || foe.invulnerable || foe.status !== 'active') continue;
+      if (e.cut === 'sever') {
+        if (this.openedBy.has(foe.id)) continue;
+        const lost = Number(!foe.limbAttached('arm', 'R')) + Number(!foe.limbAttached('arm', 'L'))
+          + Number(!foe.limbAttached('leg', 'R')) + Number(!foe.limbAttached('leg', 'L'));
+        if (lost >= (foe.spec.resilience === 2 ? 2 : 1)) this.openedBy.set(foe.id, e.attackKey);
+        continue;
+      }
+      const opening = this.openedBy.get(foe.id);
+      if (!opening || opening === e.attackKey || !e.heavy || e.cut !== 'deep' || !e.torsoImpact) continue;
+      if (foe.leaveFight('out', 'выведен из боя сильным ударом', this.sim.time)) {
+        foe.lastEvent = foe.name + ' ' + foe.statusReason;
+        this.sim.events.push({ type: 'status', fighter: foe.id, status: foe.status, reason: foe.statusReason });
+      }
+    }
   }
 
   /** Режущее оружие в руке (только клинок отделяет конечности и может завершить бой). */

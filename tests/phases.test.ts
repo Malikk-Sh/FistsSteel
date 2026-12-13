@@ -93,7 +93,7 @@ describe('Фазы атаки и условия попадания', () => {
       for (const x of [-1, 1, -1]) {
         f.intent.aimX = x;
         run(sim, 0.6);
-        expect(tip().x * x).toBeGreaterThan(item.profile.reach * 0.45);
+        expect(-tip().x * x).toBeGreaterThan(item.profile.reach * 0.45);
       }
       const swings = w.arcsStarted;
       expect(swings).toBeGreaterThanOrEqual(2);
@@ -280,7 +280,7 @@ describe('Фазы атаки и условия попадания', () => {
     stick.aimX = 0.8;
     run(sim, 0.5);
     const item = f.hands[f.caps.weaponHand!]!;
-    const sideways = () => f.arms.ctrlWorld(item).sub(f.pelvisPos()).x;
+    const sideways = () => -f.arms.ctrlWorld(item).sub(f.pelvisPos()).x;
     expect(sideways()).toBeGreaterThan(0.5);
     const swings = f.arms.arcsStarted;
     // Ось экрана оказывается с другой стороны корпуса при неизменном наклоне пальца.
@@ -291,6 +291,9 @@ describe('Фазы атаки и условия попадания', () => {
     stick.aimX = 0;
     run(sim, 0.3);
     stick.aimX = 0.8;
+    run(sim, 0.5);
+    expect(sideways()).toBeGreaterThan(0.5);
+    stick.aimX = -0.8;
     run(sim, 0.5);
     expect(sideways()).toBeLessThan(-0.5);
     sim.dispose();

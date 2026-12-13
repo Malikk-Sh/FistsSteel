@@ -63,6 +63,7 @@ export class FighterView {
   readonly root = new THREE.Group();
   readonly segs = new Map<SegId, SegView>();
   readonly shadowBlob: THREE.Mesh;
+  private readonly facing?: THREE.Mesh;
   private hitMarks = true;
   private gripBlend = 0;
   /** Бюджет следов на бойца (параметр правил контакта); старые поверхностные следы уходят первыми. */
@@ -141,6 +142,19 @@ export class FighterView {
     this.shadowBlob.rotation.x = -Math.PI / 2;
     this.shadowBlob.renderOrder = 1;
     this.root.add(this.shadowBlob);
+    if (f.isHero) {
+      // Маленькая метка курса на полу совпадает с серединой замаха.
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute([
+        -0.18, 0, 0.47, 0, 0, 0.65, 0.18, 0, 0.47, 0, 0, 0.54,
+      ], 3));
+      g.setIndex([0, 1, 3, 3, 1, 2]);
+      this.facing = new THREE.Mesh(g, new THREE.MeshBasicMaterial({
+        color: 0x83f6ea, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false,
+      }));
+      this.facing.renderOrder = 2;
+      this.root.add(this.facing);
+    }
   }
 
   setHitMarks(on: boolean): void {
@@ -530,6 +544,12 @@ export class FighterView {
     const pel = f.rag.seg.pelvis.cache;
     _p.copy(pel.prevPos).lerp(pel.pos, alpha);
     this.shadowBlob.position.set(_p.x, 0.012, _p.z);
+    if (this.facing) {
+      this.facing.visible = f.status === 'active' && !f.combatOver && f.motor.mode === 'stand'
+        && f.intent.swordStick && !f.intent.legacyStickMode;
+      this.facing.position.set(_p.x, 0.018, _p.z);
+      this.facing.rotation.y = f.motor.heading;
+    }
     const h = Math.max(0, _p.y);
     const s = 0.9 + Math.min(h, 1.2) * 0.25;
     this.shadowBlob.scale.set(s, s, s);

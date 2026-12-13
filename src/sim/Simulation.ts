@@ -225,6 +225,7 @@ export class Simulation implements SimContext {
     // 3. Шаг физики.
     for (const f of this.fighters) f.rag.markStep();
     for (const it of this.items) {
+      it.checkFollowThrough(this.time);
       it.cache.markStep();
       it.prevTip.copy(it.tip);
     }

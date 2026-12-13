@@ -108,11 +108,6 @@ export const MISSIONS: MissionDef[] = [
   },
 ];
 
-// Секунды игрового времени на одну волну. Первая дуэль всегда учебная.
-export function roundSeconds(m: MissionDef, timed = true): number | undefined {
-  return !timed || m.objective ? undefined : m.waves.length > 1 ? 18 : 24;
-}
-
 export function missionById(id: number): MissionDef {
   return MISSIONS.find((m) => m.id === id) ?? MISSIONS[0];
 }

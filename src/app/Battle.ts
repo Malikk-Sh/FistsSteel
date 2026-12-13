@@ -32,7 +32,7 @@ export interface BattleHooks {
 const ARENA_RADIUS = 6.5;
 const _v = new THREE.Vector3();
 const ATTACK_HINTS = {
-  analog: ['Проведи вбок через центр круга и обратно', 'Для удара сверху проведи вниз из центра'],
+  analog: ['Проведи от края до края. Сторона считается от плеч героя', 'Для удара сверху проведи вниз из центра'],
   stick: ['Веди кисть пальцем. Медленно — прицел, быстро — удар', 'Не отрывая палец, веди обратно — новый удар'],
   sword: ['Свайп вниз — рубящий удар', 'Свайп влево или вправо — боковой удар'],
   gesture: ['Тап в зоне удара — удар', 'Свайп вверх / вниз — высокий / низкий удар'],
@@ -210,11 +210,11 @@ export class Battle {
     it.aimSeq = a.seq;
     it.aimX = armed ? a.keyX : 0;
     it.aimY = armed ? -a.keyY : 0;
-    // экранное «вправо» — правая ось камеры на полу: кисть идёт вправо по экрану при любом развороте бойца
+    // Ось камеры нужна режиму «Только кисть» и повторам. Свободный стик использует оси героя.
     const cm = this.renderer.rig.camera.matrixWorld.elements;
     const crl = Math.hypot(cm[0], cm[2]);
-    it.aimRX = crl > 1e-6 ? cm[0] / crl : 1;
-    it.aimRZ = crl > 1e-6 ? cm[2] / crl : 0;
+    it.aimRX = !it.swordStick && crl > 1e-6 ? cm[0] / crl : 1;
+    it.aimRZ = !it.swordStick && crl > 1e-6 ? cm[2] / crl : 0;
     if (it.swordStick && a.active) {
       const pad = this.input.rec.aim;
       it.aimX = pad.dx * pad.mag;
@@ -222,7 +222,7 @@ export class Battle {
     }
     // положение камеры: экранный ход цели и движение рабочей точки — в перспективе кадра
     const cpos = this.renderer.rig.camera.position;
-    it.aimCam = true;
+    it.aimCam = !it.swordStick;
     it.aimCX = cpos.x;
     it.aimCY = cpos.y;
     it.aimCZ = cpos.z;
@@ -477,14 +477,7 @@ export class Battle {
     const hero = this.enc.hero;
     const enemy = this.enc.enemies.filter((e) => e.status === 'active').sort((a, b) => a.distTo(hero) - b.distTo(hero))[0] ?? null;
     this.hud.setWaves(this.enc.totalWaves, this.enc.waveIndex);
-    const round = this.enc.round;
-    if (round) {
-      const clock = round.overtime ? 'Ещё ' + round.remaining + ' с' : round.remaining + ' с';
-      const msg = this.enc.previousScore && round.remaining >= round.seconds - 1
-        ? 'Волна выиграна  ' + this.enc.previousScore
-        : 'Вы ' + round.hero + '  ·  ' + clock + '  ·  ' + (this.enc.enemies.length > 1 ? 'Враги ' : 'Враг ') + round.opponents;
-      this.hud.setGoal(msg, round.overtime);
-    } else if (this.enc.objectiveDone) this.hud.setGoal('Мечник обезоружен', true);
+    if (this.enc.objectiveDone) this.hud.setGoal('Мечник обезоружен', true);
     else if (this.cfg.setup.objective === 'disarm') {
       const hand = enemy?.caps.weaponHand;
       const loose = hand && enemy.grip[hand] < 0.5 * enemy.gripMax;
@@ -523,10 +516,6 @@ export class Battle {
   private updateTutorial(dt: number): void {
     const tut = this.cfg.tutorial;
     const hero = this.enc.hero;
-    if (this.cfg.missionId === 2 && this.enc.round && this.sim.time < 3.5 && !this.enc.outcome) {
-      this.hud.showHint('Чистый удар или точный отбив даёт одно очко');
-      return;
-    }
     if (!tut || this.enc.outcome) {
       this.hud.showHint('');
       return;

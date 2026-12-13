@@ -195,9 +195,17 @@ export class Arms {
   get levelSweep(): number { return this.sweepMix; }
   private stickHeld = false;
   private stickTailUntil = -10;
-  private stickSide = 1;
-  private stickForward = 0;
-  private stickFacing = 1;
+  // Только старые записи использовали ориентацию вида для выбора стороны.
+  private legacySide = 1;
+
+  get freeSword(): boolean {
+    const { isHero, intent } = this.f;
+    return isHero && intent.swordStick && !intent.legacyStickMode && this.f.weaponProfile()?.damage === 'cut';
+  }
+
+  get keepsStance(): boolean {
+    return this.f.intent.aimActive || (this.inEpisode && (this.stickHeld || this.f.sim.time < this.stickTailUntil));
+  }
   /** Остановка и отскок сами по себе не запускают второй удар. */
   private lastStickArc = -10;
 
@@ -1172,7 +1180,7 @@ export class Arms {
       if (this.sweepSign * dx < 0) this.turningTime = 0.064;
       this.sweepSign = Math.sign(dx);
     }
-    this.turnDrive = this.turningTime > 0 ? this.sweepSign * this.stickSide : 0;
+    this.turnDrive = this.turningTime > 0 ? -this.sweepSign : 0;
     const travel = Math.hypot(dx, dy) * f.sk.armLen;
     this.manualCmd = travel / dt;
     this.manualMoved = held && travel > 0.0001;
@@ -1197,65 +1205,53 @@ export class Arms {
       const trackTip = this.manualMoved && !firstStick && input.legacyStickMode !== 'screenArc';
       const prevYaw = this.to.yaw, prevPitch = this.to.pitch;
       if (trackTip) _v18.set(this.to.lat, this.to.up, this.to.fwd);
-      const yaw = this.frameYaw();
-      const side = Math.cos(yaw) * input.aimRX - Math.sin(yaw) * input.aimRZ;
-      const forward = Math.sin(yaw) * input.aimRX + Math.cos(yaw) * input.aimRZ;
-      const walkingStick = input.legacyStickMode === 'walk';
-      // Удержание не меняет сторону. Новый ход от центра или дальше вбок учитывает разворот корпуса.
-      const outward = Math.abs(dx) > 0.001 && dx * x > 0;
-      if (newTouch || firstStick || extent < 0.08 || (fixedStick && outward)) {
-        if (Math.abs(side) > (fixedStick ? 0.14 : 0.2)) this.stickSide = Math.sign(side);
-        this.stickForward = forward;
+      // В системе скелета правое плечо находится на −X. Положения
+      // пальца на одной стороне всегда соответствуют одной стороне бойца.
+      let lateral = -x;
+      let along = 0;
+      let sweep = lateral * 1.48;
+      if (!fixedStick) {
+        const yaw = this.frameYaw();
+        const side = Math.cos(yaw) * input.aimRX - Math.sin(yaw) * input.aimRZ;
+        along = Math.sin(yaw) * input.aimRX + Math.cos(yaw) * input.aimRZ;
+        if ((newTouch || firstStick || extent < 0.08) && Math.abs(side) > 0.2) this.legacySide = Math.sign(side);
+        lateral = x * this.legacySide;
+        sweep = lateral * 1.25;
+        if (input.legacyStickMode === 'walk') {
+          lateral = x * side;
+          const turnSide = Math.abs(side) < 0.12 ? this.legacySide * 0.12 : side;
+          sweep = Math.abs(x) * clamp(Math.atan2(turnSide * Math.sign(x), along * Math.sign(x)), -1.32, 1.32);
+        }
       }
-      if (newTouch || this.manualMoved || extent < 0.08) this.stickFacing = side;
-      const lateral = x * (walkingStick ? side : this.stickSide);
-      const along = fixedStick ? this.stickForward : forward;
       const paired = fixedStick && this.supportHand() !== null;
       this.to.lat = paired ? out * 0.10 + lateral * 0.24 : out * 0.18 + lateral * 0.40;
       this.to.fwd = 0.26 + extent * 0.13 + x * along * (paired ? 0.10 : 0.15);
       this.to.up = 1.07 + Math.abs(x) * 0.22 + y * (y > 0 ? 0.72 : 0.36);
-      const turnSide = Math.abs(side) < 0.12 ? this.stickSide * 0.12 : side;
-      const turn = Math.atan2(turnSide * Math.sign(x), forward * Math.sign(x));
-      // В профиль ход вперёд выносит клинок, ход назад разворачивает его через бок.
-      const profile = fixedStick ? smoothstep(0.57, 0.98, Math.abs(along)) : 0;
-      const angle = lerp(1.25, x * along > 0 ? 0.12 : 2.12, profile);
-      const sweep = walkingStick ? Math.abs(x) * clamp(turn, -1.32, 1.32) : lateral * angle;
-      // Резерв бокового хода нужен только у нейтрали. Вертикальная дуга проходит перед бойцом.
-      const reserve = profile * this.stickSide * Math.sign(along) * 0.76 * (1 - smoothstep(0.1, 0.65, Math.abs(y)));
-      this.to.yaw = out * 0.10 * (1 - extent) + sweep - reserve * (1 - Math.abs(x));
+      this.to.yaw = out * 0.10 * (1 - extent) + sweep;
       const wristY = f.rag.seg[ARM_CHAIN[hand][2]].cache.pos.y;
       const baseHeight = Math.min(wristY, this.to.up - f.motor.crouch * 0.6);
       const tipFloor = steepCut ? -BLADE_GROUND_DEPTH + blade.profile.activeR : 0.12;
       const floorPitch = Math.asin(clamp((tipFloor - baseHeight) / blade.profile.activeB.y, -1, 1));
       this.to.pitch = Math.max(floorPitch, -0.43 + Math.abs(x) * 0.52 + y * (y > 0 ? 1.85 : 0.5));
       if (sword) {
-        // Нейтраль — поднятая стойка. Сам угол даёт запас для хода в профиль,
-        // поэтому вести рукоять по дуге можно без разворота клинка к камере в середине.
+        // При отдельном касании центра остаётся высокая стойка.
         const plane = 1 - smoothstep(0.12, 0.74, Math.abs(x));
         const drop = smoothstep(0, 0.92, -y);
         const high = Math.max(0, y);
         const grip = (steepCut ? 1.49 : 1.40) + 0.30 * high - (steepCut ? 0.19 : 0.37) * drop;
         const finish = Math.asin(clamp((tipFloor - grip) / reach, -0.94, 0));
         this.to.up = lerp(this.to.up, grip + f.motor.crouch * 0.6, plane);
-        this.to.fwd = lerp(this.to.fwd, 0.37 - 0.13 * high + 0.09 * Math.sin(drop * Math.PI), plane);
-        this.to.yaw = lerp(this.to.yaw, sweep - out * 0.035, plane);
-        // В профиль сначала меняем вылет. Иначе выпрямляющийся клинок на миг
-        // удлиняет проекцию даже при команде назад.
-        const sideReach = profile * clamp(x * along * 3, -1, 1) * (1 - smoothstep(0.1, 0.55, Math.abs(y)));
-        this.to.pitch = lerp(this.to.pitch, lerp(0.78 + high * 0.64 - 0.18 * sideReach, finish, drop), plane);
+        this.to.fwd = lerp(this.to.fwd, 0.40 - 0.13 * high + 0.09 * Math.sin(drop * Math.PI), plane);
+        this.to.yaw = lerp(this.to.yaw, sweep - out * 0.06, plane);
+        this.to.pitch = lerp(this.to.pitch, lerp(0.78 + high * 0.64, finish, drop), plane);
         const mix = this.sweepMix * (1 - smoothstep(0.48, 0.84, Math.abs(y)) * plane);
         if (mix > 0) {
-          const bend = lateral * (1.22 - (x * along > 0 ? 1.17 : 0.88) * Math.sign(x) * along);
-          const angle = bend - reserve * (1 - Math.abs(x));
-          const sideTravel = Math.abs(x);
-          const fore = 0.39 - 0.055 * sideTravel + x * along * 0.12;
-          // У наклонённой камеры ближний конец траектории выглядит ниже.
-          // Частично компенсируем разницу в глубине относительно положения перед
-          // корпусом. В середине сохраняем физическую высоту попадания.
-          const near = this.stickFacing * (Math.cos(angle) - 1 + (fore - 0.39) / reach)
-            - along * (Math.sin(angle) + lateral * 0.24 / reach);
+          // Одинаковый вылет с двух сторон. При проходе перед грудью
+          // хват выносится вперёд и снова приближается к плечу за целью.
+          const angle = sweep;
+          const fore = 0.40 - 0.065 * Math.abs(x);
           const level = y * smoothstep(0.02, 0.48, Math.abs(y));
-          const lift = clamp((0.59 - 0.09 * this.stickFacing) * near, -0.64, 0.64) * (1 - smoothstep(0.25, 0.83, Math.abs(y)));
+          const lift = 0.56 * (1 - Math.cos(angle)) * (1 - smoothstep(0.25, 0.83, Math.abs(y)));
           this.to.fwd = lerp(this.to.fwd, fore, mix);
           this.to.up = lerp(this.to.up, 1.23 + 0.36 * level + f.motor.crouch * 0.6, mix);
           this.to.yaw = lerp(this.to.yaw, angle, mix);

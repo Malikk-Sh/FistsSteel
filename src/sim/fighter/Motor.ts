@@ -243,7 +243,11 @@ export class Motor {
     let desiredHeading = this.heading;
     let maxSpeed = 0;
     const want = this.wantVel.set(0, 0, 0);
-    const threat = f.focus;
+    // Пока удерживается правый стик, левый задаёт шаг с сохранением курса.
+    // После отпускания курс снова выбирается ходьбой. Сосед влияет только
+    // на физическое расхождение, но не выбирает момент смены стороны.
+    const freeSword = f.arms.freeSword;
+    const threat = freeSword ? null : f.focus;
     let threatDir: Vector3 | null = null;
     let threatDist = Infinity;
     if (threat) {
@@ -275,7 +279,7 @@ export class Motor {
       maxSpeed = MOVE_SPEED * factor * it.mag * speedScale * (f.spec.speed ?? 1);
       want.copy(d).multiplyScalar(maxSpeed);
       // мягкое наведение: не больше 12°
-      if (f.softAimTarget && f.arms.allowSoftAim()) {
+      if (!freeSword && f.softAimTarget && f.arms.allowSoftAim()) {
         const tp = f.softAimTarget.rag.seg.pelvis.cache.pos;
         const ty = yawOf(tp.x - p.x, tp.z - p.z);
         const dy = wrapAngle(ty - desiredHeading);
@@ -285,6 +289,13 @@ export class Motor {
       // в покое разворачиваемся к ближайшей угрозе
       const ty = yawOf(threatDir.x, threatDir.z);
       desiredHeading = approachAngle(this.heading, ty, 3.0 * dt);
+    }
+    if (freeSword && f.arms.keepsStance) {
+      const along = it.dir.x * Math.sin(this.heading) + it.dir.z * Math.cos(this.heading);
+      const scale = along < -0.34 ? BACK_SPEED_FACTOR : along < 0.34 ? SIDE_SPEED_FACTOR : 1;
+      maxSpeed *= scale;
+      want.multiplyScalar(scale);
+      desiredHeading = this.heading;
     }
     if (it.legacyStickMode === 'walk' && it.aimActive && canMove && f.arms.wState === 'guard' && Math.abs(it.aimX) > 0.08) {
       // Ранние повторы записывали боковой ход правого стика как разворот всего бойца.
@@ -946,8 +957,9 @@ export class Motor {
     // направление ползания
     const it = f.intent;
     const wants = f.canLocomote() && it.active && it.mag > 0;
-    if (wants) this.heading = approachAngle(this.heading, yawOf(it.dir.x, it.dir.z), 2.5 * dt);
-    else if (f.focus) {
+    const freeSword = f.arms.freeSword;
+    if (wants && !(freeSword && f.arms.keepsStance)) this.heading = approachAngle(this.heading, yawOf(it.dir.x, it.dir.z), 2.5 * dt);
+    else if (!freeSword && f.focus) {
       const tp = f.focus.rag.seg.pelvis.cache.pos;
       const p = this.pelvis.pos;
       this.heading = approachAngle(this.heading, yawOf(tp.x - p.x, tp.z - p.z), 1.2 * dt);

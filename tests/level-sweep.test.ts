@@ -1,9 +1,10 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Vector3 } from 'three';
+import { fighterBit, G_WALL, heldBit } from '../src/sim/constants';
 import { CameraRig } from '../src/render/CameraRig';
 import { TwoThumb } from '../src/input/TwoThumb';
 import { deviation, passages, replayStroke } from '../scripts/sweep-metrics';
-import { addDummy, heroSpec, newSim, ready, run } from './helpers';
+import { addDummy, heroSpec, newSim, ready, run, setMove } from './helpers';
 
 beforeAll(ready);
 
@@ -20,13 +21,15 @@ describe('Боковая проводка через центр', () => {
     }
   });
 
-  it.each(['left', 'right'] as const)('восемь ракурсов, туда и обратно одной рукой на стике, ведущая рука %s', hand => {
+  it.each(['left', 'right'] as const)('восемь курсов, туда и обратно одной рукой на стике, ведущая рука %s', hand => {
     for (let turn = 0; turn < 8; turn++) {
       const sim = newSim(7), yaw = turn * Math.PI / 4;
       const h = sim.addFighter(heroSpec('long_sword', hand), new Vector3(), yaw, 0, true);
       const blade = h.hands[h.caps.weaponHand!]!;
       const rig = new CameraRig(848 / 392);
-      rig.update(0, new Vector3(), [new Vector3(Math.sin(yaw), 0, Math.cos(yaw)).multiplyScalar(1.8)], true);
+      // Измеряем форму с одного ракурса за плечом при любом курсе героя.
+      rig.update(0, new Vector3(), [new Vector3(0, 0, -1.8)], true);
+      const project = () => rig.project(blade.tip.clone().applyAxisAngle(new Vector3(0, 1, 0), Math.PI - yaw));
       const a = h.intent;
       a.swordStick = true;
       run(sim, 1.05);
@@ -37,11 +40,11 @@ describe('Боковая проводка через центр', () => {
       expect(h.arms.arcsStarted).toBe(0);
       for (const dir of [1, -1]) {
         const before = h.arms.arcsStarted;
-        const trace = [rig.project(blade.tip)];
+        const trace = [project()];
         for (let n = 1; n <= 35; n++) {
           a.aimX = dir * 0.92 * (2 * Math.min(n / 16, 1) - 1);
           sim.tick();
-          trace.push(rig.project(blade.tip));
+          trace.push(project());
           expect(h.arms.isAttacking()).toBe(blade.activeArc);
         }
         expect(h.arms.swingsStarted).toBe(before + 1);
@@ -63,7 +66,9 @@ describe('Боковая проводка через центр', () => {
       const sim = newSim(7);
       const h = sim.addFighter(heroSpec(), new Vector3(), turn * Math.PI / 4, 0, true);
       const a = h.intent, item = h.hands.R!;
-      const x = () => (item.tip.x - h.pelvisPos().x) * sign;
+      const yaw = turn * Math.PI / 4;
+      const right = new Vector3(-Math.cos(yaw), 0, Math.sin(yaw));
+      const x = () => item.tip.clone().sub(h.pelvisPos()).dot(right) * sign;
       a.swordStick = true;
       run(sim, 0.8);
       a.aimActive = true;
@@ -145,5 +150,93 @@ describe('Боковая проводка через центр', () => {
       p.move({ id: 2, x: p.fixedAimX + x, y: p.fixedAimY + 10, t: t += 16 });
     }
     expect(p.aim.dx * p.aim.mag).toBeLessThan(-0.96);
+  });
+});
+
+describe('Проводка относительно плеч', () => {
+  it.each([-1, 1])('на ходу пересекает цель, даже если отпустить стик в конце хода %i', sign => {
+    const sim = newSim(7);
+    const hero = sim.addFighter(heroSpec(), new Vector3(), 0, 0, true);
+    const a = hero.intent, blade = hero.hands.R!;
+    const edge = blade.colliders[blade.profile.parts.findIndex(p => p.role === 'active')];
+    const base = edge.collisionGroups();
+    a.swordStick = true;
+    run(sim, 1);
+    a.aimActive = true;
+    a.aimSeq++;
+    a.aimX = -0.94 * sign;
+    run(sim, 0.5);
+    const foe = addDummy(sim, new Vector3(0, 0, 1.46));
+    setMove(hero, -1, 0, 0.42);
+    let hit = false, passed = false, continued = false;
+    for (let n = 1; n <= 34; n++) {
+      if (n <= 14) a.aimX = sign * 0.94 * (n / 7 - 1);
+      else a.aimActive = false;
+      a.aimRX = Math.cos(n * 0.31);
+      a.aimRZ = Math.sin(n * 0.31);
+      sim.tick();
+      if (n <= 15) expect(hero.motor.heading).toBeCloseTo(0, 6);
+      hit ||= sim.events.some(e => e.type === 'hit' && e.fighter === foe.id && !!e.attackKey);
+      const mask = edge.collisionGroups();
+      expect(mask & (heldBit(foe.slot) | G_WALL)).toBe(heldBit(foe.slot) | G_WALL);
+      if (!(mask & fighterBit(foe.slot))) {
+        expect(hit).toBe(true);
+        continued = true;
+      }
+      const axis = blade.tip.clone().sub(blade.cache.pos);
+      if (hit && n < 24) passed ||= -sign * axis.x > Math.abs(axis.z);
+    }
+    expect(continued && passed).toBe(true);
+    expect(hero.arms.arcsStarted).toBe(1);
+    expect(edge.collisionGroups()).toBe(base);
+    expect(hero.motor.heading).toBeLessThan(-0.7);
+    sim.dispose();
+  });
+
+  it('смена цели и камеры не разворачивает героя и не запускает дугу', () => {
+    const sim = newSim(7);
+    const h = sim.addFighter(heroSpec(), new Vector3(), 0, 0, true);
+    const a = h.intent;
+    a.swordStick = true;
+    run(sim, 0.8);
+    a.aimActive = true;
+    a.aimX = 0.9;
+    a.aimSeq++;
+    run(sim, 0.5);
+    for (const side of [-1, 1, -1]) {
+      const foe = addDummy(sim, new Vector3(side * 1.7, 0, -1.3));
+      a.aimCam = true;
+      a.aimCX = side * 5;
+      a.aimRX = side;
+      setMove(h, side, 0, 0.28);
+      run(sim, 0.36);
+      expect(h.motor.heading).toBeCloseTo(0, 6);
+      expect(h.hands.R!.tip.x - h.pelvisPos().x).toBeLessThan(-0.75);
+      expect(h.arms.arcsStarted).toBe(0);
+      sim.removeFighter(foe);
+    }
+    sim.dispose();
+  });
+
+  it('броня сохраняет контакт, при смене дуги и потере предмета маска восстанавливается', () => {
+    const sim = newSim();
+    const hero = sim.addFighter(heroSpec(), new Vector3(), 0, 0, true);
+    const foe = addDummy(sim, new Vector3(0, 0, 2), Math.PI, { armor: [{ segment: 'chest', item: 'chest_plate' }] });
+    const blade = hero.hands.R!;
+    const edge = blade.colliders[blade.profile.parts.findIndex(p => p.role === 'active')];
+    const base = edge.collisionGroups();
+    blade.activeArc = true;
+    blade.arcId = 1;
+    blade.followThrough(foe.slot, 0);
+    const filter = edge.collisionGroups() & 0xffff;
+    expect(filter & (foe.rag.seg.chest.collider.collisionGroups() >>> 16)).not.toBe(0);
+    expect(filter & (foe.rag.seg.lumbar.collider.collisionGroups() >>> 16)).toBe(0);
+    blade.arcId++;
+    blade.checkFollowThrough(0.01);
+    expect(edge.collisionGroups()).toBe(base);
+    blade.followThrough(foe.slot, 0.02);
+    hero.releaseItem('R', 0.03);
+    expect(edge.collisionGroups() & fighterBit(foe.slot)).toBeTruthy();
+    sim.dispose();
   });
 });
