@@ -268,9 +268,10 @@ export function classifyEdgeContact(e: EdgeContact): { cut: CutKind; sever: 'sel
   return deep(`zone ${e.tParam.toFixed(2)}`);
 }
 
-/**
- * Сбор контактов после шага физики, упорядочивание по времени встречи и последствия.
- */
+// Один подтверждённый контакт без накопления очков урона.
+export const KNOCKDOWN = { head: 0.85, body: 1.0 } as const;
+
+/** Сбор контактов после шага физики, упорядочивание по времени встречи и последствия. */
 export class Combat {
   readonly sim: Simulation;
   private limbArcs = new Map<number, LimbArc>();
@@ -903,6 +904,9 @@ export class Combat {
       if (holding && cut === 'deep' && !armored && torsoImpact > 0 && !f.invulnerable) {
         this.drainGrip(f, holding, (f.arms.supportHand() ? 9 : 15) * torsoImpact, c.point, t, kdir, s.owner.id);
       }
+      if (s.damage === 'cut' && !s.passive && !s.weak && cut === 'deep' && !armored) {
+        this.coreReaction(f, seg, I);
+      }
       if (cut === 'deep') f.motor.staggerUntil = Math.max(f.motor.staggerUntil, t + (I > 1.0 ? 0.35 : 0.2));
       f.lastEvent = cut === 'deep' ? `${f.name}: глубокий проруб — ${SEG_NAMES_RU[seg]}` : `${s.owner.name} попал по корпусу (${f.name})`;
       if (cut === 'deep') this.record(f.lastEvent);
@@ -1147,10 +1151,50 @@ export class Combat {
     return true;
   }
 
+  private coreReaction(f: Fighter, seg: SegId, intensity: number): void {
+    if (!isCore(seg) || f.invulnerable || f.status !== 'active' || f.motor.mode !== 'stand') return;
+    if (intensity < (seg === 'head' ? KNOCKDOWN.head : KNOCKDOWN.body)) return;
+    f.arms.interrupt();
+    f.motor.setMode('fallen');
+  }
+
+  /** Тестовая кромка в локальных координатах передней стороны звена. */
+  benchCut(f: Fighter, seg: SegId, cut: 'mark' | 'deep', actor?: Fighter): void {
+    const s = f.rag.seg[seg];
+    if (!s.attached) return;
+    const deep = cut === 'deep', intensity = deep ? 1.05 : 0.24;
+    const plate = f.armor.get(seg);
+    const armored = !!plate && !plate.broken;
+    // Направление задаёт корпус. У согнутой руки локальный +Z может смотреть в грудь.
+    const yaw = f.motor.heading + (seg.endsWith('L') ? 0.65 : seg.endsWith('R') ? -0.65 : 0);
+    const inv = s.cache.rot.clone().invert();
+    const ln = new Vector3(Math.sin(yaw), 0.08, Math.cos(yaw)).normalize().applyQuaternion(inv);
+    const lt = new Vector3(Math.cos(yaw), -0.28, -Math.sin(yaw)).normalize().applyQuaternion(inv);
+    const normal = ln.clone().applyQuaternion(s.cache.rot), pass = lt.clone().applyQuaternion(s.cache.rot);
+    const pos = s.cache.pos.clone().addScaledVector(normal, s.def.hitR);
+    this.sim.events.push({
+      type: 'hit', fighter: f.id, seg, by: actor?.id ?? -1, pos, normal, pass, dir: pass.clone(),
+      at: this.sim.time, source: 'weapon', dmg: 'cut', cut, intensity, heavy: deep, armored,
+      material: armored ? 'armor' : 'cloth',
+      mark: { lp: new Vector3(), ln, lt, len: Math.min(s.def.hitR * 1.8, deep ? 0.19 : 0.09), depth: deep ? 0.92 : 0.16 },
+    });
+    if (deep && !armored) this.coreReaction(f, seg, intensity);
+  }
+
   /** Стендовая операция: отделить сегмент напрямую (кнопка события). */
-  forceSever(f: Fighter, seg: SegId): void {
-    this.doSever(f, seg, f.rag.seg[seg].cache.pos.clone(), this.sim.time);
-    if (f.refreshCaps(this.sim.time)) {
+  forceSever(f: Fighter, seg: SegId, by = -1): void {
+    // Только в стенде можно разъединить центральные звенья. У корневого таза
+    // нет родителя, поэтому освобождаем его три дочерних сустава.
+    const cuts: SegId[] = seg === 'pelvis' ? ['lumbar', 'thighL', 'thighR'] : [seg];
+    let separated = false;
+    for (const id of cuts) {
+      const s = f.rag.seg[id];
+      if (!s.attached) continue;
+      const pos = s.anchorSelf.clone().applyQuaternion(s.cache.rot).add(s.cache.pos);
+      if (this.doSever(f, id, pos, this.sim.time, undefined, by)) separated = true;
+    }
+    const out = separated && isCore(seg) && f.leaveFight('out', 'Отделение на стенде', this.sim.time);
+    if (f.refreshCaps(this.sim.time) || out) {
       this.sim.events.push({ type: 'status', fighter: f.id, status: f.status, reason: f.statusReason });
       f.lastEvent = `${f.name} ${f.statusReason}`;
     }

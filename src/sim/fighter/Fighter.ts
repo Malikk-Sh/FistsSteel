@@ -152,6 +152,8 @@ export class Fighter {
   immobile = false;
   /** Стендовая мишень: устойчивость корпуса не расходуется, части не отделяются. */
   invulnerable = false;
+  /** Ручное управление игрока, включая клавиатуру. У ИИ остаётся его собственный курс. */
+  followNearest = false;
 
   computeCaps(): CapResult {
     const c = this.computeCapsRaw();

@@ -531,13 +531,15 @@ describe('Реальным контактом: отделение, кулаки,
     expect(armed).toBe(true);
     // свободная рука: соперник обездвижен и стоит к герою левым боком
     let free = false;
-    for (const dist of [1.7, 1.9, 2.1, 1.5]) {
+    // Строго в профиль первый сильный контакт с головой теперь роняет цель.
+    // Проверяем также три четверти поворота, где свободная рука ближе к дуге.
+    for (const angle of [Math.PI / 2, Math.PI * 3 / 8]) for (const dist of [1.7, 1.9, 2.1, 1.5]) {
       for (const dir of ['center', 'high', 'right', 'left'] as const) {
         if (free) break;
         const sim = newSim(3);
         const hero = sim.addFighter(heroSpec('long_sword'), new Vector3(), 0, 0, true);
         run(sim, 0.6);
-        const foe = sim.addFighter(spec('swordsman', 2, { right: 'long_sword' }), new Vector3(0, 0, dist), Math.PI / 2, 1);
+        const foe = sim.addFighter(spec('swordsman', 2, { right: 'long_sword' }), new Vector3(0, 0, dist), angle, 1);
         foe.immobile = true;
         foe.refreshCaps(sim.time);
         run(sim, 0.4);

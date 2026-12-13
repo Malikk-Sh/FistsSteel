@@ -53,6 +53,23 @@ export class CanvasRenderer {
     return k;
   }
 
+  // Упрощённая перспектива слоя арены в программном рендере.
+  private drawStains(mesh: T.Mesh<T.PlaneGeometry, T.MeshBasicMaterial>) {
+    const { ctx, a, b, c } = this;
+    const canvas = mesh.material.map!.image as HTMLCanvasElement;
+    const grid = 18, d = mesh.geometry.parameters.width / grid, s = canvas.width / grid;
+    for (let j = 0; j < grid; j++) for (let i = 0; i < grid; i++) {
+      const x = (i - grid / 2) * d, z = (j - grid / 2) * d;
+      this.project(a.set(x, 0, z), this.pv);
+      this.project(b.set(x + d, 0, z), this.pv);
+      this.project(c.set(x, 0, z + d), this.pv);
+      if (Math.abs(a.z) > 1 || Math.abs(b.z) > 1 || Math.abs(c.z) > 1) continue;
+      ctx.setTransform((b.x - a.x) / s, (b.y - a.y) / s, (c.x - a.x) / s, (c.y - a.y) / s, a.x, a.y);
+      ctx.drawImage(canvas, i * s, j * s, s, s, 0, 0, s, s);
+    }
+    ctx.resetTransform();
+  }
+
   private floor() {
     const { ctx, theme: t, radius: r, a } = this;
     const { width, height } = this.image;
@@ -160,7 +177,8 @@ export class CanvasRenderer {
     image.data.fill(0);
     this.sprites.length = this.sparks.length = 0;
     scene.traverseVisible(o => {
-      if (o instanceof T.Points) this.sparks.push(o);
+      if (o.name === 'blood-floor') this.drawStains(o as T.Mesh<T.PlaneGeometry, T.MeshBasicMaterial>);
+      else if (o instanceof T.Points) this.sparks.push(o);
       else if (o instanceof T.Sprite) this.sprites.push(o);
       else if (o instanceof T.InstancedMesh) {
         for (let i = 0; i < o.count; i++) {

@@ -157,9 +157,63 @@ export class FighterView {
     }
   }
 
+  // Обратные брызги на поверхности ткани и лица. Один пакет треугольников на зону.
+  private readonly stains = new Map<SegId, THREE.Mesh>();
+
+  spatter(power: number) {
+    for (const id of ['head', 'chest', 'upperArmR', 'upperArmL'] as const) {
+      const sv = this.segs.get(id);
+      if (!sv || !this.fighter.rag.seg[id].attached || sv.armor?.visible) continue;
+      const prev = this.stains.get(id);
+      const points: number[] = [];
+      const head = id === 'head', width = head ? 0.075 : id === 'chest' ? 0.17 : 0.041;
+      const count = Math.ceil(power * (head ? 11 : 19));
+      for (let n = 0; n < count; n++) {
+        const x = width * (Math.random() * 2 - 1);
+        const y = (Math.random() * 2 - 1) * (head ? 0.065 : 0.103);
+        this.ray.set(new THREE.Vector3(x, y, 0.4), new THREE.Vector3(0, 0, -1));
+        this.ray.far = 0.52;
+        const hit = this.ray.intersectObject(this.probe(this.originals.get(sv.mesh) ?? sv.mesh.geometry), false)[0];
+        if (!hit?.face) continue;
+        const normal = hit.face.normal, center = hit.point.addScaledVector(normal, 0.0015);
+        const u = new THREE.Vector3(1, 0, 0).projectOnPlane(normal).normalize();
+        const v = normal.clone().cross(u);
+        const radius = (0.004 + Math.random() ** 2 * 0.016) * (head ? 0.69 : 1);
+        const ring = Array.from({ length: 9 }, (_, i) => {
+          const a = i * Math.PI * 2 / 9;
+          return center.clone().addScaledVector(u, radius * Math.cos(a) * (0.65 + Math.random() * 0.55))
+            .addScaledVector(v, radius * Math.sin(a) * (i === 7 ? 1.9 : 1.1));
+        });
+        for (let i = 0; i < ring.length; i++) points.push(...center.toArray(), ...ring[i].toArray(), ...ring[(i + 1) % ring.length].toArray());
+      }
+      if (!points.length) continue;
+      if (prev) {
+        const arr = prev.geometry.attributes.position.array;
+        points.push(...arr.slice(0, Math.max(0, 81 * 38 - points.length)));
+        prev.removeFromParent();
+        prev.geometry.dispose();
+        (prev.material as THREE.Material).dispose();
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+      g.computeVertexNormals();
+      const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0x851124, side: THREE.DoubleSide,
+        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2, toneMapped: false }));
+      this.stains.set(id, mesh);
+      sv.group.add(mesh);
+    }
+  }
+
+  distalAnchor(id: SegId) {
+    const pieces = this.fighter.rag.pieces;
+    while (this.pieceViews.length < pieces.length) this.addPiece(pieces[this.pieceViews.length]);
+    return this.pieceViews.find(p => p.piece.seg === id);
+  }
+
   setHitMarks(on: boolean): void {
     if (on === this.hitMarks) return;
     this.hitMarks = on;
+    for (const mesh of this.stains.values()) mesh.visible = on;
     for (const mesh of this.originals.keys()) this.rebuild(mesh);
     for (const m of this.marks) this.paintMark(m);
     for (const m of this.midCapMats) this.capColor(m);

@@ -10,6 +10,7 @@ import { ArenaId } from '../render/arenas';
 import { AudioSys } from '../audio/AudioSys';
 import { TouchControls } from '../input/TouchControls';
 import type { InputCommand } from '../input/TwoThumb';
+import type { Anatomy } from '../ui/Anatomy';
 import { Hud } from '../ui/Hud';
 import type { Settings } from '../save/Save';
 import type { SegId } from '../sim/body/skeleton';
@@ -55,6 +56,7 @@ export class Battle {
   hitstop = 0;
   private outcomeNotified = false;
   readonly hud: Hud;
+  anatomy?: Anatomy;
   /** Запись тиков ввода героя для воспроизведения. */
   recording: IntentFrame[] | null = null;
   replay: IntentFrame[] | null = null;
@@ -101,6 +103,7 @@ export class Battle {
     this.sim = new Simulation({ arena: { radius: ARENA_RADIUS, curbHeight: 0.5 }, seed: this.cfg.setup.seed });
     this.enc = new Encounter(this.sim, this.cfg.setup);
     this.enc.start();
+    this.hero.followNearest = true;
     this.syncAttackMode();
     this.renderer.setArena(this.cfg.arena, ARENA_RADIUS);
     this.renderer.attach(this.sim);
@@ -241,6 +244,7 @@ export class Battle {
   private tick(): void {
     this.heroIntent();
     this.enc.preTick(DT);
+    this.anatomy?.beforeTick();
     this.sim.tick();
     this.enc.postTick(DT);
     this.handleEvents(this.sim.events);
@@ -458,10 +462,13 @@ export class Battle {
     this.syncAttackMode();
     this.input.flushAll();
     const alpha = this.paused || this.stepMode || this.hitstop > 0 ? 1 : Math.min(1, this.acc / DT);
-    this.updateCamera(realDt);
-    this.renderer.render(alpha, realDt, this.sim.time);
-    this.updateHud();
-    this.updateTutorial(realDt);
+    if (this.anatomy) this.anatomy.frame(this.renderer.rig, realDt);
+    else this.updateCamera(realDt);
+    this.renderer.render(alpha, this.paused ? 0 : realDt, this.sim.time);
+    if (!this.anatomy) {
+      this.updateHud();
+      this.updateTutorial(realDt);
+    }
     if (this.enc.outcomeReady && !this.outcomeNotified) {
       this.outcomeNotified = true;
       this.input.cancelAll();

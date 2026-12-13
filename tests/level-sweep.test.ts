@@ -177,7 +177,7 @@ describe('Проводка относительно плеч', () => {
       a.aimRX = Math.cos(n * 0.31);
       a.aimRZ = Math.sin(n * 0.31);
       sim.tick();
-      if (n <= 15) expect(hero.motor.heading).toBeCloseTo(0, 6);
+      if (n <= 15) expect(hero.focus).toBe(foe);
       hit ||= sim.events.some(e => e.type === 'hit' && e.fighter === foe.id && !!e.attackKey);
       const mask = edge.collisionGroups();
       expect(mask & (heldBit(foe.slot) | G_WALL)).toBe(heldBit(foe.slot) | G_WALL);
@@ -191,11 +191,12 @@ describe('Проводка относительно плеч', () => {
     expect(continued && passed).toBe(true);
     expect(hero.arms.arcsStarted).toBe(1);
     expect(edge.collisionGroups()).toBe(base);
-    expect(hero.motor.heading).toBeLessThan(-0.7);
+    expect(hero.intent.dir.x).toBe(-1);
+    expect(hero.motor.heading).toBeGreaterThan(-0.7);
     sim.dispose();
   });
 
-  it('при неподвижном левом стике смена цели и камеры не разворачивает героя и не запускает дугу', () => {
+  it('герой следует за целью при неподвижных стиках, камера не меняет плечо и не запускает дугу', () => {
     const sim = newSim(7);
     const h = sim.addFighter(heroSpec(), new Vector3(), 0, 0, true);
     const a = h.intent;
@@ -212,8 +213,10 @@ describe('Проводка относительно плеч', () => {
       a.aimRX = side;
       setMove(h, 0, 0, 0);
       run(sim, 0.36);
-      expect(h.motor.heading).toBeCloseTo(0, 6);
-      expect(h.hands.R!.tip.x - h.pelvisPos().x).toBeLessThan(-0.75);
+      const dir = foe.pelvisPos().clone().sub(h.pelvisPos()), yaw = h.motor.heading;
+      const tip = h.hands.R!.tip.clone().sub(h.pelvisPos());
+      expect(Math.cos(yaw - Math.atan2(dir.x, dir.z))).toBeGreaterThan(0.99);
+      expect(tip.z * Math.sin(yaw) - tip.x * Math.cos(yaw)).toBeGreaterThan(0.75);
       expect(h.arms.arcsStarted).toBe(0);
       sim.removeFighter(foe);
     }

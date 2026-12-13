@@ -290,7 +290,7 @@ export class Hud {
     this.aim.classList.toggle('level', analog && rec.aim.active && (hero?.arms.levelSweep ?? 0) > 0.8 && Math.abs(rec.aim.dy * rec.aim.mag) < 0.32);
     const hint = !analog ? 'веди кисть · быстрый ход — удар'
       : this.range === 'far' ? 'подойди ближе' : this.range === 'turn'
-        ? 'шагни к врагу'
+        ? 'поворот к цели'
       : '↔ сбоку    ↓ сверху';
     if (this.aimCaption.textContent !== hint) this.aimCaption.textContent = hint;
     this.aim.classList.toggle('hidden', !stickMode);

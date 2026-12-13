@@ -1,3 +1,4 @@
+import { BloodFloor, BLOOD } from './BloodFloor';
 import * as THREE from 'three';
 
 interface Particle {
@@ -304,33 +305,36 @@ export class ImpactFX {
   }
 }
 
-interface SpraySource {
-  anchor: THREE.Object3D;
-  local: THREE.Vector3;
-  normal: THREE.Vector3;
-  pass: THREE.Vector3;
-  power: number;
-  age: number;
-  next: number;
-  pulses: number;
-}
+type Spray = {
+  anchor: THREE.Object3D; local: THREE.Vector3; normal: THREE.Vector3; pass: THREE.Vector3;
+  power: number; age: number; next: number; pulses: number; detached: boolean;
+  still: number; poolAge: number; poolAt: THREE.Vector3; seed: number;
+};
 
-/** Капли и короткоживущие пятна в одном вызове отрисовки, без аддитивного свечения. */
+/** Один буфер вытянутых капель. Координаты источника локальны для движущегося звена. */
 export class WoundFX {
-  private readonly capacity = 144;
   readonly mesh = new THREE.InstancedMesh(
-    new THREE.IcosahedronGeometry(1, 0),
-    new THREE.MeshStandardMaterial({ roughness: 0.4 }), this.capacity,
+    new THREE.SphereGeometry(1, 7, 5),
+    new THREE.MeshBasicMaterial({ toneMapped: false }), BLOOD.drops,
   );
-  private readonly drops = Array.from({ length: this.capacity }, () => ({
-    pos: new THREE.Vector3(), vel: new THREE.Vector3(), r: 0, life: 0, landed: false, color: new THREE.Color(),
+  private readonly drops = Array.from({ length: BLOOD.drops }, () => ({
+    pos: new THREE.Vector3(), vel: new THREE.Vector3(), r: 0, life: 0, color: new THREE.Color(),
   }));
-  private readonly sources: SpraySource[] = [];
+  private readonly sources: Spray[] = [];
+  private readonly clouds: { sprite: THREE.Sprite; age: number; dir: THREE.Vector3; power: number }[] = [];
+  private readonly drips = new Map<THREE.Object3D, { tip: number; age: number; next: number }>();
+  private readonly wetSteps = new Map<number, number>();
+  private readonly drag = new Map<number, THREE.Vector3>();
+  private readonly wounded = new Set<number>();
   private readonly obj = new THREE.Object3D();
   private readonly direction = new THREE.Vector3();
   private readonly origin = new THREE.Vector3();
   private readonly up = new THREE.Vector3(0, 1, 0);
   private cursor = 0;
+  private clock = 0;
+  private low = false;
+  private floor?: BloodFloor;
+  private mist?: THREE.Texture;
 
   constructor() {
     this.mesh.count = 0;
@@ -338,65 +342,182 @@ export class WoundFX {
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   }
 
-  spray(anchor: THREE.Object3D, local: THREE.Vector3, normal: THREE.Vector3, pass: THREE.Vector3, power: number): void {
-    if (this.sources.length === 12) this.sources.shift();
+  mount(scene: THREE.Scene) {
+    this.floor = new BloodFloor();
+    scene.add(this.mesh, this.floor.plane);
+    this.mist = makeBlobTexture();
+    for (let i = 0; i < BLOOD.clouds; i++) {
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: this.mist, color: 0x910821, transparent: true, depthWrite: false,
+        blending: THREE.NormalBlending, toneMapped: false,
+      }));
+      sprite.visible = false;
+      sprite.renderOrder = 3;
+      scene.add(sprite);
+      this.clouds.push({ sprite, age: 1, dir: new THREE.Vector3(), power: 0 });
+    }
+  }
+
+  quality(q: 'high' | 'low') {
+    this.low = q === 'low';
+    this.floor?.quality(q);
+  }
+
+  stainBlade(blade: THREE.Object3D, tip: number) {
+    this.drips.set(blade, { tip, age: 0, next: 0.1 });
+  }
+
+  touchFloor(id: number, foot: THREE.Vector3) {
+    if (foot.y < 0.14 && this.floor?.wet(foot)) this.wetSteps.set(id, BLOOD.prints);
+  }
+
+  step(id: number, pos: THREE.Vector3, angle: number) {
+    const n = this.wetSteps.get(id) ?? 0;
+    if (this.floor?.wet(pos)) this.wetSteps.set(id, BLOOD.prints);
+    else if (n > 0) {
+      this.floor?.print(pos, angle, n);
+      this.wetSteps.set(id, n - 1);
+    }
+  }
+
+  track(id: number, pos: THREE.Vector3, crawl: boolean) {
+    if (!crawl) { this.drag.delete(id); return; }
+    const last = this.drag.get(id);
+    if (!last) {
+      if (this.wounded.has(id) || this.floor?.wet(pos)) this.drag.set(id, pos.clone());
+      return;
+    }
+    const d = Math.hypot(last.x - pos.x, last.z - pos.z);
+    if (d < 0.055) return;
+    if (d < 0.7) this.floor?.trace(last, pos);
+    last.copy(pos);
+  }
+
+  forget(id: number) {
+    this.drag.delete(id);
+    this.wetSteps.delete(id);
+    this.wounded.delete(id);
+  }
+
+  spray(anchor: THREE.Object3D, local: THREE.Vector3, normal: THREE.Vector3, pass: THREE.Vector3,
+    power: number, detached = false, id?: number): void {
+    if (id !== undefined) this.wounded.add(id);
+    if (this.sources.length >= BLOOD.sources) {
+      const i = this.sources.findIndex(s => !s.detached);
+      this.sources.splice(Math.max(0, i), 1);
+    }
     this.sources.push({
       anchor, local: local.clone(), normal: normal.clone(), pass: pass.clone().normalize(),
-      power, age: 0, next: 0, pulses: 0,
+      power, age: 0, next: 0, pulses: 0, detached,
+      still: 0, poolAge: 0, poolAt: new THREE.Vector3(), seed: Math.random() * Math.PI * 2,
     });
   }
 
-  private pulse(s: SpraySource): void {
-    this.origin.copy(s.local).applyQuaternion(s.anchor.quaternion).add(s.anchor.position);
-    this.direction.copy(s.normal).applyQuaternion(s.anchor.quaternion).normalize();
-    const first = !s.pulses;
-    const count = first ? Math.ceil(1 + 13 * s.power) : 2;
-    for (let i = 0; i < count; i++) {
-      const d = this.drops[this.cursor++ % this.capacity];
-      d.pos.copy(this.origin);
-      d.vel.set(Math.random() - 0.5, 0.7 * Math.random(), Math.random() - 0.5)
-        .addScaledVector(this.direction, 0.68).addScaledVector(s.pass, first ? Math.random() * 0.95 : 0.05)
-        .normalize().multiplyScalar((0.6 + 2.6 * s.power) * (0.4 + Math.random() * 0.75) * (first ? 1 : 0.45));
-      d.r = (0.009 + s.power * 0.015) * (0.6 + 0.8 * Math.random());
-      d.color.setHex(Math.random() < 0.4 ? 0x861122 : 0xb01c2b);
-      d.landed = false;
-      d.life = 1.1;
-    }
-    s.next += 0.075 + 0.038 * s.pulses++;
+  private drop(p: THREE.Vector3, r: number) {
+    const d = this.drops[this.cursor++ % BLOOD.drops];
+    d.pos.copy(p);
+    d.r = r;
+    d.life = 1.6;
+    d.color.setHex(Math.random() < 0.5 ? 0x811123 : 0xb31626);
+    return d.vel;
   }
 
-  update(dt: number): void {
+  private pulse(s: Spray) {
+    this.direction.copy(s.normal).transformDirection(s.anchor.matrixWorld);
+    const first = s.pulses === 0;
+    const k = s.detached ? Math.max(0, 1 - s.age / BLOOD.pulseSeconds) : first ? 1 : 0.44;
+    const n = Math.ceil((this.low ? 0.65 : 1) * (first ? 3 + 22 * s.power : 1 + 6 * k * s.power));
+    if (first) {
+      this.floor?.splatter(this.origin, s.pass, s.power);
+      const cloud = this.clouds.find(c => !c.sprite.visible);
+      if (s.power > 0.45 && cloud) {
+        cloud.sprite.visible = true;
+        cloud.sprite.position.copy(this.origin);
+        cloud.dir.copy(s.pass);
+        cloud.power = s.power;
+        cloud.age = 0;
+      }
+    }
+    for (let j = 0; j < n; j++) {
+      const r = (0.0045 + 0.005 * s.power) * (0.65 + Math.random() * 0.8);
+      const vel = this.drop(this.origin, r);
+      vel.set(Math.random() - 0.5, 0.24 + Math.random() * 0.63, Math.random() - 0.5)
+        .addScaledVector(this.direction, first ? 0.48 : 0.96)
+        .addScaledVector(s.pass, first ? 0.26 + Math.random() * 1.24 : 0.1)
+        .normalize().multiplyScalar((0.7 + 2.4 * s.power) * (0.35 + Math.random() * 0.8) * k);
+      if (!first && this.origin.y < 0.16) vel.y = Math.abs(vel.y) * 0.6;
+    }
+    s.pulses++;
+    s.next = s.age + (s.pulses === 1 ? 0.072 : s.detached ? 0.29 + s.age * 0.084 : 0.11);
+  }
+
+  private updateSource(s: Spray, dt: number, stamp: boolean) {
+    if (!s.anchor.parent) return false;
+    s.anchor.updateWorldMatrix(true, false);
+    this.origin.copy(s.local).applyMatrix4(s.anchor.matrixWorld);
+    s.age += dt;
+    if (s.age >= s.next && (s.detached ? s.age < BLOOD.pulseSeconds : s.pulses < (s.power > 0.45 ? 3 : 1))) this.pulse(s);
+    // Ждём, пока звено ляжет на землю. При перемещении тела старая лужа остаётся на месте.
+    if (s.power > 0.3 && s.poolAge < BLOOD.poolSeconds) {
+      if (Math.min(this.origin.y, s.anchor.matrixWorld.elements[13]) > 0.3 || Math.hypot(this.origin.x - s.poolAt.x, this.origin.z - s.poolAt.z) > 0.12) {
+        s.still = 0;
+        s.poolAt.copy(this.origin);
+      } else {
+        s.still += dt;
+        if (s.still > 0.32) {
+          s.poolAge += dt;
+          if (stamp || s.poolAge >= BLOOD.poolSeconds) {
+            const r = BLOOD.poolRadius * Math.min(1, s.power) * Math.sqrt(Math.min(1, s.poolAge / BLOOD.poolSeconds));
+            this.floor?.grow(s.poolAt.x, s.poolAt.z, r, s.seed);
+          }
+        }
+      }
+    }
+    return s.age < (s.power <= 0.3 ? 0.5 : 14) && s.poolAge < BLOOD.poolSeconds;
+  }
+
+  update(dt: number) {
+    this.clock += dt;
+    const stamp = this.clock >= BLOOD.interval;
+    if (stamp) this.clock = 0;
     for (let i = this.sources.length - 1; i >= 0; i--) {
-      const s = this.sources[i];
+      if (!this.updateSource(this.sources[i], dt, stamp)) this.sources.splice(i, 1);
+    }
+    for (const [blade, s] of this.drips) {
       s.age += dt;
-      if (!s.anchor.parent) { this.sources.splice(i, 1); continue; }
-      if (s.age >= s.next) this.pulse(s);
-      if (s.pulses >= 1 + Math.floor(3 * s.power)) this.sources.splice(i, 1);
+      if (!blade.parent || s.age > BLOOD.dripSeconds) { this.drips.delete(blade); continue; }
+      if (s.age >= s.next) {
+        this.origin.set(0, s.tip, 0);
+        blade.localToWorld(this.origin);
+        this.drop(this.origin, 0.012).set(0, -0.46, 0);
+        s.next = s.age + 0.21 + s.age * 0.12;
+      }
+    }
+    for (const c of this.clouds) {
+      if (!c.sprite.visible) continue;
+      c.age += dt;
+      const t = c.age / 0.26;
+      c.sprite.visible = t < 1;
+      c.sprite.material.opacity = Math.max(0, 0.63 * (1 - t));
+      c.sprite.position.addScaledVector(c.dir, 0.78 * dt);
+      const size = (0.23 + t * 0.77) * c.power;
+      c.sprite.scale.set(size * 1.36, size, 1);
     }
     const o = this.obj;
     let n = 0;
     for (const d of this.drops) {
       if (d.life <= 0) continue;
       d.life -= dt;
-      if (!d.landed) {
-        d.vel.y -= 9.81 * dt;
-        d.pos.addScaledVector(d.vel, dt);
-        if (d.pos.y <= 0.009) {
-          d.pos.y = 0.009;
-          d.landed = true;
-          d.color.multiplyScalar(0.52);
-          d.life = 2.1 + 2 * Math.random();
-        }
+      d.vel.y -= 9.81 * dt;
+      d.pos.addScaledVector(d.vel, dt);
+      if (d.pos.y <= 0.01) {
+        this.floor?.drop(d.pos, d.vel, d.r);
+        d.life = 0;
+        continue;
       }
-      const r = d.r * Math.min(1, Math.max(0, d.life * 2.5));
       o.position.copy(d.pos);
-      if (d.landed) {
-        o.scale.set(r * 2.6, 0.003, r * 1.7);
-        o.quaternion.identity();
-      } else {
-        o.scale.set(r, r * (1 + Math.min(3, d.vel.length())), r);
-        o.quaternion.setFromUnitVectors(this.up, this.direction.copy(d.vel).normalize());
-      }
+      o.scale.set(d.r, d.r * (2.1 + Math.min(5, d.vel.length() * 1.4)), d.r);
+      o.quaternion.setFromUnitVectors(this.up, this.direction.copy(d.vel).normalize());
       o.updateMatrix();
       this.mesh.setMatrixAt(n, o.matrix);
       this.mesh.setColorAt(n++, d.color);
@@ -406,10 +527,27 @@ export class WoundFX {
       this.mesh.instanceMatrix.needsUpdate = true;
       this.mesh.instanceColor!.needsUpdate = true;
     }
+    this.floor?.flush(dt);
   }
 
-  clear(): void {
-    this.sources.length = this.mesh.count = this.cursor = 0;
+  clear() {
+    this.sources.length = this.mesh.count = this.cursor = this.clock = 0;
+    this.floor?.clear();
+    this.drips.clear();
+    this.wetSteps.clear();
+    this.wounded.clear();
+    this.drag.clear();
+    for (const c of this.clouds) c.sprite.visible = false;
     for (const d of this.drops) d.life = 0;
+  }
+
+  dispose() {
+    this.clear();
+    this.floor?.dispose();
+    this.mist?.dispose();
+    for (const c of this.clouds) { c.sprite.material.dispose(); c.sprite.removeFromParent(); }
+    this.mesh.geometry.dispose();
+    this.mesh.material.dispose();
+    this.mesh.dispose();
   }
 }

@@ -238,6 +238,13 @@ export class Motor {
     return false;
   }
 
+  private faceTarget(): Fighter | null {
+    const f = this.f;
+    return f.isHero && f.spec.behavior === 'hero' && !f.intent.legacyStickMode
+      && (f.intent.swordStick || f.intent.guidedSword || !f.caps.weaponHand || f.followNearest)
+      && f.weaponProfile()?.kind !== 'hammer' ? f.focus : null;
+  }
+
   /** Желаемое направление/скорость с учётом правил развёрнутости к угрозе. */
   private computeLocomotion(dt: number, speedScale: number): { desiredHeading: number; maxSpeed: number } {
     const f = this.f;
@@ -246,10 +253,11 @@ export class Motor {
     let desiredHeading = this.heading;
     let maxSpeed = 0;
     const want = this.wantVel.set(0, 0, 0);
-    // Оба стика независимы. Шаг и курс задаёт левый палец, в том числе
-    // во время замаха, смены плеча и доведения движения после отпускания.
+    // У игрока шаг в осях экрана и взгляд на ближайшего соперника независимы.
+    // Сохраняем отдельные правила движения ИИ и старых записей.
     const freeSword = f.arms.freeSword;
-    const threat = freeSword ? null : f.focus;
+    const face = this.faceTarget();
+    const threat = freeSword || face ? null : f.focus;
     let threatDir: Vector3 | null = null;
     let threatDist = Infinity;
     if (threat) {
@@ -281,7 +289,7 @@ export class Motor {
       maxSpeed = MOVE_SPEED * factor * it.mag * speedScale * (f.spec.speed ?? 1);
       want.copy(d).multiplyScalar(maxSpeed);
       // мягкое наведение: не больше 12°
-      if (!freeSword && f.softAimTarget && f.arms.allowSoftAim()) {
+      if (!face && !freeSword && f.softAimTarget && f.arms.allowSoftAim()) {
         const tp = f.softAimTarget.rag.seg.pelvis.cache.pos;
         const ty = yawOf(tp.x - p.x, tp.z - p.z);
         const dy = wrapAngle(ty - desiredHeading);
@@ -298,6 +306,10 @@ export class Motor {
       const x = it.aimRX * it.aimX + it.aimRZ * it.aimY;
       const z = it.aimRZ * it.aimX - it.aimRX * it.aimY;
       desiredHeading += wrapAngle(yawOf(x, z) - desiredHeading) * weight;
+    }
+    if (face) {
+      const o = face.pelvisPos();
+      if (Math.hypot(o.x - p.x, o.z - p.z) > 0.02) desiredHeading = yawOf(o.x - p.x, o.z - p.z);
     }
     // подбор: тянущийся к предмету боец разворачивается к нему (и при противнике рядом), а если рука не достаёт —
     // делает к нему шаг. «Взять» срабатывает везде, где кнопка доступна: сбоку, сзади, на краю досягаемости
@@ -980,7 +992,11 @@ export class Motor {
     const it = f.intent;
     const wants = f.canLocomote() && it.active && it.mag > 0;
     const freeSword = f.arms.freeSword;
-    if (wants) this.heading = approachAngle(this.heading, yawOf(it.dir.x, it.dir.z), 2.5 * dt);
+    const face = this.faceTarget();
+    if (face) {
+      const target = face.pelvisPos(), p = this.pelvis.pos;
+      this.heading = approachAngle(this.heading, yawOf(target.x - p.x, target.z - p.z), 2.5 * dt);
+    } else if (wants) this.heading = approachAngle(this.heading, yawOf(it.dir.x, it.dir.z), 2.5 * dt);
     else if (!freeSword && f.focus) {
       const tp = f.focus.rag.seg.pelvis.cache.pos;
       const p = this.pelvis.pos;
@@ -1026,6 +1042,7 @@ export class Motor {
       this.crawlPhase = 'rest';
       return;
     }
+    const pullDir = face && wants ? it.dir : fwd;
     const two = f.armOk('L') && f.armOk('R') && !f.hands.L && !f.hands.R;
     const shoulder = rag.jointWorld(arm === 'L' ? 'upperArmL' : 'upperArmR', new Vector3());
     const chestH = Math.max(0.12, chest.pos.y);
@@ -1052,7 +1069,7 @@ export class Motor {
     }
     if (this.crawlPhase === 'reach') {
       const k = smoothstep(0, 1, this.crawlT / reachT);
-      this.crawlHandTarget.copy(shoulder).addScaledVector(fwd, 0.2 + 0.55 * k);
+      this.crawlHandTarget.copy(shoulder).addScaledVector(pullDir, 0.2 + 0.55 * k);
       this.crawlHandTarget.y = 0.05 + 0.18 * Math.sin(Math.PI * k) + chestH * 0.0;
       const hand = rag.seg[arm === 'L' ? 'handL' : 'handR'].cache.pos;
       if (this.crawlT >= reachT && hand.y < 0.16) {
@@ -1072,9 +1089,9 @@ export class Motor {
       handSeg.body.applyImpulse(_v1, true);
       // подтягивание по курсу: тяга только пока кисть держит опору (реальный контакт)
       const gripping = handSeg.pos.distanceTo(this.crawlAnchor) < 0.3 && handSeg.pos.y < 0.25;
-      _v1.set(fwd.x, 0, fwd.z);
+      _v1.set(pullDir.x, 0, pullDir.z);
       const vel = chest.lin.x * _v1.x + chest.lin.z * _v1.z;
-      const shoulderAhead = (this.crawlAnchor.x - shoulder.x) * fwd.x + (this.crawlAnchor.z - shoulder.z) * fwd.z;
+      const shoulderAhead = (this.crawlAnchor.x - shoulder.x) * pullDir.x + (this.crawlAnchor.z - shoulder.z) * pullDir.z;
       const dist = Math.max(0, shoulderAhead);
       if (gripping && shoulderAhead > -0.05) {
         const want = two ? 1.25 : 1.05;
