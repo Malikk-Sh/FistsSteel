@@ -34,6 +34,17 @@ export function lookFor(behavior: Behavior, palette: Palette, resilience: number
 }
 
 
+/** Кольца вдоль оси конечности. Объём у сустава и по длине меняется плавно,
+ * промежуточные кольца дают срезу и локальной деформации опору на модели. */
+function limbSurface(half: number, radius: number, profile: number[]): THREE.BufferGeometry {
+  const lo = profile[0] * radius, hi = profile[profile.length - 1] * radius;
+  const ring = (r: number, y: number) => new THREE.Vector2(r, y);
+  const points = [ring(0, -half - lo), ring(0.71 * lo, -half - 0.71 * lo),
+    ...profile.map((k, i) => ring(k * radius, half * (2 * i / (profile.length - 1) - 1))),
+    ring(0.71 * hi, half + 0.71 * hi), ring(0, half + hi)];
+  return new THREE.LatheGeometry(points, 14);
+}
+
 /** Геометрия сегмента в локальной системе его физического тела. */
 export function buildSegmentGeometry(id: SegId, sk: Skeleton, look: CharacterLook): THREE.BufferGeometry {
   const d = sk.defs[id];
@@ -63,8 +74,8 @@ export function buildSegmentGeometry(id: SegId, sk: Skeleton, look: CharacterLoo
       break;
     }
     case 'lumbar': {
-      pb.add(taperedBody(0.155 * w, 0.158 * w, 0.112 * b, 0.118 * b, 0.19 * s), P.jacket, [0, 0, 0]);
-      pb.add(G.box(0.012, 0.18 * s, 0.01, 0.004), P.jacketDark, [0.0, 0, 0.115 * b]);
+      pb.add(taperedBody(0.137 * w, 0.158 * w, 0.087 * b, 0.118 * b, 0.19 * s), P.jacket, [0, 0, 0]);
+      pb.add(G.box(0.012, 0.14 * s, 0.01, 0.004), P.jacketDark, [0.0, -0.025 * s, 0.109 * b], [-0.17, 0, 0]);
       break;
     }
     case 'chest': {
@@ -120,16 +131,16 @@ export function buildSegmentGeometry(id: SegId, sk: Skeleton, look: CharacterLoo
     case 'upperArmL':
     case 'upperArmR': {
       const col = look.bareArms ? P.skin : P.jacket;
-      pb.add(G.capsule(0.064 * b, d.boneLen, 12), col, [0, 0, 0]);
+      pb.add(limbSurface(half, 0.064 * b, [0.88, 0.93, 1.05, 1.07, 1.02, 1.08]), col, [0, 0, 0]);
       if (!look.bareArms) pb.add(G.cyl(0.069 * b, 0.069 * b, 0.05, 12), P.jacketDark, [0, -half + 0.045, 0]);
-      else pb.add(G.cyl(0.07 * b, 0.07 * b, 0.07, 12), P.jacketDark, [0, half - 0.02, 0]);
+      else pb.add(G.cyl(0.073 * b, 0.071 * b, 0.07, 14), P.jacketDark, [0, half - 0.02, 0]);
       break;
     }
     case 'foreArmL':
     case 'foreArmR': {
-      pb.add(G.capsule(0.054 * b, d.boneLen, 12), look.bareArms ? P.skin : P.wraps, [0, 0, 0]);
+      pb.add(limbSurface(half, 0.054 * b, [0.81, 0.92, 1.00, 1.09, 1.05, 0.96]), look.bareArms ? P.skin : P.wraps, [0, 0, 0]);
       const ring = look.bareArms ? P.wraps : shade(P.wraps, 1.35);
-      for (let i = 0; i < 3; i++) pb.add(G.torus(0.055 * b, 0.008, 5, 14), ring, [0, -half * 0.75 + i * 0.07, 0], [Math.PI / 2, 0, 0]);
+      for (let i = 0; i < 3; i++) pb.add(G.torus((0.049 + i * 0.0045) * b, 0.007, 5, 14), ring, [0, -half * 0.75 + i * 0.07, 0], [Math.PI / 2, 0, 0]);
       break;
     }
     case 'handL':
@@ -148,8 +159,8 @@ export function buildSegmentGeometry(id: SegId, sk: Skeleton, look: CharacterLoo
     }
     case 'shinL':
     case 'shinR': {
-      pb.add(G.capsule(0.06 * b, d.boneLen, 12), P.wraps, [0, 0, 0]);
-      for (let i = 0; i < 4; i++) pb.add(G.torus(0.061 * b, 0.008, 5, 14), shade(P.wraps, 1.35), [0, -half * 0.8 + i * 0.075, 0], [Math.PI / 2, 0, 0]);
+      pb.add(limbSurface(half, 0.06 * b, [0.82, 0.9, 1.02, 1.1, 1.12, 1.04, 1.02]), P.wraps, [0, 0, 0]);
+      for (let i = 0; i < 4; i++) pb.add(G.torus((0.054 + i * 0.004) * b, 0.008, 5, 14), shade(P.wraps, 1.35), [0, -half * 0.8 + i * 0.075, 0], [Math.PI / 2, 0, 0]);
       // наколенник закрывает стык
       pb.add(G.box(0.105 * b, 0.11, 0.06, 0.025), shade(P.boots, 1.15), [0, half - 0.01, 0.045 * b]);
       break;
@@ -191,8 +202,31 @@ export function buildArmorGeometry(kind: 'chest_plate' | 'pauldron', seg: SegId,
 
 /** Заглушка стыка (видна после отделения). */
 export function buildCapGeometry(r: number): THREE.BufferGeometry {
-  const pb = new PartBuilder();
-  pb.add(G.cyl(r, r, 0.012, 14), 0x7a2a22, [0, 0, 0]);
-  pb.add(G.cyl(r * 0.55, r * 0.55, 0.016, 10), 0xd8c7b0, [0, 0, 0]);
-  return pb.build();
+  // Неровный край, влажный обод, утопленные грани. Ось +Y смотрит из плоскости разделения.
+  const n = 19, positions: number[] = [], colors: number[] = [];
+  const rings = [
+    [1.025, -0.15, 0x611523], [1.025, 0.026, 0x8e2430], [0.86, 0.105, 0xc8423b],
+    [0.68, 0.036, 0x71121e], [0.38, 0.008, 0x9a1725], [0.23, 0.054, 0xd8896d],
+    [0.13, 0.063, 0xd9b389], [0, 0.045, 0x68212a],
+  ];
+  function point(i: number, j: number) {
+    i %= n;
+    const a = 2 * Math.PI * i / n;
+    const [radius, y, tint] = rings[j];
+    const wobble = Math.sin(5 * a + 31 * r) * 0.57 + Math.sin(8 * a + j) * 0.43;
+    const rad = radius * (1 + (j < 2 ? 0.018 : 0.13) * wobble);
+    const shift = j < 4 ? 0 : 0.062;
+    positions.push(r * (Math.cos(a) * rad + shift), r * (y + (radius > 0 ? 0.033 * wobble : 0)), r * Math.sin(a) * rad);
+    const color = new THREE.Color(tint).multiplyScalar(1 + 0.26 * wobble);
+    colors.push(color.r, color.g, color.b);
+  }
+  for (let j = 0; j < rings.length - 1; j++) for (let i = 0; i < n; i++) {
+    point(i, j); point(i, j + 1); point(i + 1, j);
+    if (j < rings.length - 2) { point(i + 1, j); point(i, j + 1); point(i + 1, j + 1); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  g.computeVertexNormals();
+  return g;
 }

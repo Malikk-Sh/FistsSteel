@@ -1,4 +1,5 @@
 import { Vector3 } from 'three';
+import { fighterGroups } from '../constants';
 import { BodyCache } from '../physics';
 import { Ragdoll } from '../body/Ragdoll';
 import {
@@ -84,6 +85,7 @@ export class Fighter {
     this.sk = buildSkeleton(this.info.build);
     this.rag = new Ragdoll(pw, this.sk, slot, pos, yaw);
     for (const a of armorList(spec)) {
+      this.rag.seg[a.seg].collider.setCollisionGroups(fighterGroups(slot, true));
       this.armor.set(a.seg, { kind: a.item, durability: ARMOR_PROFILES[a.item].durability, broken: false });
     }
     this.caps = this.computeCaps();
@@ -154,6 +156,12 @@ export class Fighter {
   computeCaps(): CapResult {
     const c = this.computeCapsRaw();
     if (this.immobile) c.move = 'none';
+    if (this.status !== 'active') {
+      c.status = this.status;
+      c.reason = this.statusReason;
+      c.move = 'none';
+      c.hasAttack = false;
+    }
     return c;
   }
 
@@ -181,15 +189,20 @@ export class Fighter {
     this.caps = this.computeCaps();
     if (prevWeapon !== this.caps.weaponHand || prevMove !== this.caps.move) this.arms.interrupt();
     if (this.status === 'active' && this.caps.status !== 'active') {
-      this.status = this.caps.status;
-      this.statusReason = this.caps.reason;
-      this.statusAt = t;
-      // сдавшийся или выбывший бросает предметы
-      for (const s of ['L', 'R'] as LimbSide[]) if (this.hands[s]) this.releaseItem(s, t);
-      this.caps = this.computeCaps();
-      return true;
+      return this.leaveFight(this.caps.status, this.caps.reason, t);
     }
     return false;
+  }
+
+  leaveFight(status: Exclude<FighterStatus, 'active'>, reason: string, t: number): boolean {
+    if (this.status !== 'active') return false;
+    this.status = status;
+    this.statusReason = reason;
+    this.statusAt = t;
+    this.arms.interrupt();
+    for (const s of ['L', 'R'] as const) if (this.hands[s]) this.releaseItem(s, t);
+    this.caps = this.computeCaps();
+    return true;
   }
 
   equip(item: Item, hand: LimbSide, snap: boolean): void {
@@ -323,11 +336,13 @@ export class Fighter {
     this.rag.tuning.reactionLegs = this.motor.mode === 'getup' ? 0 : undefined;
     const m = this.motor.mode;
     this.rag.tuning.reducedInertia = m === 'getup' || m === 'down' || (m === 'fallen' && !this.arms.kickActive) || this.status !== 'active';
+    this.rag.tuning.recovery = m === 'getup' || (m === 'fallen' && !this.arms.kickActive);
+    this.rag.tuning.damping = this.rag.tuning.recovery ? 10 : undefined;
     this.rag.applyMuscles(dt);
     for (const s of ['L', 'R'] as LimbSide[]) {
       const it = this.hands[s];
       if (it) it.updateGrip(dt);
-      if (t >= this.gripPauseUntil[s]) this.grip[s] = Math.min(this.gripMax, this.grip[s] + 18 * dt);
+      if (t >= this.gripPauseUntil[s]) this.grip[s] = Math.min(this.gripMax, this.grip[s] + 0.18 * this.gripMax * dt);
     }
     for (const id of SEG_IDS) {
       const g = this.rag.seg[id];

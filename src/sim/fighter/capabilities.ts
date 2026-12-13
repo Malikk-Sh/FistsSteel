@@ -1,5 +1,5 @@
 import type { LimbSide } from '../body/skeleton';
-import type { ItemKind } from '../items/profiles';
+import { ITEM_PROFILES, type ItemKind } from '../items/profiles';
 import type { Resilience } from './profiles';
 
 export type FighterStatus = 'active' | 'surrendered' | 'out';
@@ -75,6 +75,12 @@ export function evaluateCapabilities(c: CapInput): CapResult {
   else if (legsN === 1) move = 'hop';
   else move = armsN >= 1 ? 'crawl' : 'none';
 
+  // Обе ладони заняты одним клинком. В ползании свободная рука служит опорой.
+  const weapon = weaponHand && c.held[weaponHand];
+  if (weapon && move !== 'crawl' && ITEM_PROFILES[weapon].supportGripY !== undefined) {
+    fistHands.length = 0;
+    freeHand = null;
+  }
   const hasAttack = weaponHand !== null || fistHands.length > 0 || kick !== 'none';
   const base = { move, weaponHand, shieldHand, fistHands, kick, freeHand, canDropShield, hasAttack };
   void c.resilience;

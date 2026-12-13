@@ -73,3 +73,14 @@ export function solveTwoBone(
 export function makeTwoBoneResult(): TwoBoneResult {
   return { upper: new Quaternion(), lower: new Quaternion(), mid: new Vector3(), end: new Vector3(), reached: true };
 }
+
+const gripPole = new Vector3();
+
+/** Целью служит середина ладони. При повороте кромки локти остаются снаружи и ниже плеч. */
+export function solveGripArm(
+  shoulder: Vector3, palm: Vector3, chest: Quaternion, side: number,
+  upper: number, lower: number, handOffset: number, out: TwoBoneResult,
+): TwoBoneResult {
+  gripPole.set(side * 0.72, -1, -0.22).applyQuaternion(chest);
+  return solveTwoBone(shoulder, palm, upper, lower + handOffset, gripPole, -1, out);
+}

@@ -281,7 +281,7 @@ export class App {
     const started = d.completed.length > 0;
     const control = d.settings.swordControl;
     const instruction = {
-      analog: 'Веди кисть стиком меча. Подними стик для замаха, проведи вниз для рубящего удара.',
+      analog: 'Веди меч от плеча к плечу, не отрывая палец. Стик ходьбы свободно поворачивает героя.',
       relative: 'Вторым пальцем веди кисть. Быстрый ход даёт удар.',
       gestures: 'С мечом проведи вниз для рубящего удара или вбок для бокового. Вверх — замах.',
     }[control];
@@ -319,7 +319,10 @@ export class App {
       grid.append(card);
     }
     const el = h('div', { class: 'screen dim' },
-      h('div', { class: 'panel' }, h('h2', {}, 'Бои'), grid,
+      h('div', { class: 'panel' }, h('h2', {}, 'Бои'),
+        h('div', { class: 'small' }, d.settings.arcadeFinish
+          ? 'В первой дуэли выбей меч. Дальше сильный удар по корпусу раненого врага может завершить бой. Время не ограничено.'
+          : 'В первой дуэли выбей меч. Дальше лиши соперников возможности атаковать. Время не ограничено.'), grid,
         h('div', { class: 'row', style: 'margin-top:14px' }, button('Назад', 'btn secondary', () => this.showMenu()))),
     );
     this.setScreen('missions', el);
@@ -335,7 +338,8 @@ export class App {
       this.trainingCfg.left = '';
       this.startTraining();
     });
-    const panel = h('div', { class: 'panel' }, h('h2', {}, ITEM_PROFILES.long_sword.name), practice);
+    const panel = h('div', { class: 'panel' }, h('h2', {}, ITEM_PROFILES.long_sword.name),
+      h('p', {}, 'Две руки помогают удержать меч при столкновении. Со щитом или с одной рабочей рукой боец переходит на одноручный хват.'), practice);
     panel.append(h('div', { class: 'row', style: 'margin-top:10px' }, button('Назад', 'btn secondary', () => this.showMenu())));
     this.setScreen('weapons', h('div', { class: 'screen dim' }, panel));
   }
@@ -408,6 +412,7 @@ export class App {
       chk('Звук', () => s.sound, (v) => (s.sound = v)),
       chk('Вибрация', () => s.vibration, (v) => (s.vibration = v)),
       chk('Следы попаданий', () => s.hitMarks, (v) => (s.hitMarks = v)),
+      chk('Аркадный финиш в кампании', () => s.arcadeFinish, (v) => (s.arcadeFinish = v)),
       rng('Тряска', 0, 1.5, 0.1, () => s.shake, (v) => (s.shake = v)),
       chk('Режим для левшей (зоны и HUD зеркально)', () => s.mirrorHud, (v) => (s.mirrorHud = v)),
       rng('Чувствительность ходьбы', 0.75, 1.4, 0.05, () => s.sensitivity, (v) => (s.sensitivity = v)),
@@ -511,7 +516,8 @@ export class App {
     const cfg: BattleConfig = {
       arena: m.arena, label: `Бой ${String(m.id).padStart(2, '0')}`, missionId: m.id,
       tutorial: m.id === 1 ? 'm1' : m.id === 3 ? 'm3' : m.id === 5 ? 'm5' : null,
-      setup: { hero: this.heroSpec(this.urlHeroHand()), waves: m.waves, maxAttackers: m.maxAttackers, seed: 100 + m.id, objective: m.objective },
+      setup: { hero: this.heroSpec(this.urlHeroHand()), waves: m.waves, maxAttackers: m.maxAttackers, seed: 100 + m.id,
+        objective: m.objective, arcadeFinish: !m.objective && this.save.data.settings.arcadeFinish },
     };
     this.beginBattle(cfg);
   }

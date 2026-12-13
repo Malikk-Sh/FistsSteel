@@ -74,7 +74,7 @@ describe('Фазы атаки и условия попадания', () => {
   });
 
   it.each([['long_sword', 'right'], ['short_sword', 'left']] as const)(
-    '%s свободно следует за стиком, опускание и возврат кисти не создают дугу', (kind, side) => {
+    '%s свободно следует за стиком, касание центра сохраняет верхнюю стойку, отпускание без дуги', (kind, side) => {
       const sim = newSim();
       const f = sim.addFighter(heroSpec(kind, side), new Vector3(), 0, 0, true);
       const hand = f.caps.weaponHand!, item = f.hands[hand]!;
@@ -86,13 +86,14 @@ describe('Фазы атаки и условия попадания', () => {
       f.intent.aimActive = true;
       f.intent.aimSeq++;
       run(sim, 0.5);
-      const low = tip().y;
-      expect(idle - low).toBeGreaterThan(item.profile.reach * 0.7);
+      const readyHeight = tip().y;
+      expect(readyHeight).toBeGreaterThan(item.profile.reach * 0.5);
+      expect(Math.abs(idle - readyHeight)).toBeLessThan(item.profile.reach * 0.2);
       expect(w.arcsStarted).toBe(0);
       for (const x of [-1, 1, -1]) {
         f.intent.aimX = x;
         run(sim, 0.6);
-        expect(tip().x * x).toBeGreaterThan(item.profile.reach * 0.45);
+        expect(-tip().x * x).toBeGreaterThan(item.profile.reach * 0.45);
       }
       const swings = w.arcsStarted;
       expect(swings).toBeGreaterThanOrEqual(2);
@@ -279,7 +280,7 @@ describe('Фазы атаки и условия попадания', () => {
     stick.aimX = 0.8;
     run(sim, 0.5);
     const item = f.hands[f.caps.weaponHand!]!;
-    const sideways = () => f.arms.ctrlWorld(item).sub(f.pelvisPos()).x;
+    const sideways = () => -f.arms.ctrlWorld(item).sub(f.pelvisPos()).x;
     expect(sideways()).toBeGreaterThan(0.5);
     const swings = f.arms.arcsStarted;
     // Ось экрана оказывается с другой стороны корпуса при неизменном наклоне пальца.
@@ -290,6 +291,9 @@ describe('Фазы атаки и условия попадания', () => {
     stick.aimX = 0;
     run(sim, 0.3);
     stick.aimX = 0.8;
+    run(sim, 0.5);
+    expect(sideways()).toBeGreaterThan(0.5);
+    stick.aimX = -0.8;
     run(sim, 0.5);
     expect(sideways()).toBeLessThan(-0.5);
     sim.dispose();

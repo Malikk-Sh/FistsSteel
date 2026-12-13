@@ -44,26 +44,28 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   const k = g.strength * (it.gripBlend < 1 ? 0.5 : 1);
   bodies.length = 0;
   bodies.push(it.cache, hand);
-  // При ручном вводе обратная связь — по кисти. Импульсы распределяются по жёстко
-  // связанным телам с учётом их инерции, чтобы связь хвата не получала скачка скорости.
+  // С подвижным хватом ориентацию измеряем на самом клинке. В прежних режимах
+  // ручного управления отслеживаем жёстко связанную с предметом кисть.
   const own = f.arms.drivesWrist(side);
-  const driven = own ? hand : it.cache;
+  const driveBlade = own && prof.supportGripY !== undefined && f.intent.swordStick && !f.intent.legacyStickMode;
+  const driven = own && !driveBlade ? hand : it.cache;
   _grip.copy(driven.pos);
 
   // --- ориентация ---
   _qt.copy(g.rot);
-  if (!own) _qt.multiply(GRIP_FRAME);
+  if (!own || driveBlade) _qt.multiply(GRIP_FRAME);
   _q.copy(driven.rot).invert();
   _qt.multiply(_q);
   rotVecFromQuat(_qt, _e);
   const stickDrive = own && f.intent.swordStick && f.arms.manualDrive;
   const boost = stickDrive ? f.arms.stickBoost : 0;
-  const level = stickDrive ? smoothstep(0.30, 0.72, Math.abs(f.intent.aimX)) *
+  const level = stickDrive ? Math.max(f.arms.levelSweep, smoothstep(0.30, 0.72, Math.abs(f.intent.aimX))) *
     (1 - smoothstep(0.18, 0.5, Math.abs(f.intent.aimY))) : 0;
   if (level > 0) {
     // Проводим разворот через заданную высоту. Короткий путь полной ориентации при смене стороны
     // может вместо горизонтального поворота провести длинный клинок через пол.
-    _blade.set(0, 0, 1).applyQuaternion(hand.rot);
+    if (driveBlade) _blade.set(0, 1, 0).applyQuaternion(it.cache.rot);
+    else _blade.set(0, 0, 1).applyQuaternion(hand.rot);
     _axisGoal.set(0, 0, 1).applyQuaternion(g.rot);
     const yaw = Math.atan2(_blade.x, _blade.z);
     const turn = wrapAngle(Math.atan2(_axisGoal.x, _axisGoal.z) - yaw);
@@ -90,13 +92,22 @@ export function servoItem(f: Fighter, side: LimbSide, dt: number): void {
   }
   I = Math.max(I, 1e-3);
   // ручное ведение: потолок скорости и торможение своего оружия (молот тормозит раньше и мягче, ход хвата медленнее)
-  const tau = prof.servoTorque * k * f.sk.build.strength * (1 + 0.25 * level + 1.6 * boost);
+  const turnDrive = driveBlade && stickDrive && f.intent.aimActive ? f.arms.turnDrive : 0;
+  // Правый стик задаёт поворот относительно героя. При реверсе гасим
+  // остаток старого взмаха, сохраняя скорость разворота с левого стика.
+  const rate = driveBlade && stickDrive && f.arms.freeSword ? f.motor.turnRate : 0;
+  const braking = turnDrive !== 0 && (w.y - rate) * turnDrive < -1.5;
+  const tau = (braking ? 2.4 : 1) * prof.servoTorque * k * f.sk.build.strength * (1 + 0.25 * level + 1.6 * boost);
   const alpha = tau / I;
   const kv = 13 + 9 * boost;
   const wd = Math.min(kv * eMag, Math.sqrt(2 * alpha * (own ? (prof.servoBrake ?? 0.55) : 0.55) * eMag), prof.maxAngVel * (1 + 0.65 * boost));
   const gain = 1 - Math.exp(-40 * dt);
   if (eMag > 1e-6) _dw.copy(_e).multiplyScalar(wd / eMag).sub(w).multiplyScalar(gain);
   else _dw.copy(w).multiplyScalar(-gain);
+  _dw.y += rate * gain;
+  if (braking) {
+    _dw.y = (1.6 * turnDrive + rate - w.y) * (1 - Math.exp(-84 * dt));
+  }
   // импульс жёсткого поворота вокруг хвата
   _L.set(0, 0, 0);
   for (const b of bodies) {

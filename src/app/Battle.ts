@@ -32,7 +32,7 @@ export interface BattleHooks {
 const ARENA_RADIUS = 6.5;
 const _v = new THREE.Vector3();
 const ATTACK_HINTS = {
-  analog: ['Веди стик — кисть и корпус следуют за пальцем', 'Для шага во время взмаха используй стик ходьбы'],
+  analog: ['Веди меч туда и обратно, не отрывая палец', 'Подними стик и проведи вниз для удара сверху'],
   stick: ['Веди кисть пальцем. Медленно — прицел, быстро — удар', 'Не отрывая палец, веди обратно — новый удар'],
   sword: ['Свайп вниз — рубящий удар', 'Свайп влево или вправо — боковой удар'],
   gesture: ['Тап в зоне удара — удар', 'Свайп вверх / вниз — высокий / низкий удар'],
@@ -210,11 +210,11 @@ export class Battle {
     it.aimSeq = a.seq;
     it.aimX = armed ? a.keyX : 0;
     it.aimY = armed ? -a.keyY : 0;
-    // экранное «вправо» — правая ось камеры на полу: кисть идёт вправо по экрану при любом развороте бойца
+    // Ось камеры нужна режиму «Только кисть» и повторам. Свободный стик использует оси героя.
     const cm = this.renderer.rig.camera.matrixWorld.elements;
     const crl = Math.hypot(cm[0], cm[2]);
-    it.aimRX = crl > 1e-6 ? cm[0] / crl : 1;
-    it.aimRZ = crl > 1e-6 ? cm[2] / crl : 0;
+    it.aimRX = !it.swordStick && crl > 1e-6 ? cm[0] / crl : 1;
+    it.aimRZ = !it.swordStick && crl > 1e-6 ? cm[2] / crl : 0;
     if (it.swordStick && a.active) {
       const pad = this.input.rec.aim;
       it.aimX = pad.dx * pad.mag;
@@ -222,7 +222,7 @@ export class Battle {
     }
     // положение камеры: экранный ход цели и движение рабочей точки — в перспективе кадра
     const cpos = this.renderer.rig.camera.position;
-    it.aimCam = true;
+    it.aimCam = !it.swordStick;
     it.aimCX = cpos.x;
     it.aimCY = cpos.y;
     it.aimCZ = cpos.z;
@@ -299,16 +299,18 @@ export class Battle {
             if (e.fighter === heroId) this.hud.injure(e.seg, this.sim.time);
             break;
           }
+          if (e.torsoImpact) this.audio.torsoImpact(e.torsoImpact);
           if (e.cut) {
             if (e.armored) this.audio.armorHit(e.intensity * (e.cut === 'mark' ? 0.55 : 1), e.cut === 'deep');
             else if (e.cut === 'mark') this.audio.slice(e.intensity);
-            else this.audio.chop(e.intensity, solidCut);
+            else this.audio.chop(e.intensity, solidCut || !!e.torsoImpact);
           } else if (e.source === 'weapon') this.audio.hammer(e.intensity, e.armored);
           else this.audio.punch(e.intensity);
           if (e.fighter === heroId) {
             this.hud.injure(e.seg, this.sim.time);
             this.vibrate(e.cut === 'mark' ? 10 : e.heavy ? 45 : 25);
-          } else if (e.by === heroId && (e.heavy || e.cut === 'deep')) this.vibrate(solidCut ? 24 : 15);
+          } else if (e.by === heroId && e.torsoImpact) this.vibrate(Math.round(15 + 13 * e.torsoImpact));
+          else if (e.by === heroId && (e.heavy || e.cut === 'deep')) this.vibrate(solidCut ? 24 : 15);
           break;
         }
         case 'sever':
@@ -476,6 +478,11 @@ export class Battle {
     const enemy = this.enc.enemies.filter((e) => e.status === 'active').sort((a, b) => a.distTo(hero) - b.distTo(hero))[0] ?? null;
     this.hud.setWaves(this.enc.totalWaves, this.enc.waveIndex);
     if (this.enc.objectiveDone) this.hud.setGoal('Мечник обезоружен', true);
+    else if (this.cfg.setup.objective === 'disarm') {
+      const hand = enemy?.caps.weaponHand;
+      const loose = hand && enemy.grip[hand] < 0.5 * enemy.gripMax;
+      this.hud.setGoal(loose ? 'Хват ослаб · выбей меч' : 'Цель — обезоружить мечника', !!loose);
+    }
     // контекстное действие: «Взять» при доступной рукояти, «Бросить» — удержанием
     let mode: 'take' | 'drop' | null = null;
     if (hero.status === 'active' && !this.enc.outcome) {
@@ -518,7 +525,7 @@ export class Battle {
       if (this.tutorialStage === 0) {
         const analog = this.input.rec.rightMode === 'analog';
         const walk = this.settings.mirrorHud ? 'Правый палец — ходьба' : 'Левый палец — ходьба';
-        this.hud.showHint(analog ? 'Коснись площадки меча — кисть опустится' : walk);
+        this.hud.showHint(analog ? 'Для бокового удара коснись края круга меча' : walk);
         if (analog ? this.input.rec.aim.active : hero.motor.distance > 1.0) {
           this.tutorialStage = 1;
           this.tutorialT = 0;

@@ -33,6 +33,12 @@ export const G_FIGHTER0 = 1 << 2; // 2..6
 export const G_HELD0 = 1 << 7; // 7..11
 export const G_FREE = 1 << 12;
 export const G_DEBRIS = 1 << 13;
+/** Отдельная поверхность на 12 см ниже земли, только для удерживаемого клинка. */
+export const G_BLADE_FLOOR = 1 << 14;
+export const BLADE_GROUND_DEPTH = 0.12;
+// Дополнительный бит брони сохраняет контакт с защищённой частью тела
+// даже пока лезвие проходит сквозь другую часть этого же бойца.
+const G_ARMOR = 1 << 15;
 export const G_ALL = 0xffff;
 
 export function fighterBit(slot: number): number {
@@ -45,12 +51,12 @@ export function groups(membership: number, filter: number): number {
   return ((membership & 0xffff) << 16) | (filter & 0xffff);
 }
 /** Тело бойца: сталкивается со всем, кроме самого себя и своих удерживаемых предметов. */
-export function fighterGroups(slot: number): number {
-  return groups(fighterBit(slot), G_ALL & ~fighterBit(slot) & ~heldBit(slot));
+export function fighterGroups(slot: number, armored = false): number {
+  return groups(fighterBit(slot) | (armored ? G_ARMOR : 0), G_ALL & ~G_ARMOR & ~fighterBit(slot) & ~heldBit(slot)) >>> 0;
 }
 /** Удерживаемый предмет: со всем, кроме тела и других предметов владельца. */
 export function heldGroups(slot: number): number {
-  return groups(heldBit(slot), G_ALL & ~fighterBit(slot) & ~heldBit(slot));
+  return groups(heldBit(slot), G_ALL & ~fighterBit(slot) & ~heldBit(slot) & ~G_BLADE_FLOOR);
 }
 export const FREE_GROUPS = groups(G_FREE, G_ALL);
 export const DEBRIS_GROUPS = groups(G_DEBRIS, G_ALL);

@@ -1,7 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Quaternion, Vector3 } from 'three';
 import { BodyCache, PhysicsWorld } from '../physics';
-import { FREE_GROUPS, heldGroups } from '../constants';
+import { FREE_GROUPS, heldGroups, fighterBit, G_DEBRIS, G_GROUND, G_BLADE_FLOOR } from '../constants';
 import { ItemProfile } from './profiles';
 import type { LimbSide } from '../body/skeleton';
 
@@ -28,6 +28,7 @@ export class Item {
   joint: RAPIER.ImpulseJoint | null = null;
   /** Переход хвата после подбора: доля выравнивания 0..1. */
   gripBlend = 1;
+  private readonly swordFrame = GRIP_FRAME.clone();
   readonly gripFromAnchor = new Vector3();
   readonly gripFromRot = new Quaternion();
   /** Текущая подтверждённая дуга (уникальный идентификатор), 0 — дуги не было. */
@@ -99,7 +100,37 @@ export class Item {
     return this.holder !== null;
   }
 
+  // Только рабочая часть проходит уже засчитанный контакт. Следующая
+  // дуга снова встречает сопротивление, даже если палец не отрывался.
+  private throughMask = 0;
+  private throughArc = 0;
+  private throughEnd = 0;
+
+  followThrough(slot: number, now: number): void {
+    if (!this.holder || !this.activeArc || this.profile.damage !== 'cut') return;
+    this.throughArc = this.arcId;
+    if (!this.throughMask) this.throughEnd = now + 0.24;
+    this.setBladeMask(this.throughMask | fighterBit(slot) | G_DEBRIS);
+  }
+
+  checkFollowThrough(now: number): void {
+    if (this.throughMask && (!this.activeArc || this.arcId !== this.throughArc || now >= this.throughEnd)) {
+      this.setBladeMask(0);
+    }
+  }
+
+  private setBladeMask(mask: number): void {
+    if (!this.holder) return;
+    this.throughMask = mask;
+    const base = heldGroups(this.holder.slot);
+    const group = this.profile.kind === 'long_sword' ? (base & ~G_GROUND) | G_BLADE_FLOOR : base;
+    for (let i = 0; i < this.colliders.length; i++) {
+      if (this.profile.parts[i].role === 'active') this.colliders[i].setCollisionGroups(group & ~mask);
+    }
+  }
+
   setGroups(g: number): void {
+    this.throughMask = 0;
     for (const c of this.colliders) c.setCollisionGroups(g);
   }
 
@@ -118,6 +149,7 @@ export class Item {
       world.removeImpulseJoint(this.joint, true);
       this.joint = null;
     }
+    this.swordFrame.copy(GRIP_FRAME);
     let anchor1: Vector3;
     let frame1: Quaternion;
     if (snap) {
@@ -137,9 +169,17 @@ export class Item {
     this.joint.setContactsEnabled(false);
     this.holder = holder;
     this.setGroups(heldGroups(holder.slot));
+    this.setBladeMask(0);
     this.arcId = 0;
     this.activeArc = false;
     this.awaitFloor = false;
+  }
+
+  /** Поворот меча в ладони не должен выворачивать запястье. Угол хранится в системе кисти. */
+  turnInHand(target: Quaternion, dt: number): void {
+    if (!this.joint || this.gripBlend < 1 || this.swordFrame.angleTo(target) < 0.001) return;
+    this.swordFrame.rotateTowards(target, dt * 13);
+    this.joint.setLocalFrame1({ x: 0, y: 0, z: 0 }, this.swordFrame);
   }
 
   /** Плавное выравнивание хвата после подбора. */

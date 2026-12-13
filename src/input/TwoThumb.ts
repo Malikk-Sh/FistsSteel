@@ -151,6 +151,10 @@ export class TwoThumb {
   }
 
   aimRadius = 60;
+  /** Размах текущего хода: выход за круг не создаёт мёртвого обратного пути. */
+  private aimExtent = 60;
+  private extentX = 0;
+  private extentY = 0;
 
   get fixedAimX(): number {
     const inset = Math.min(196, this.width * 0.26);
@@ -226,7 +230,7 @@ export class TwoThumb {
       a.mag = 0;
       a.dx = 0;
       a.dy = 0;
-      if (this.mode === 'analog') this.recomputeAim();
+      if (this.mode === 'analog') { this.aimExtent = this.aimRadius; this.recomputeAim(); }
       const tr = this.track;
       tr.dx = 0;
       tr.dy = 0;
@@ -411,9 +415,22 @@ export class TwoThumb {
     const x = a.x - a.cx, y = a.y - a.cy;
     const length = Math.hypot(x, y);
     const dead = 4;
-    a.mag = Math.max(0, Math.min(1, (length - dead) / (this.aimRadius - dead)));
+    // Крайний ход растягивает шкалу этого отклонения, но не сдвигает нейтраль.
+    // Возврат от любой крайней точки сразу уменьшает команду; центр всегда даёт ноль.
     a.dx = length > dead ? x / length : 0;
     a.dy = length > dead ? y / length : 0;
+    // Выход за край растягивает шкалу только в том направлении. Иначе,
+    // пройдя на несколько пикселей выше центра, палец терял половину обратного хода.
+    let same = a.dx * this.extentX + a.dy * this.extentY;
+    if (same <= 0) this.aimExtent = this.aimRadius;
+    if (length > this.aimRadius && length >= this.aimExtent) {
+      this.aimExtent = length;
+      this.extentX = a.dx;
+      this.extentY = a.dy;
+      same = 1;
+    }
+    const scale = this.aimRadius + Math.max(0, this.aimExtent - this.aimRadius) * same * same;
+    a.mag = Math.max(0, Math.min(1, (length - dead) / Math.max(1, scale - dead)));
   }
 
   /** Сглаженная скорость пальца к моменту now (мс): стоящий палец быстро даёт ноль. */

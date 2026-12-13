@@ -23,15 +23,19 @@ export type SimEvent =
   | {
     type: 'hit'; pos: Vector3; dir: Vector3; fighter: number; seg: SegId; intensity: number; dmg: 'cut' | 'blunt'; armored: boolean;
     by: number; source: 'weapon' | 'fist' | 'kick'; heavy: boolean; material: 'cloth' | 'armor';
+    /** Общий ключ подтверждённого взмаха для всех затронутых им зон. */
+    attackKey?: string;
     /** Результат контакта кромки: поверхностный след, глубокий проруб или отделение (для дробящих — нет). */
     cut?: CutKind;
+    /** Акцент попадания мечом в корпус, 0..1. Только подтверждённая активная дуга. */
+    torsoImpact?: number;
     /** Наружная нормаль поверхности в точке встречи и ход кромки относительно неё (мир). */
     normal: Vector3;
     pass: Vector3;
     /** Время встречи внутри шага. */
     at: number;
     /** След в системе звена: точка на оси, наружная нормаль, направление разреза и длина. */
-    mark?: { lp: Vector3; ln: Vector3; lt: Vector3; len: number };
+    mark?: { lp: Vector3; ln: Vector3; lt: Vector3; len: number; depth: number };
   }
   /** Отделение: по стыку звена seg или (mid) по сечению внутри него — тогда seg остаётся культёй. */
   | { type: 'sever'; pos: Vector3; dir: Vector3; fighter: number; seg: SegId; segs: SegId[]; by: number; intensity: number; mid?: boolean }
@@ -221,6 +225,7 @@ export class Simulation implements SimContext {
     // 3. Шаг физики.
     for (const f of this.fighters) f.rag.markStep();
     for (const it of this.items) {
+      it.checkFollowThrough(this.time);
       it.cache.markStep();
       it.prevTip.copy(it.tip);
     }

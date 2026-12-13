@@ -346,7 +346,8 @@ describe('Правый стик: ход пальца ведёт кисть, уд
     let drift = 0;
     hold(sim, hero, 1, () => (drift = Math.max(drift, rel(hero).distanceTo(R0))));
     expect(drift).toBeLessThan(0.02);
-    expect(hero.hands.R!.tipSpeed).toBeLessThan(0.6);
+    // Удержание оцениваем относительно корпуса: его балансировка не является взмахом.
+    expect(hero.arms.localTipSpeed).toBeLessThan(0.6);
     expect(hero.arms.arcsStarted).toBe(a0);
     sim.dispose();
   });
@@ -582,7 +583,7 @@ describe('Правый стик: ход пальца ведёт кисть, уд
   });
 
   it('одно непрерывное касание — одно последствие: клинок, прижатый к телу стоящим пальцем, не бьёт повторно', () => {
-    const { sim, hero, foe } = duel('long_sword', spec('swordsman', 0, {}), 1.3);
+    const { sim, hero, foe } = duel('long_sword', spec('swordsman', 0, {}), 1.1);
     touch(hero);
     stroke(sim, hero, 30, -18, 25);
     hold(sim, hero, 0.3);
@@ -602,7 +603,7 @@ describe('Правый стик: ход пальца ведёт кисть, уд
   });
 
   it('реакция тела — в тике первого контакта: событие попадания и толчок звена приходят вместе', () => {
-    const { sim, hero, foe } = duel('long_sword', spec('swordsman', 0, {}), 1.3);
+    const { sim, hero, foe } = duel('long_sword', spec('swordsman', 0, {}), 1.1);
     touch(hero);
     stroke(sim, hero, 30, -18, 25);
     hold(sim, hero, 0.3);

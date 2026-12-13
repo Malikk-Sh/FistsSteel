@@ -2,6 +2,7 @@
 export class AudioSys {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private air: GainNode | null = null;
   private noise: AudioBuffer | null = null;
   enabled = true;
   volume = 0.8;
@@ -16,6 +17,8 @@ export class AudioSys {
         this.ctx = new AC();
         this.master = this.ctx.createGain();
         this.master.gain.value = this.volume;
+        this.air = this.ctx.createGain();
+        this.air.connect(this.master);
         const comp = this.ctx.createDynamicsCompressor();
         comp.threshold.value = -14;
         comp.ratio.value = 4;
@@ -48,12 +51,19 @@ export class AudioSys {
     if (this.master) this.master.gain.value = v;
   }
 
-  private ok(key: string, minGap: number): boolean {
+  private ok(key: string, minGap: number, contact = false): boolean {
     if (!this.enabled || !this.ctx || !this.master || this.ctx.state !== 'running') return false;
     const now = this.ctx.currentTime;
     const last = this.lastPlay.get(key) ?? -1;
     if (now - last < minGap) return false;
     this.lastPlay.set(key, now);
+    // На контакте приглушаем только свист. События пика и удара могут прийти в любом порядке.
+    if (contact && this.air) {
+      const gain = this.air.gain;
+      gain.cancelScheduledValues(now);
+      gain.setTargetAtTime(0.22, now, 0.003);
+      gain.setTargetAtTime(1, now + 0.06, 0.021);
+    }
     return true;
   }
 
@@ -63,7 +73,7 @@ export class AudioSys {
     g.gain.exponentialRampToValueAtTime(0.0001, t + attack + decay);
   }
 
-  private noiseBurst(t: number, dur: number, type: BiquadFilterType, freq: number, q: number, peak: number, sweepTo?: number): void {
+  private noiseBurst(t: number, dur: number, type: BiquadFilterType, freq: number, q: number, peak: number, sweepTo?: number, bus = this.master!): void {
     const ctx = this.ctx!;
     const src = ctx.createBufferSource();
     src.buffer = this.noise;
@@ -75,7 +85,7 @@ export class AudioSys {
     f.Q.value = q;
     const g = ctx.createGain();
     this.env(g, t, peak, Math.min(0.01, dur * 0.2), dur);
-    src.connect(f).connect(g).connect(this.master!);
+    src.connect(f).connect(g).connect(bus);
     src.start(t, Math.random() * 0.5, dur + 0.05);
   }
 
@@ -94,7 +104,7 @@ export class AudioSys {
 
   /** Металл по металлу: короткий звон и небольшой отскок; с молотом — ниже и глуше. */
   clang(intensity: number, heavy = false): void {
-    if (!this.ok('clang', 0.05)) return;
+    if (!this.ok('clang', 0.05, true)) return;
     const t = this.ctx!.currentTime;
     const f0 = (heavy ? 470 : 620) * (0.92 + Math.random() * 0.16);
     const k = Math.min(1, 0.3 + intensity * 0.5);
@@ -108,7 +118,7 @@ export class AudioSys {
 
   /** Точный отбив: чистый звон с коротким взлётом — отличается от обычного столкновения. */
   parry(intensity: number): void {
-    if (!this.ok('parry', 0.06)) return;
+    if (!this.ok('parry', 0.06, true)) return;
     const t = this.ctx!.currentTime;
     const f0 = 860 * (0.96 + Math.random() * 0.08);
     const k = Math.min(1, 0.5 + intensity * 0.4);
@@ -121,7 +131,7 @@ export class AudioSys {
 
   /** Удар по щиту: глухой щелчок дерева с окантовкой; молот — с низким толчком. */
   shield(intensity: number, heavy = false): void {
-    if (!this.ok('shield', 0.05)) return;
+    if (!this.ok('shield', 0.05, true)) return;
     const t = this.ctx!.currentTime;
     const k = Math.min(1, 0.4 + intensity * 0.5);
     this.noiseBurst(t, 0.12, 'lowpass', 900, 1, 0.8 * k);
@@ -132,10 +142,11 @@ export class AudioSys {
 
   /** Молот: низкий удар; по броне — с глухим металлическим отзвуком. */
   hammer(intensity: number, armored = false): void {
-    if (!this.ok('hammer', 0.06)) return;
+    if (!this.ok('hammer', 0.06, true)) return;
     const t = this.ctx!.currentTime;
     const k = Math.min(1, 0.5 + intensity * 0.5);
     this.tone(t, 95, 0.38, 0.9 * k, 'sine', 36);
+    this.tone(t, 190, 0.25, 0.25 * k, 'triangle', 74);
     this.noiseBurst(t, 0.2, 'lowpass', 480, 0.8, 0.9 * k);
     if (armored) {
       this.tone(t, 240, 0.35, 0.3 * k, 'sine', 200);
@@ -145,7 +156,7 @@ export class AudioSys {
 
   /** Клинок по броне: царапина — короткий скрежет, вмятина — металлический лязг с глухим толчком. */
   armorHit(intensity: number, dent = false): void {
-    if (!this.ok('armor', 0.05)) return;
+    if (!this.ok('armor', 0.05, true)) return;
     const t = this.ctx!.currentTime;
     const k = Math.min(1, 0.35 + intensity * 0.5);
     const f0 = 380 * (0.94 + Math.random() * 0.12);
@@ -164,11 +175,21 @@ export class AudioSys {
 
   /** Глубокий проруб: тяжёлый рубящий удар — плотный шум с низким толчком. */
   chop(intensity: number, heavy = false): void {
-    if (!this.ok('chop', 0.04)) return;
+    if (!this.ok('chop', 0.04, true)) return;
     const t = this.ctx!.currentTime;
     const k = Math.min(1, 0.45 + intensity * 0.45);
     this.noiseBurst(t, 0.12, 'bandpass', 1800, 1.1, 0.8 * k, 600);
+    // Середина сохраняет ощущение веса на динамике, который плохо передаёт бас.
+    this.tone(t, heavy ? 230 : 285, heavy ? 0.2 : 0.14, (heavy ? 0.26 : 0.18) * k, 'triangle', heavy ? 92 : 145);
     this.tone(t, heavy ? 87 : 105, heavy ? 0.17 : 0.13, (heavy ? 0.75 : 0.65) * k, 'sine', heavy ? 42 : 55);
+  }
+
+  /** За щелчком кромки с небольшим запаздыванием слышен отклик корпуса. */
+  torsoImpact(power: number): void {
+    if (!this.ok('torso', 0.075)) return;
+    const t = this.ctx!.currentTime;
+    this.noiseBurst(t, 0.065, 'lowpass', 750, 0.8, 0.5 * power);
+    this.tone(t + 0.009, 330, 0.185, 0.27 * power, 'triangle', 135);
   }
 
   /** Совместимость: рубящий контакт без классификации. */
@@ -178,7 +199,7 @@ export class AudioSys {
 
   /** Отделение: резкий сквозной «вжик» с длинным хвостом и глухим толчком падающей части. */
   sever(): void {
-    if (!this.ok('sever', 0.05)) return;
+    if (!this.ok('sever', 0.05, true)) return;
     const t = this.ctx!.currentTime;
     this.noiseBurst(t, 0.05, 'highpass', 4800, 0.8, 0.55, 2600);
     this.noiseBurst(t + 0.015, 0.22, 'bandpass', 1500, 1.0, 0.85, 420);
@@ -219,7 +240,7 @@ export class AudioSys {
     if (!this.ok('whoosh', 0.08)) return;
     const t = this.ctx!.currentTime;
     const k = Math.min(1.2, 0.5 + speed / (heavy ? 18 : 40));
-    this.noiseBurst(t, heavy ? 0.3 : 0.2, 'bandpass', heavy ? 380 : 650, 1.4, (heavy ? 0.28 : 0.22) * k, heavy ? 900 : 1800);
+    this.noiseBurst(t, heavy ? 0.3 : 0.2, 'bandpass', heavy ? 380 : 650, 1.4, (heavy ? 0.28 : 0.22) * k, heavy ? 900 : 1800, this.air!);
   }
 
   step(): void {

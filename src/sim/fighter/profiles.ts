@@ -33,6 +33,8 @@ export interface FighterSpec {
   name?: string;
   /** Запас хвата оружия (по умолчанию 100): учебный соперник держит меч слабее. */
   grip?: number;
+  /** Сколько секунд после контакта хват не восстанавливается. */
+  gripRecoveryDelay?: number;
 }
 
 export interface Palette {
