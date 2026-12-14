@@ -8,6 +8,7 @@ import { buildArmorGeometry, buildCapGeometry, buildSegmentGeometry, lookFor } f
 import { splitByPlaneY } from './geo';
 import { carveSurface, Wound } from './wounds';
 import { excise, openings } from './openings';
+import { trunkLayer, waistSection } from './torso';
 import { fracture, limbBones, STUMP } from './limbs';
 import type { Piece } from '../sim/body/Ragdoll';
 
@@ -76,19 +77,31 @@ export class FighterView {
   private readonly stumps = new Map<THREE.Mesh, { plain: THREE.BufferGeometry; open: THREE.BufferGeometry }>();
   private readonly skeleton = new Map<SegId, THREE.Mesh>();
 
-  inspectBones(on: boolean) {
+  private readonly organs = new Map<SegId, THREE.Mesh>();
+
+  inspectBones(on: boolean, soft = false) {
     for (const [id, sv] of this.segs) {
       const seg = this.fighter.rag.seg[id];
-      if (!/[LR]$/.test(id)) continue;
+      if (id === 'head') continue;
+      const limb = /[LR]$/.test(id);
+      const tissue = soft && !limb;
       const show = on && this.hitMarks && seg.attached && seg.cutY === null && !sv.armor?.visible;
       let bone = this.skeleton.get(id);
-      if (show && !bone) {
-        bone = new THREE.Mesh(limbBones(id, seg.def.boneLen, seg.def.hitR),
+      if (show && !bone && !tissue) {
+        bone = new THREE.Mesh(limb ? limbBones(id, seg.def.boneLen, seg.def.hitR) : trunkLayer(id, false),
           new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.53 }));
         this.skeleton.set(id, bone);
         sv.group.add(bone);
       }
-      if (bone) bone.visible = show;
+      if (bone) bone.visible = show && !tissue;
+      let organic = this.organs.get(id);
+      if (show && tissue && !organic) {
+        organic = new THREE.Mesh(trunkLayer(id, true),
+          new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.28 }));
+        this.organs.set(id, organic);
+        sv.group.add(organic);
+      }
+      if (organic) organic.visible = show && tissue;
       sv.mesh.visible = !show;
       const stain = this.stains.get(id);
       if (stain) stain.visible = !show && this.hitMarks;
@@ -237,6 +250,12 @@ export class FighterView {
   }
 
   private showBreak(cap: THREE.Mesh, id: SegId, r: number, distal: boolean, host = id) {
+    if (id === 'lumbar') {
+      cap.position.y = distal ? -0.096 : 0.104;
+      this.stumps.set(cap, { plain: cap.geometry, open: waistSection(distal) });
+      this.selectCap(cap);
+      return;
+    }
     if (!/^(upperArm|foreArm|hand|thigh|shin|foot)/.test(id)) return;
     const rim = cap.geometry.attributes.position;
     for (let i = 0; i < rim.count; i++) r = Math.max(r, Math.hypot(rim.getX(i), rim.getZ(i)) * 0.955);
@@ -319,7 +338,7 @@ export class FighterView {
     // Глубокие прорубы открывают оболочку. Лёгкие следы по-прежнему меняют только рельеф.
     const light = wounds.filter(w => !w.deep);
     const skin = light.length ? carveSurface(base, light, this.hitMarks) : base;
-    const parts = excise(skin, holes);
+    const parts = excise(skin, holes, this.hitMarks);
     if (skin !== base) skin.dispose();
     mesh.geometry = parts.shell;
     const lining = new THREE.Mesh(parts.lining, new THREE.MeshStandardMaterial({

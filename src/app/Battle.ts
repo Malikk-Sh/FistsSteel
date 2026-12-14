@@ -464,7 +464,7 @@ export class Battle {
     const alpha = this.paused || this.stepMode || this.hitstop > 0 ? 1 : Math.min(1, this.acc / DT);
     if (this.anatomy) {
       this.anatomy.frame(this.renderer.rig, realDt);
-      for (const f of this.sim.fighters) this.renderer.fighterView(f.id)?.inspectBones(this.anatomy.inspecting(f.id));
+      for (const f of this.sim.fighters) this.renderer.fighterView(f.id)?.inspectBones(this.anatomy.inspecting(f.id), this.anatomy.soft);
     }
     else this.updateCamera(realDt);
     this.renderer.render(alpha, this.paused ? 0 : realDt, this.sim.time);

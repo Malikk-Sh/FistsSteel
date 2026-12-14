@@ -291,8 +291,13 @@ export class GameRenderer {
               const anchor = fv.segs.get(e.seg)?.group;
               if (this.hitMarks && !e.armored && local && anchor) {
                 const volume = deep ? 0.42 + e.mark.depth * 0.56 : 0.08 + e.mark.depth;
-                if (deep && e.dmg === 'cut' && e.heavy && /[LR]$/.test(e.seg)) {
-                  this.wounds.fragments.burst(e.pos, e.pass, e.intensity, fv.exposed(e.seg));
+                if (deep && e.dmg === 'cut' && e.seg !== 'head') {
+                  if (e.heavy) this.wounds.fragments.burst(e.pos, e.pass, e.intensity,
+                    e.seg === 'chest' || fv.exposed(e.seg), e.seg === 'lumbar');
+                  if (e.seg === 'lumbar') {
+                    this.wounds.viscera.attach(e.fighter, anchor, local, e.mark.ln,
+                      [anchor, fv.segs.get('pelvis')!.group, fv.segs.get('chest')!.group]);
+                  }
                 }
                 this.wounds.spray(anchor, local, e.mark.ln, e.pass, volume, false, e.fighter);
               }
@@ -336,6 +341,13 @@ export class GameRenderer {
                 if (end) this.wounds.spray(end.group, local.clone().sub(end.piece.offset), new THREE.Vector3(0, 1, 0), e.dir, power * 0.85, true);
               } else {
                 const end = fv?.segs.get(e.seg)?.group;
+                if (end && e.seg === 'lumbar') {
+                  this.wounds.fragments.burst(e.pos, e.dir, power, true, true);
+                  const chains = this.wounds.viscera;
+                  chains.forget(e.fighter);
+                  chains.attach(e.fighter, anchor, new THREE.Vector3(0.035, 0.117, 0.049), normal, [anchor]);
+                  chains.attach(e.fighter, end, new THREE.Vector3(-0.042, -0.105, 0.044), seg.anchorSelf.clone().normalize(), [end]);
+                }
                 if (end) this.wounds.spray(end, seg.anchorSelf, seg.anchorSelf.clone().normalize(), e.dir, power * 0.85, true);
               }
               this.transfer(e.by, 1);
@@ -414,7 +426,13 @@ export class GameRenderer {
     this.particles.update(dt);
     if (this.hitMarks) this.wounds.update(dt);
     this.impacts.update(dt);
+    // У крупного плана снизу площадка не должна закрывать обратный торец.
+    const underneath = this.rig.camera.position.y < 0;
+    const light = this.hemi.intensity;
+    if (this.arena) this.arena.visible = !underneath;
+    if (underneath) this.hemi.intensity *= 2.4;
     this.renderer.render(this.scene, this.rig.camera);
+    this.hemi.intensity = light;
   }
 
   dispose(): void {

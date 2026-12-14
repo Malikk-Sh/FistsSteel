@@ -6,7 +6,7 @@ export class Fragments {
   readonly mesh = new T.InstancedMesh(new T.DodecahedronGeometry(1),
     new T.MeshStandardMaterial({ roughness: 0.33, flatShading: true }), STUMP.fragments);
   private parts = Array.from({ length: STUMP.fragments }, () => ({
-    p: new T.Vector3(), v: new T.Vector3(), size: 0, chip: false, tilt: 0, moving: false,
+    p: new T.Vector3(), v: new T.Vector3(), size: 0, organ: false, chip: false, tilt: 0, moving: false,
   }));
   private cursor = 0;
   private tmp = new T.Object3D();
@@ -17,19 +17,20 @@ export class Fragments {
     this.mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
   }
 
-  burst(p: T.Vector3, dir: T.Vector3, power: number, bone: boolean) {
+  burst(p: T.Vector3, dir: T.Vector3, power: number, bone: boolean, viscera = false) {
     const count = Math.min(4, Math.max(1, Math.round(power * 3)));
     for (let i = 0; i < count; i++) {
       const index = this.cursor++ % STUMP.fragments;
       const f = this.parts[index];
       f.p.copy(p);
-      f.chip = bone && i % 2 === 0;
+      f.organ = viscera && i === count - 1;
+      f.chip = !f.organ && bone && i % 2 === 0;
       f.v.set(Math.random() - 0.5, 0.22 + Math.random(), Math.random() - 0.5)
         .addScaledVector(dir, 0.72).normalize().multiplyScalar(1.2 + Math.random() * 1.55);
       f.tilt = Math.random() * 6;
-      f.size = f.chip ? 0.009 : 0.014 + Math.random() * 0.012;
+      f.size = f.organ ? 0.041 : f.chip ? 0.009 : 0.014 + Math.random() * 0.012;
       f.moving = true;
-      this.mesh.setColorAt(index, new T.Color(f.chip ? 0xffecbf : i % 2 ? 0xaa152c : 0x650d24));
+      this.mesh.setColorAt(index, new T.Color(f.organ ? 0x791632 : f.chip ? 0xffecbf : i % 2 ? 0xaa152c : 0x650d24));
     }
     this.mesh.count = Math.min(STUMP.fragments, this.cursor);
     this.mesh.instanceColor!.needsUpdate = true;
