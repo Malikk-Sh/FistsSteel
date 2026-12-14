@@ -136,7 +136,9 @@ it('Подвижные петли следуют за звеном, касают
   }
   const geo = (g.root.children[0] as Mesh).geometry;
   const pos = geo.attributes.position;
-  expect(pos.count).toBe(VISCERA.points * VISCERA.sides);
+  expect(VISCERA.points).toBe(18);
+  expect(VISCERA.samples).toBeGreaterThan(VISCERA.points);
+  expect(pos.count).toBe(VISCERA.samples * VISCERA.sides);
   expect(pos.array.every(Number.isFinite)).toBe(true);
   expect(geo.attributes.normal.array.every(Number.isFinite)).toBe(true);
   expect(Math.abs(pos.getX(0) - joint.position.x)).toBeLessThan(0.025);

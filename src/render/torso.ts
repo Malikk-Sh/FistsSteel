@@ -72,19 +72,25 @@ function bones(g: Tissue, id: SegId, holes: Opening[]) {
 function loops(g: Tissue, y: number, depth: number, rows: number) {
   for (let j = 0; j < rows; j++) {
     let last: V | undefined;
-    for (let i = 0; i <= 8; i++) {
+    for (let i = 0; i <= 8; i += 0.5) {
       const a = 0.78 * i + j * 1.9;
       const p = new V((i - 4) * 0.019, y - j * 0.027 + Math.sin(a * 1.6) * 0.012, depth + 0.015 * Math.cos(a));
-      if (last) g.tube(last, p, 0.015, j % 2 ? 0xd84d54 : 0xf38571, 0.014);
+      if (last) g.tube(last, p, 0.015 + Math.sin(a*4)*0.002, j % 2 ? 0xd84d54 : 0xf38571, 0.014,5);
       last = p;
     }
   }
 }
 
 function organs(g: Tissue, id: SegId) {
+  const first = g.count;
   if (id === 'chest') {
     for (const s of [-1, 1]) {
-      g.oval(new V(s * 0.077, 0.021, 0.012), 0.064, 0.103, 0.058, pink, s * 0.12, 10);
+      g.oval(new V(s * 0.077, 0.021, 0.012), 0.061 - s * 0.004, 0.103, 0.058, pink, s * 0.12, 12);
+      for (let j=0; j<4; j++) {
+        const branch = new V(s*0.052,0.042-j*0.016,0.068);
+        g.tube(branch,new V(s*(0.092+j*0.004),0.076-j*0.033,0.064),0.003,0x972542,0.0007,4);
+        g.tube(branch,new V(s*0.079,0.062-j*0.027,0.071),0.0016,0xf5a07c,0.0006,4);
+      }
       g.oval(new V(s * 0.076, -0.044, 0.018), 0.059, 0.054, 0.051, 0xba3b4a, -s * 0.21);
       g.tube(new V(0, 0.062, 0.029), new V(s * 0.062, 0.021, 0.057), 0.01, 0x963340, 0.006);
     }
@@ -108,6 +114,7 @@ function organs(g: Tissue, id: SegId) {
     g.tube(new V(-0.066, -0.064, 0.022), new V(-0.054, -0.084, 0.023), 0.016, 0xcf5050);
     g.tube(new V(0.006, 0.077, 0.019), new V(0.059, 0.035, 0.041), 0.015, 0xd9715b);
   } else loops(g, 0.046, 0.024, 3);
+  g.softSince(first);
 }
 
 export function trunkLayer(id: SegId, soft: boolean) {

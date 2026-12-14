@@ -309,10 +309,12 @@ export class GameRenderer {
                 }
                 if (deep && e.dmg === 'cut' && e.seg !== 'head') {
                   if (e.heavy) this.wounds.fragments.burst(e.pos, e.pass, e.intensity,
-                    e.seg === 'chest' || fv.exposed(e.seg), e.seg === 'lumbar');
+                    e.seg === 'chest' || fv.exposed(e.seg), e.seg === 'lumbar' && e.intensity > 1.14 && Math.random() < 0.28);
                   if (e.seg === 'lumbar') {
                     this.wounds.viscera.attach(e.fighter, anchor, local, e.mark.ln,
-                      [anchor, fv.segs.get('pelvis')!.group, fv.segs.get('chest')!.group]);
+                      [anchor, fv.segs.get('pelvis')!.group, fv.segs.get('chest')!.group,
+                        fv.segs.get('thighL')!.group, fv.segs.get('thighR')!.group,
+                        fv.segs.get('shinL')!.group, fv.segs.get('shinR')!.group]);
                   }
                 }
                 const flow = _b.copy(e.pass).addScaledVector(e.normal, 0.24).normalize();
@@ -369,7 +371,7 @@ export class GameRenderer {
               } else {
                 const end = fv?.segs.get(e.seg)?.group;
                 if (end && e.seg === 'lumbar') {
-                  this.wounds.fragments.burst(e.pos, e.dir, power, true, true);
+                  this.wounds.fragments.burst(e.pos, e.dir, power, true, power > 1.08);
                   const chains = this.wounds.viscera;
                   chains.forget(e.fighter);
                   chains.attach(e.fighter, anchor, new THREE.Vector3(0.035, 0.117, 0.049), normal, [anchor]);

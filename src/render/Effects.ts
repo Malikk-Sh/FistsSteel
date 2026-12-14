@@ -378,7 +378,7 @@ export class WoundFX {
   }
 
   quality(q: 'high' | 'low') {
-    this.low = q === 'low';
+    this.low = this.viscera.low = q === 'low';
     this.floor?.quality(q);
   }
 
