@@ -106,7 +106,7 @@ export function buildItemMesh(p: ItemProfile, quality: 'high' | 'low'): ItemMesh
 }
 
 /** Неровный потёк вдоль обеих граней. Геометрия создаётся при первом контакте. */
-export function wetBlade(group: THREE.Group, p: ItemProfile, amount: number) {
+export function wetBlade(group: THREE.Group, p: ItemProfile, amount: number, at?: THREE.Vector3) {
   const end = p.reach / (p.lengthScale ?? 1);
   let layer = group.getObjectByName('blade-stain') as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> | undefined;
   if (!layer) {
@@ -129,11 +129,21 @@ export function wetBlade(group: THREE.Group, p: ItemProfile, amount: number) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
     geo.computeVertexNormals();
-    layer = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0x8e1220, side: THREE.DoubleSide,
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(pts.length / 3 * 4),4));
+    layer = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, depthWrite: false, color: 0xffffff, side: THREE.DoubleSide,
       transparent: true, opacity: 0, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1 }));
     layer.name = 'blade-stain';
     group.add(layer);
   }
+  const y = THREE.MathUtils.clamp(at ? group.worldToLocal(at.clone()).y : end * 0.73, 0.14, end);
+  const { position, color } = layer.geometry.attributes;
+  for (let i = 0; i < position.count; i += 6) {
+    const d = Math.abs(position.getY(i) - y);
+    const wet = Math.max(0, 1 - d / (0.18 + amount * 0.34)) * (0.43 + 0.62 * Math.random());
+    const alpha = Math.min(1, color.getW(i) + wet + (Math.random() < 0.1 ? 0.43 : 0));
+    for (let j=i; j<i+6; j++) color.setXYZW(j, 0.134 + 0.29*wet, 0.004, 0.012, alpha);
+  }
+  color.needsUpdate = true;
   layer.visible = true;
   layer.material.opacity = Math.min(1, layer.material.opacity + amount);
   return end;

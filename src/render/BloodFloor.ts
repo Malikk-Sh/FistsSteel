@@ -9,6 +9,8 @@ export const BLOOD = {
 export class BloodFloor {
   readonly plane: T.Mesh<T.PlaneGeometry, T.MeshBasicMaterial>;
   private ctx: CanvasRenderingContext2D;
+  private drying = 0;
+  private sinceDry = 0;
   private dirty = false;
   private elapsed = BLOOD.interval as number;
   private readonly pools: { x: number; z: number; r: number }[] = [];
@@ -57,6 +59,17 @@ export class BloodFloor {
 
   flush(dt: number) {
     this.elapsed += dt;
+    this.sinceDry += dt;
+    if (this.drying > 0 && this.sinceDry >= 3) {
+      this.ctx.save();
+      this.ctx.globalCompositeOperation = 'source-atop';
+      this.ctx.fillStyle = '#3516082b';
+      this.ctx.fillRect(-this.span, -this.span, this.span * 2, this.span * 2);
+      this.ctx.restore();
+      this.dirty = true;
+      this.sinceDry = 0;
+      this.drying--;
+    }
     if (!this.dirty || this.elapsed + 1e-8 < BLOOD.interval) return;
     this.plane.material.map!.needsUpdate = true;
     this.plane.visible = true;
@@ -71,6 +84,7 @@ export class BloodFloor {
     c.ellipse(x, z, a, b, angle, 0, 2 * Math.PI);
     c.fill();
     this.dirty = true;
+    this.drying = 9;
   }
 
   splatter(p: T.Vector3, dir: T.Vector3, power: number) {
@@ -101,11 +115,26 @@ export class BloodFloor {
       this.pools.push(patch = { x, z, r });
     }
     patch.r = Math.max(patch.r, r);
+    // Соединяем перекрывающиеся пятна широкой мокрой перемычкой.
+    for (const other of this.pools) {
+      if (other === patch) continue;
+      const d = Math.hypot(x - other.x, z - other.z);
+      if (d < (other.r + r) * 1.07) this.oval((x + other.x)/2, (z + other.z)/2,
+        d * 0.58, Math.min(r, other.r) * 0.46, Math.atan2(other.z-z,other.x-x), '#640d18');
+    }
     const c = this.ctx;
     c.save();
     c.translate(x, z);
     c.rotate(seed);
     c.scale(1, 0.8);
+    for (let i = 0; i < 7; i++) {
+      const t = i * 0.898 + seed;
+      const size = r * (0.17 + 0.085 * Math.sin(i * 35 + seed));
+      const x = r * 0.87 * Math.cos(t), y = r * 0.87 * Math.sin(t);
+      this.oval(x, y, size, size * 0.44, t, '#780e1b');
+      this.oval(x*1.14, y*1.14, size*0.71, size*0.18, t+0.52, '#720c1b');
+      this.oval(x*1.47, y*1.47, r*0.034, r*0.026, t, '#8a1121');
+    }
     c.beginPath();
     for (let i = 0; i <= 56; i++) {
       const a = i * Math.PI / 28;
@@ -137,12 +166,25 @@ export class BloodFloor {
     c.restore();
   }
 
-  trace(a: T.Vector3, b: T.Vector3) {
+  contact(p: T.Vector3, yaw: number, palm: boolean) {
+    this.ctx.save();
+    this.ctx.translate(p.x, p.z);
+    this.ctx.rotate(-yaw);
+    this.oval(0, 0, palm ? 0.043 : 0.06, 0.054, 0, '#71111bb8');
+    if (palm) for (let i = -2; i <= 2; i++) {
+      this.oval(i*0.019, 0.06 - i*i*0.005, 0.008, 0.04 - i*i*0.005, -i*0.13, '#720e19ac');
+    }
+    this.ctx.restore();
+  }
+
+  trace(a: T.Vector3, b: T.Vector3, alpha = 1, scale = 1) {
     const c = this.ctx;
     c.save();
     c.translate(a.x, a.z);
     c.rotate(Math.atan2(b.z - a.z, b.x - a.x));
     const d = Math.hypot(b.x - a.x, b.z - a.z);
+    c.globalAlpha = alpha;
+    c.scale(1, scale);
     this.oval(d / 2, 0, d * 0.55 + 0.065, 0.11, 0, '#6c0b1975');
     for (const z of [-0.13, -0.05, 0.08, 0.12]) this.oval(d / 2, z, d * 0.6 + 0.04, 0.008 + Math.random() * 0.018, 0, '#6d0f1bb3');
     c.restore();
@@ -151,7 +193,7 @@ export class BloodFloor {
   clear() {
     this.ctx.clearRect(-this.span, -this.span, this.span * 2, this.span * 2);
     this.plane.visible = this.dirty = false;
-    this.pools.length = 0;
+    this.pools.length = this.drying = this.sinceDry = 0;
   }
 
   dispose() {

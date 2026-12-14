@@ -108,6 +108,7 @@ export class GameRenderer {
       });
       this.scene.remove(this.arena);
     }
+    this.wounds.radius = radius;
     this.arenaId = id;
     if (this.renderer instanceof CanvasRenderer) {
       this.renderer.setArena(id, radius);
@@ -115,6 +116,7 @@ export class GameRenderer {
     }
     this.arena = buildArena(id, radius);
     this.scene.add(this.arena);
+    this.wounds.fence = this.arena.getObjectByName('blood-boundary');
     const th = ARENA_THEMES[id];
     this.scene.background = new THREE.Color(th.background);
     this.scene.fog = new THREE.Fog(th.fog[0], th.fog[1], th.fog[2]);
@@ -245,7 +247,15 @@ export class GameRenderer {
    * Реакция на события симуляции. Каждый эффект привязан к точке и направлению контакта
    * и остаётся локальным: искра встречи, тёмный контур попадания, пыль, тряска по настройке.
    */
-  private transfer(id: number, power: number) {
+  private transfer(id: number, power: number, at: THREE.Vector3, dir: THREE.Vector3, victim: number) {
+    for (const [other, v] of this.fighters) {
+      if (other === victim) continue;
+      const delta = _a.subVectors(v.segs.get('chest')!.group.position, at);
+      const distance = delta.length();
+      const exposure = delta.normalize().dot(dir);
+      if (distance > 2.15 || (other !== id && exposure < 0.39)) continue;
+      v.spatter(power * (1 - 0.38 * distance) * (other === id ? 0.89 : exposure), at);
+    }
     const source = this.fighters.get(id);
     if (!source) return;
     const hand = source.fighter.caps.weaponHand;
@@ -253,9 +263,8 @@ export class GameRenderer {
     if (!item || item.profile.damage !== 'cut') return;
     const view = this.items.get(item.id);
     if (!view) return;
-    const tip = wetBlade(view.group, item.profile, power);
+    const tip = wetBlade(view.group, item.profile, power, at);
     this.wounds.stainBlade(view.group, tip);
-    source.spatter(power);
   }
 
   handleEvents(events: SimEvent[], fatal = false): void {
@@ -287,12 +296,14 @@ export class GameRenderer {
           if (e.cut === 'mark' || e.cut === 'deep') {
             const deep = e.cut === 'deep';
             fv?.flash(e.seg, deep ? Math.min(0.8, 0.4 + e.intensity * 0.25 + impact * 0.15) : 0.24);
-            if (this.hitMarks && !e.armored && e.dmg === 'cut') this.transfer(e.by, deep ? 0.88 : 0.25);
+            if (this.hitMarks && !e.armored && e.dmg === 'cut') this.transfer(e.by, deep ? 0.88 : 0.25, e.pos, e.pass, e.fighter);
             if (fv && e.mark) {
               const local = fv.addMark(e.seg, e.mark, e.cut, e.armored);
               const anchor = fv.segs.get(e.seg)?.group;
               if (this.hitMarks && !e.armored && local && anchor) {
-                const volume = deep ? 0.42 + e.mark.depth * 0.56 : 0.08 + e.mark.depth;
+                const volume = Math.min(1.2, (deep ? 0.4 + e.mark.depth * 0.58 : 0.05 + e.mark.depth * 0.53)
+                  * (0.72 + Math.min(0.52, e.intensity * 0.3)));
+                this.wounds.runoff.start(anchor, local, e.mark.ln, volume, e.fighter, fv.runoffSurface(e.seg));
                 if (deep && e.dmg === 'cut' && e.seg === 'head' && e.mark.ln.z > 0.45) {
                   this.wounds.fragments.burst(e.pos, e.pass, 1, true, false, true);
                 }
@@ -304,7 +315,8 @@ export class GameRenderer {
                       [anchor, fv.segs.get('pelvis')!.group, fv.segs.get('chest')!.group]);
                   }
                 }
-                this.wounds.spray(anchor, local, e.mark.ln, e.pass, volume, false, e.fighter);
+                const flow = _b.copy(e.pass).addScaledVector(e.normal, 0.24).normalize();
+                this.wounds.spray(anchor, local, e.mark.ln, flow, volume, false, e.fighter);
               }
             }
             if (e.armored || !this.hitMarks) {
@@ -337,7 +349,7 @@ export class GameRenderer {
               const anchor = fv.segs.get('head')!.group;
               this.wounds.fragments.burst(e.pos, e.dir, e.intensity, true, loose, true);
               this.wounds.spray(anchor, new THREE.Vector3(0, e.crown.height, 0), e.crown.normal, e.dir, 1.1, true, e.fighter);
-              this.transfer(e.by, 1);
+              this.transfer(e.by, 1, e.pos, e.dir, e.fighter);
             }
           } else if (this.hitMarks) {
             if (e.plane) fv?.cutAngle(e.seg, e.plane);
@@ -349,10 +361,11 @@ export class GameRenderer {
               const normal = e.mid ? new THREE.Vector3(0, -1, 0) : local.clone().normalize();
               const power = Math.min(1.25, 0.82 + e.intensity * 0.3);
               if (/[LR]$/.test(e.seg)) this.wounds.fragments.burst(e.pos, e.dir, power, true);
-              this.wounds.spray(anchor, local, normal, e.dir, power, true, e.fighter);
+
               if (e.mid) {
                 const end = fv?.distalAnchor(e.seg);
-                if (end) this.wounds.spray(end.group, local.clone().sub(end.piece.offset), new THREE.Vector3(0, 1, 0), e.dir, power * 0.85, true);
+                if (end) this.wounds.split(anchor, end.group, local.y, end.piece.offset);
+                if (end) this.wounds.spray(end.group, local.clone().sub(end.piece.offset), new THREE.Vector3(0, 1, 0), e.dir, power * 0.85, true, e.fighter);
               } else {
                 const end = fv?.segs.get(e.seg)?.group;
                 if (end && e.seg === 'lumbar') {
@@ -362,9 +375,10 @@ export class GameRenderer {
                   chains.attach(e.fighter, anchor, new THREE.Vector3(0.035, 0.117, 0.049), normal, [anchor]);
                   chains.attach(e.fighter, end, new THREE.Vector3(-0.042, -0.105, 0.044), seg.anchorSelf.clone().normalize(), [end]);
                 }
-                if (end) this.wounds.spray(end, seg.anchorSelf, seg.anchorSelf.clone().normalize(), e.dir, power * 0.85, true);
+                if (end) this.wounds.spray(end, seg.anchorSelf, seg.anchorSelf.clone().normalize(), e.dir, power * 0.85, true, e.fighter);
               }
-              this.transfer(e.by, 1);
+              this.wounds.spray(anchor, local, normal, e.dir, power, true, e.fighter);
+              this.transfer(e.by, 1, e.pos, e.dir, e.fighter);
             }
           } else this.particles.burst(e.pos, 7, 0xe6dccb, 2.5, { size: 0.04, life: 0.26, gravity: 8, dir: e.dir });
           this.impacts.spawn(e.pos, this.screenAngle(e.pos, e.dir), 'hit', 0.85);
@@ -372,6 +386,7 @@ export class GameRenderer {
           break;
         }
         case 'fall':
+          if (this.hitMarks) this.wounds.landing(e.pos);
           this.particles.burst(e.pos, 10, 0xcdbfa6, 1.2, { size: 0.12, life: 0.7, gravity: 0.5, drag: 2.5, up: 0.2 });
           break;
         case 'armorBreak':
@@ -381,6 +396,7 @@ export class GameRenderer {
           this.particles.burst(e.pos, 10, 0xffe0a0, 3, { size: 0.05, life: 0.35, gravity: 8, dir: e.dir });
           break;
         case 'itemFloor':
+          if (this.hitMarks) this.wounds.landing(e.pos, this.items.get(e.item)?.group);
           this.particles.burst(e.pos, 6, 0xffe6b0, 1.6 + e.intensity, { size: 0.035, life: 0.25, gravity: 8, up: 0.8 });
           this.particles.burst(e.pos, 6, 0xcdbfa6, 0.8, { size: 0.1, life: 0.6, gravity: 0.4, drag: 3, up: 0.2 });
           break;
@@ -410,6 +426,12 @@ export class GameRenderer {
         const f = fv.fighter;
         if (this.hitMarks) {
           this.wounds.track(f.id, f.pelvisPos(), f.motor.mode === 'crawl');
+          for (const [id, sv] of fv.segs) {
+            if (!f.rag.seg[id].attached) this.wounds.contact(f.id, sv.group, 'part');
+            else if (id === 'handL' || id === 'handR') this.wounds.contact(f.id, sv.group, 'palm', f.motor.heading);
+            else if (id === 'shinL' || id === 'shinR') this.wounds.contact(f.id, sv.group, 'knee', f.motor.heading);
+          }
+          for (const pv of fv.pieceViews) this.wounds.contact(f.id, pv.group, 'part');
           const { footL, footR } = f.rag.seg;
           if (footL.attached) this.wounds.touchFloor(f.id, footL.cache.pos);
           if (footR.attached) this.wounds.touchFloor(f.id, footR.cache.pos);

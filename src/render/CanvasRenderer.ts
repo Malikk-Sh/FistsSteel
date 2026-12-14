@@ -140,7 +140,9 @@ export class CanvasRenderer {
       const red = 255 * Math.sqrt(base.r * lum * (color?.getX(ia) ?? 1) + (flash?.r ?? 0));
       const green = 255 * Math.sqrt(base.g * lum * (color?.getY(ia) ?? 1) + (flash?.g ?? 0));
       const blue = 255 * Math.sqrt(base.b * lum * (color?.getZ(ia) ?? 1) + (flash?.b ?? 0));
-      const opacity = alpha ? 50 * (alpha.getX(ia) + alpha.getX(ib) + alpha.getX(ic)) : 255 * mat.opacity;
+      const rgba = color?.itemSize === 4 ? color.getW(ia) : 1;
+      if (rgba <= 0.01) continue;
+      const opacity = alpha ? 50 * (alpha.getX(ia) + alpha.getX(ib) + alpha.getX(ic)) : 255 * mat.opacity * rgba;
       for (let y = y0; y <= y1; y++) {
         for (let x = x0; x <= x1; x++) {
           const p = ((x - a.x) * t - (y - a.y) * s) / area;

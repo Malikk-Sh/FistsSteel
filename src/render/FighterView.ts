@@ -141,7 +141,7 @@ export class FighterView {
   private readonly probes = new Map<THREE.BufferGeometry, THREE.Mesh>();
   private readonly probeMat = new THREE.MeshBasicMaterial({ side: THREE.FrontSide });
   /** Обломки разрезов внутри звеньев: группа следует за телом обломка, внутренняя — в системе звена. */
-  private readonly pieceViews: { piece: Piece; group: THREE.Group }[] = [];
+  readonly pieceViews: { piece: Piece; group: THREE.Group }[] = [];
   /** Материалы заглушек срезов внутри звеньев (цвет зависит от настройки следов). */
   private readonly midCapMats: THREE.MeshStandardMaterial[] = [];
 
@@ -231,18 +231,24 @@ export class FighterView {
   // Обратные брызги на поверхности ткани и лица. Один пакет треугольников на зону.
   private readonly stains = new Map<SegId, THREE.Mesh>();
 
-  spatter(power: number) {
-    for (const id of ['head', 'chest', 'upperArmR', 'upperArmL'] as const) {
+  runoffSurface(id: SegId) {
+    return (p: THREE.Vector3, normal: THREE.Vector3, out: THREE.Vector3, outN: THREE.Vector3) =>
+      this.project(id, p, normal, false, out, outN);
+  }
+
+  spatter(power: number, at?: THREE.Vector3) {
+    for (const id of ['head', 'chest', 'upperArmR', 'upperArmL', 'handR', 'handL'] as const) {
       const sv = this.segs.get(id);
       if (!sv || (id === 'head' && this.crown) || !this.fighter.rag.seg[id].attached || sv.armor?.visible) continue;
       const prev = this.stains.get(id);
       const points: number[] = [];
       const head = id === 'head', width = head ? 0.075 : id === 'chest' ? 0.17 : 0.041;
-      const count = Math.ceil(power * (head ? 11 : 19));
+      const toward = at ? sv.group.worldToLocal(at.clone()).normalize() : new THREE.Vector3(0,0,1);
+      const count = Math.ceil(power * (head ? 11 : 15));
       for (let n = 0; n < count; n++) {
         const x = width * (Math.random() * 2 - 1);
         const y = (Math.random() * 2 - 1) * (head ? 0.065 : 0.103);
-        this.ray.set(new THREE.Vector3(x, y, 0.4), new THREE.Vector3(0, 0, -1));
+        this.ray.set(new THREE.Vector3(x, y, 0).projectOnPlane(toward).addScaledVector(toward,0.4), toward.clone().negate());
         this.ray.far = 0.52;
         const hit = this.ray.intersectObject(this.probe(this.originals.get(sv.mesh) ?? sv.mesh.geometry), false)[0];
         if (!hit?.face) continue;

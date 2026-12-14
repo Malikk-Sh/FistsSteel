@@ -142,9 +142,12 @@ export function buildArena(id: ArenaId, radius: number): THREE.Group {
     }
   }
   const fm = new THREE.Mesh(fence.build(), mat);
+  const boundary = new THREE.Group();
+  boundary.name = 'blood-boundary';
   fm.castShadow = true;
   fm.receiveShadow = true;
-  g.add(fm);
+  g.add(boundary);
+  boundary.add(fm);
 
   // декор за оградой
   const deco = new PartBuilder();
@@ -214,7 +217,7 @@ export function buildArena(id: ArenaId, radius: number): THREE.Group {
   const dm = new THREE.Mesh(deco.build(), mat);
   dm.castShadow = true;
   dm.receiveShadow = true;
-  g.add(dm);
+  boundary.add(dm);
 
   if (id === 'foundry') {
     // светящиеся печи
