@@ -69,3 +69,19 @@ it('частичное отделение требует явного согла
   expect(f.partial).toBeNull();
   sim.dispose();
 });
+
+import { FighterView } from '../src/render/FighterView';
+import { Texture } from 'three';
+it('косметическая реакция не меняет позу модели в симуляции и замирает на паузе',async () => {
+  await ready();
+  const sim=newSim(), f=sim.addFighter(heroSpec(),new Vector3(),0,0,true);
+  sim.tick();
+  const view=new FighterView(f,new Texture()), before=f.rag.seg.chest.cache.rot.clone();
+  view.flash('chest',1); view.sync(1,0.1);
+  const posed=view.segs.get('chest')!.group.quaternion.clone();
+  expect(posed.equals(before)).toBe(false);
+  view.sync(1,0);
+  expect(view.segs.get('chest')!.group.quaternion.equals(posed)).toBe(true);
+  expect(f.rag.seg.chest.cache.rot.equals(before)).toBe(true);
+  view.dispose(); sim.dispose();
+});

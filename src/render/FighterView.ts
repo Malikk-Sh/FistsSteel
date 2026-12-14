@@ -683,7 +683,74 @@ export class FighterView {
     this.remember(mv);
   }
 
+  private hitZone: SegId = 'chest';
+  private recoil = 0;
+  private sinceHit = 20;
+  private breath = 0;
+  private brace = 0;
+
+  /** Накладываем реакцию на заново интерполированную позу. Кэши Rapier не меняются. */
+  private react(dt: number) {
+    const f = this.fighter, mode = f.motor.mode;
+    this.sinceHit += dt;
+    this.breath += dt;
+    const active = f.status === 'active' && !f.headOutcome;
+    const standing = active && mode === 'stand';
+    const chest = this.segs.get('chest')!.group;
+    const injured = this.segs.get(this.hitZone)!.group;
+    const t = this.sinceHit;
+    const k = this.recoil * Math.exp(-t*4.8);
+    if (f.rag.seg[this.hitZone].attached && t < 1.2 && /[LR]$/.test(this.hitZone)) {
+      const side = this.hitZone.endsWith('L') ? 'L' : 'R';
+      if (!/Arm|hand/.test(this.hitZone) || (!f.hands[side] && f.arms.supportHand() !== side)) {
+        injured.rotateZ(Math.sin(53*t)*0.064*k);
+      }
+    }
+    const fall = active && mode === 'fallen' && chest.position.y > 0.22;
+    this.brace += ((fall ? 1 : 0) - this.brace) * (1-Math.exp(-dt*12));
+    if (!active || !f.rag.seg.chest.attached) return;
+    if (standing) {
+      const sign = this.hitZone.endsWith('L') ? -1 : 1;
+      const stagger = Math.sin(t*13)*k;
+      const impaired = (side: 'L'|'R') => !f.legOk(side) || f.rag.seg[side === 'L' ? 'thighL':'thighR'].actuator !== 'ok';
+      const limp = Number(impaired('L'))-Number(impaired('R'));
+      const stride = Math.sin(this.breath * 9) * Math.min(1,f.motor.moveVel.length());
+      chest.rotateZ(sign*stagger*0.066 + limp * (0.036 + stride*0.046));
+      chest.rotateX(0.19*stagger + Math.sin(this.breath*5.7)*0.024*this.recoil*Math.exp(-t*0.33));
+    }
+    if (!this.fine || mode === 'getup' || mode === 'crawl' || mode === 'down') return;
+    const guard = standing ? Math.min(1,t*12)*Math.exp(-t*2.7)*this.recoil : 0;
+    const amount = Math.max(guard, this.brace) * 0.62;
+    if (amount < 0.015 || (!fall && !standing)) return;
+    const first = this.hitZone.endsWith('L') ? 'R' : 'L';
+    const free = (s: 'L'|'R') => !f.hands[s] && f.arms.supportHand()!==s && f.armOk(s)
+      && !f.partial?.seg.endsWith(s) && !f.intent.attack;
+    const side = free(first) ? first : first === 'L' ? 'R' : 'L';
+    if (!free(side)) return;
+    const [ua,fa,hd] = ARM_CHAIN[side], sk = f.sk;
+    shoulder.copy(f.rag.seg[ua].anchorParent).applyQuaternion(chest.quaternion).add(chest.position);
+    if (fall) {
+      palm.set(0.1*sideSign(side),0,0.22).applyQuaternion(chest.quaternion).add(shoulder);
+      palm.y = 0.06;
+    } else {
+      palm.set(sideSign(side)*0.044,0,0.144).applyQuaternion(chest.quaternion)
+        .add(f.rag.seg[this.hitZone].attached ? injured.position : chest.position);
+    }
+    palm.sub(shoulder).clampLength(0.16,sk.armLen+sk.handOffset-0.01).add(shoulder);
+    solveGripArm(shoulder,palm,chest.quaternion,sideSign(side),sk.upperArmLen,sk.foreArmLen,sk.handOffset,gripIK);
+    const arm = this.segs.get(ua)!.group, fore = this.segs.get(fa)!.group, hand = this.segs.get(hd)!.group;
+    arm.position.lerp(_a.lerpVectors(shoulder,gripIK.mid,0.5),amount);
+    arm.quaternion.slerp(gripIK.upper,amount);
+    fore.position.lerp(_a.lerpVectors(gripIK.mid,gripIK.end,0.43),amount);
+    fore.quaternion.slerp(gripIK.lower,amount);
+    hand.position.lerp(gripIK.end,amount);
+    hand.quaternion.slerp(gripIK.lower,amount);
+  }
+
   flash(id: SegId, k = 1): void {
+    if (this.sinceHit > 0.075 || this.recoil <= k) {
+      this.hitZone = id; this.sinceHit = 0; this.recoil = k;
+    }
     const sv = this.segs.get(id);
     if (sv) sv.flash = Math.max(sv.flash, k);
   }
@@ -705,6 +772,7 @@ export class FighterView {
     _q.copy(c.prevRot).slerp(c.rot, alpha);
     hiltAxis.set(0, 1, 0).applyQuaternion(_q);
     for (const side of [main, support]) {
+      if (f.partial?.seg.endsWith(side)) continue;
       const [ua, fa, hd] = ARM_CHAIN[side];
       const upper = this.segs.get(ua)!.group;
       const lower = this.segs.get(fa)!.group;
@@ -809,6 +877,7 @@ export class FighterView {
       cut.motion.update(dt, mesh.parent.position, _q.copy(mesh.parent.quaternion).invert());
     }
     this.crown?.update(dt, f.sim.arena.radius);
+    this.react(dt);
     this.syncGrip(alpha, dt);
     this.partialBridge();
     // обломки разрезов внутри звеньев
