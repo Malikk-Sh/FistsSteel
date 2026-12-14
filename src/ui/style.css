@@ -321,3 +321,6 @@ select { font: inherit; font-weight: 700; padding: 6px 8px; border-radius: 10px;
   .anatomy-panel button, .anatomy-panel select { min-height: 34px; }
   .anatomy-title { font-size: 16px; }
 }
+.anatomy-title { display: flex; align-items: center; justify-content: space-between; }
+.anatomy-title button { padding: 3px 9px; min-height: 29px; font-size: 12px; }
+.anatomy.bones .anatomy-title button { background: var(--teal); color: white; }

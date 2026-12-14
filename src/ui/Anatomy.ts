@@ -20,8 +20,22 @@ export class Anatomy {
   private distance = 3.65;
   private overview = true;
   private blade = false;
+  private end: 'parent' | 'self' | null = null;
+  private detail = button('Крупно', '', () => {
+    const side = this.end === 'parent' ? 'self' : 'parent';
+    this.view(false);
+    if (this.fighter.rag.seg[this.part].cutHere) {
+      this.end = side;
+      this.distance = 0.69;
+      this.info.textContent = side === 'parent' ? 'Срез у тела' : 'Срез на отделённой части';
+      this.resetCenter = true;
+    }
+  });
   private resetCenter = true;
   private walking = false;
+  private bones = false;
+
+  inspecting(id: number) { return this.bones && this.fighter.id === id; }
 
   constructor(private b: Battle, exit: () => void) {
     this.target.append(h('option', { value: 'opponent' }, 'Соперник'), h('option', { value: 'hero' }, 'Герой'));
@@ -33,6 +47,7 @@ export class Anatomy {
     this.target.onchange = () => this.view(true);
     this.zone.onchange = () => this.view(false);
     const submit = (kind: Action) => {
+      this.bones = false;
       const f = this.fighter;
       const seg = this.part;
       if (!f.rag.seg[seg].attached) {
@@ -63,9 +78,14 @@ export class Anatomy {
       this.b.setPaused(!this.b.paused);
       pause.textContent = this.b.paused ? 'Пуск' : 'Стоп';
     });
+    const layer = button('Кости', '', () => {
+      this.bones = !this.bones;
+      this.info.textContent = this.bones ? 'Скелет · целые звенья' : 'Внешний вид';
+    });
     this.root.append(this.pad,
       h('div', { class: 'anatomy-top' }, button('‹ Тренировка', '', exit),
         button('Сброс', '', () => {
+          this.bones = false;
           this.walking = false;
           this.b.restart();
           this.b.hud.setVisible(false);
@@ -73,11 +93,11 @@ export class Anatomy {
           this.view(true);
         }), pause),
       h('div', { class: 'anatomy-panel' },
-        h('div', { class: 'anatomy-title' }, 'Анатомия'),
+        h('div', { class: 'anatomy-title' }, 'Анатомия', layer),
         this.target, this.zone,
         h('div', { class: 'anatomy-pair' }, button('Порезать', '', () => submit('mark')), button('Вскрыть', '', () => submit('deep'))),
         button('Отделить', 'separate', () => submit('sever')),
-        h('div', { class: 'anatomy-pair' }, button('Крупно', '', () => this.view(false)), button('Обзор', '', () => this.view(true))),
+        h('div', { class: 'anatomy-pair' }, this.detail, button('Обзор', '', () => this.view(true))),
         h('div', { class: 'anatomy-pair' }, button('Клинок', '', () => this.view(false, true)), walk),
         this.info),
       h('div', { class: 'anatomy-zoom' }, button('−', '', () => this.zoom(1.3)), button('+', '', () => this.zoom(1 / 1.3))),
@@ -92,6 +112,7 @@ export class Anatomy {
   private get part() { return this.zone.value as SegId; }
 
   private view(overview: boolean, blade = false) {
+    this.end = null;
     this.overview = overview;
     this.blade = blade;
     this.resetCenter = true;
@@ -143,9 +164,26 @@ export class Anatomy {
 
   frame(rig: CameraRig, dt: number) {
     const f = this.fighter, cam = rig.camera;
+    this.root.classList.toggle('bones', this.bones);
     const target = this.overview ? f.pelvisPos() : f.rag.seg[this.part].cache.pos;
     const item = this.blade && f.caps.weaponHand ? f.hands[f.caps.weaponHand] : null;
     const point = rig.focusPoint.copy(target);
+    const seg = f.rag.seg[this.part];
+    const parent = seg.def.parent;
+    this.detail.textContent = seg.cutHere ? this.end === 'parent' ? 'На части' : 'У тела' : 'Крупно';
+    if (this.end && parent) {
+      const near = this.end === 'parent';
+      const c = near ? f.rag.seg[parent].cache : seg.cache;
+      const anchor = near ? seg.anchorParent : seg.anchorSelf;
+      point.copy(anchor).applyQuaternion(c.rot).add(c.pos);
+      if (this.resetCenter) {
+        const d = /^(upperArm|foreArm|thigh|shin)/.test(near ? parent : this.part)
+          ? new Vector3(0, near ? -1 : 1, 0) : anchor.clone().normalize();
+        d.applyQuaternion(c.rot);
+        this.yaw = Math.atan2(d.x, d.z) + 0.4;
+        this.elevation = MathUtils.clamp(Math.asin(MathUtils.clamp(d.y, -1, 1)) + 0.28, -0.56, 1.28);
+      }
+    }
     if (item) point.copy(item.cache.pos).lerp(item.tip, 0.56);
     else if (this.blade) this.info.textContent = 'Клинок выпущен';
     if (this.overview) point.y = Math.max(0.64, point.y);

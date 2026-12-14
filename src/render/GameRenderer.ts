@@ -291,6 +291,9 @@ export class GameRenderer {
               const anchor = fv.segs.get(e.seg)?.group;
               if (this.hitMarks && !e.armored && local && anchor) {
                 const volume = deep ? 0.42 + e.mark.depth * 0.56 : 0.08 + e.mark.depth;
+                if (deep && e.dmg === 'cut' && e.heavy && /[LR]$/.test(e.seg)) {
+                  this.wounds.fragments.burst(e.pos, e.pass, e.intensity, fv.exposed(e.seg));
+                }
                 this.wounds.spray(anchor, local, e.mark.ln, e.pass, volume, false, e.fighter);
               }
             }
@@ -318,6 +321,7 @@ export class GameRenderer {
         case 'sever': {
           if (this.hitMarks) {
             const fv = this.fighters.get(e.fighter);
+            if (e.plane) fv?.cutAngle(e.seg, e.plane);
             const seg = fv?.fighter.rag.seg[e.seg];
             const id = e.mid ? e.seg : seg?.def.parent;
             const anchor = id && fv?.segs.get(id)?.group;
@@ -325,6 +329,7 @@ export class GameRenderer {
               const local = e.mid ? new THREE.Vector3(0, seg.cutY ?? 0, 0) : seg.anchorParent;
               const normal = e.mid ? new THREE.Vector3(0, -1, 0) : local.clone().normalize();
               const power = Math.min(1.25, 0.82 + e.intensity * 0.3);
+              if (/[LR]$/.test(e.seg)) this.wounds.fragments.burst(e.pos, e.dir, power, true);
               this.wounds.spray(anchor, local, normal, e.dir, power, true, e.fighter);
               if (e.mid) {
                 const end = fv?.distalAnchor(e.seg);

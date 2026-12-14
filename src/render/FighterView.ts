@@ -7,6 +7,8 @@ import { CUT_RULES } from '../sim/combat/Combat';
 import { buildArmorGeometry, buildCapGeometry, buildSegmentGeometry, lookFor } from './characterModels';
 import { splitByPlaneY } from './geo';
 import { carveSurface, Wound } from './wounds';
+import { excise, openings } from './openings';
+import { fracture, limbBones, STUMP } from './limbs';
 import type { Piece } from '../sim/body/Ragdoll';
 
 interface SegView {
@@ -70,6 +72,30 @@ export class FighterView {
   markBudget = CUT_RULES.marksPerFighter;
   readonly marks: MarkView[] = [];
   private readonly originals = new Map<THREE.Mesh, THREE.BufferGeometry>();
+  private readonly cuts = new Map<THREE.Mesh, { surface: THREE.Mesh; lining: THREE.Mesh }>();
+  private readonly stumps = new Map<THREE.Mesh, { plain: THREE.BufferGeometry; open: THREE.BufferGeometry }>();
+  private readonly skeleton = new Map<SegId, THREE.Mesh>();
+
+  inspectBones(on: boolean) {
+    for (const [id, sv] of this.segs) {
+      const seg = this.fighter.rag.seg[id];
+      if (!/[LR]$/.test(id)) continue;
+      const show = on && this.hitMarks && seg.attached && seg.cutY === null && !sv.armor?.visible;
+      let bone = this.skeleton.get(id);
+      if (show && !bone) {
+        bone = new THREE.Mesh(limbBones(id, seg.def.boneLen, seg.def.hitR),
+          new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.53 }));
+        this.skeleton.set(id, bone);
+        sv.group.add(bone);
+      }
+      if (bone) bone.visible = show;
+      sv.mesh.visible = !show;
+      const stain = this.stains.get(id);
+      if (stain) stain.visible = !show && this.hitMarks;
+    }
+  }
+
+  private readonly slopes = new Map<SegId, number>();
   private readonly ray = new THREE.Raycaster();
   private readonly probes = new Map<THREE.BufferGeometry, THREE.Mesh>();
   private readonly probeMat = new THREE.MeshBasicMaterial({ side: THREE.FrontSide });
@@ -204,6 +230,30 @@ export class FighterView {
     }
   }
 
+  cutAngle(id: SegId, axis: THREE.Vector3) {
+    const local = axis.clone().applyQuaternion(this.fighter.rag.seg[id].cache.rot.clone().invert());
+    const k = Math.hypot(local.x, local.z) * (local.x < 0 ? -1 : 1);
+    this.slopes.set(id, THREE.MathUtils.clamp(k, -0.78, 0.78));
+  }
+
+  private showBreak(cap: THREE.Mesh, id: SegId, r: number, distal: boolean, host = id) {
+    if (!/^(upperArm|foreArm|hand|thigh|shin|foot)/.test(id)) return;
+    const rim = cap.geometry.attributes.position;
+    for (let i = 0; i < rim.count; i++) r = Math.max(r, Math.hypot(rim.getX(i), rim.getZ(i)) * 0.955);
+    const open = fracture(/[LR]$/.test(host) ? host : id, r, distal, this.slopes.get(id) ?? STUMP.slope);
+    this.stumps.set(cap, { plain: cap.geometry, open });
+    this.capColor(cap.material as THREE.MeshStandardMaterial);
+    this.selectCap(cap);
+  }
+
+  private selectCap(cap: THREE.Mesh) {
+    const pair = this.stumps.get(cap)!;
+    cap.geometry = this.hitMarks ? pair.open : pair.plain;
+    const m = cap.material as THREE.MeshStandardMaterial;
+    m.side = THREE.DoubleSide;
+    m.roughness = this.hitMarks ? 0.31 : 0.84;
+  }
+
   distalAnchor(id: SegId) {
     const pieces = this.fighter.rag.pieces;
     while (this.pieceViews.length < pieces.length) this.addPiece(pieces[this.pieceViews.length]);
@@ -213,7 +263,9 @@ export class FighterView {
   setHitMarks(on: boolean): void {
     if (on === this.hitMarks) return;
     this.hitMarks = on;
+    if (!on) this.inspectBones(false);
     for (const mesh of this.stains.values()) mesh.visible = on;
+    for (const cap of this.stumps.keys()) this.selectCap(cap);
     for (const mesh of this.originals.keys()) this.rebuild(mesh);
     for (const m of this.marks) this.paintMark(m);
     for (const m of this.midCapMats) this.capColor(m);
@@ -231,7 +283,22 @@ export class FighterView {
     }
   }
 
+  exposed(id: SegId) {
+    const wounds = this.marks.flatMap(m => m.seg === id && m.wound ? [m.wound] : []);
+    return openings(id, wounds).some(o => o.repeat);
+  }
+
+  private clearOpening(mesh: THREE.Mesh) {
+    const pair = this.cuts.get(mesh);
+    if (!pair) return;
+    for (const m of [pair.surface, pair.lining]) {
+      m.removeFromParent(); m.geometry.dispose(); (m.material as THREE.Material).dispose();
+    }
+    this.cuts.delete(mesh);
+  }
+
   private rebuild(mesh: THREE.Mesh): void {
+    this.clearOpening(mesh);
     const wounds: Wound[] = [];
     for (const m of this.marks) if (m.surface === mesh && m.wound) wounds.push(m.wound);
     const base = this.originals.get(mesh) ?? mesh.geometry;
@@ -243,7 +310,37 @@ export class FighterView {
       return;
     }
     this.originals.set(mesh, base);
-    mesh.geometry = carveSurface(base, wounds, this.hitMarks);
+    const id = this.marks.find(m => m.surface === mesh)!.seg;
+    const holes = openings(id, wounds);
+    if (!holes.length) {
+      mesh.geometry = carveSurface(base, wounds, this.hitMarks);
+      return;
+    }
+    // Глубокие прорубы открывают оболочку. Лёгкие следы по-прежнему меняют только рельеф.
+    const light = wounds.filter(w => !w.deep);
+    const skin = light.length ? carveSurface(base, light, this.hitMarks) : base;
+    const parts = excise(skin, holes);
+    if (skin !== base) skin.dispose();
+    mesh.geometry = parts.shell;
+    const lining = new THREE.Mesh(parts.lining, new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.29, side: THREE.DoubleSide,
+    }));
+    const surface = new THREE.Mesh(parts.cover, new THREE.MeshStandardMaterial({
+      vertexColors: true, color: 0x7f7971, roughness: 0.82,
+    }));
+    lining.visible = this.hitMarks;
+    surface.visible = !this.hitMarks;
+    if (!this.hitMarks) {
+      const a = mesh.geometry.attributes.color;
+      for (let i = 0; i < a.count; i++) {
+        const p = _p.fromBufferAttribute(mesh.geometry.attributes.position, i);
+        if (holes.some(o => p.distanceToSquared(o.w.center) < o.half ** 2)) {
+          a.setXYZ(i, a.getX(i) * 0.76, a.getY(i) * 0.76, a.getZ(i) * 0.76);
+        }
+      }
+    }
+    mesh.add(surface, lining);
+    this.cuts.set(mesh, { surface, lining });
   }
 
   private remember(m: MarkView): void {
@@ -296,6 +393,7 @@ export class FighterView {
       const cap = new THREE.Mesh(parent === sv.group ? capGeo : capGeo.clone(), cm);
       cap.position.set(0, p.cutY, 0);
       if (parent === sv.group) cap.rotation.x = Math.PI;
+      this.showBreak(cap, p.seg, r, parent === inner);
       parent.add(cap);
     }
     // следы на отрезанной части уходят вместе с ней
@@ -387,7 +485,7 @@ export class FighterView {
       if (tangent.lengthSq() < 1e-8) tangent.set(0, 1, 0).cross(n0);
       if (tangent.lengthSq() < 1e-8) tangent.set(1, 0, 0).cross(n0);
       const depth = THREE.MathUtils.clamp(m.depth ?? (deep ? 0.78 : 0.14), 0, 1);
-      const wound = { center, normal: n0, tangent: tangent.normalize(), length: m.len, depth };
+      const wound = { center, deep, normal: n0, tangent: tangent.normalize(), length: m.len, depth };
       this.remember({ seg: id, deep, armored: false, center, surface: sv.mesh, wound, meshes: [], colors: [] });
       return center;
     }
@@ -562,7 +660,12 @@ export class FighterView {
       const seg = f.rag.seg[id];
       if (seg.cutHere && sv.capSelf && !sv.capSelf.visible) {
         this.revealCap(id, sv.capSelf, seg.anchorSelf, true);
-        if (sv.capParent && seg.def.parent) this.revealCap(seg.def.parent, sv.capParent, seg.anchorParent, false);
+        const radius = Math.max(0.038, seg.def.hitR * 0.95);
+        this.showBreak(sv.capSelf, id, radius, true);
+        if (sv.capParent && seg.def.parent) {
+          this.revealCap(seg.def.parent, sv.capParent, seg.anchorParent, false);
+          this.showBreak(sv.capParent, id, radius, false, seg.def.parent);
+        }
       }
       // броня
       if (sv.armor) {
@@ -612,6 +715,11 @@ export class FighterView {
 
   dispose(): void {
     this.probeMat.dispose();
+    for (const [cap, pair] of this.stumps) {
+      (cap.geometry === pair.open ? pair.plain : pair.open).dispose();
+    }
+    this.stumps.clear();
+    this.cuts.clear();
     for (const base of this.originals.values()) base.dispose();
     this.originals.clear();
     this.root.traverse((o) => {
