@@ -416,6 +416,8 @@ export class App {
       rng('Громкость', 0, 1, 0.05, () => s.volume, v => s.volume = v),
       chk('Замедление при ударе', () => s.slowMotion, v => s.slowMotion = v),
       chk('Вибрация', () => s.vibration, (v) => (s.vibration = v)),
+      chk('Кинематографическая камера', () => s.cinematic, v => s.cinematic = v),
+      chk('Повтор последнего момента', () => s.momentReplay, v => s.momentReplay = v),
       chk('Экспериментальные частичные отсечения', () => s.partialCuts, v => s.partialCuts = v),
       chk('Следы попаданий', () => s.hitMarks, (v) => (s.hitMarks = v)),
       chk('Аркадный финиш в кампании', () => s.arcadeFinish, (v) => (s.arcadeFinish = v)),
@@ -575,6 +577,17 @@ export class App {
     this.ui.append(el);
   }
 
+  private replayButton(b: Battle) {
+    return button('Смотреть повтор','btn secondary',()=>{
+      if (!b.moment.available || !this.overlayEl) return;
+      const canvas = h('canvas');
+      const movie = h('div',{class:'moment'},canvas,
+        button('Закрыть повтор','btn',()=>{ b.moment.stop(); movie.remove(); }));
+      this.overlayEl.append(movie);
+      b.moment.play(canvas);
+    });
+  }
+
   openPause(): void {
     const b = this.battle;
     if (!b) return;
@@ -590,6 +603,7 @@ export class App {
         h('h2', {}, 'Пауза'),
         h('div', { class: 'row' },
           button('Продолжить', 'btn accent', resume),
+          b.moment.available ? this.replayButton(b) : null,
           button('Повторить', 'btn secondary', () => {
             this.closeOverlay();
             b.restart();
@@ -640,6 +654,7 @@ export class App {
     if (mid && o !== 'victory' && (this.failStreak.get(mid) ?? 0) >= 2) {
       buttons.push(button('Потренироваться', 'btn secondary', () => this.practiceMission(mid)));
     }
+    if (b.moment.available) buttons.push(this.replayButton(b));
     buttons.push(button('Оружие', 'btn secondary', () => this.showWeapons()));
     buttons.push(button('Меню', 'btn secondary', () => this.showMenu()));
     const el = h('div', { class: 'screen result' },

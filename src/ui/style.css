@@ -331,3 +331,6 @@ select { font: inherit; font-weight: 700; padding: 6px 8px; border-radius: 10px;
   width: calc(100% - var(--safe-l) - var(--safe-r));
   height: calc(100% - var(--safe-t) - var(--safe-b));
 }
+.moment { position:fixed; inset:0; z-index:20; background:#161211; display:grid; place-items:center; pointer-events:auto; }
+.moment canvas { width:100%; height:100%; object-fit:contain; min-height:0; }
+.moment button { position:absolute; top:12px; right:14px; }

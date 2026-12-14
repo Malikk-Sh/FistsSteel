@@ -37,7 +37,9 @@ export class Fragments {
     this.mesh.instanceColor!.needsUpdate = true;
   }
 
+  landed = false;
   update(dt: number) {
+    this.landed = false;
     const o = this.tmp;
     for (let i = 0; i < this.mesh.count; i++) {
       const f = this.parts[i];
@@ -48,6 +50,7 @@ export class Fragments {
       if (r > 6.39) { f.p.x *= 6.39 / r; f.p.z *= 6.39 / r; }
       if (f.p.y < f.size * 0.66) {
         f.p.y = f.size * 0.66;
+        this.landed = true;
         f.moving = false;
       }
       f.tilt += dt * 8;

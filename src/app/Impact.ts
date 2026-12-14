@@ -29,6 +29,14 @@ export function impactOf(events: SimEvent[], hero: number) {
   return { main, wound };
 }
 
+/** Ограниченный вынос центра кадра вдоль движения, без поправок в игровой мир. */
+export function frameImpact(at: Vector3, direction: Vector3, victim: Vector3, attacker: Vector3, hero: Vector3) {
+  at.lerp(victim,0.22).lerp(attacker,0.29).addScaledVector(direction,0.13);
+  at.y = Math.max(0.52,at.y);
+  const reach = Math.max(at.distanceTo(attacker),at.distanceTo(victim),at.distanceTo(hero));
+  return Math.min(1.95,reach*0.71+0.33);
+}
+
 export const IMPACT = { seconds: 0.9, scale: 0.25, interval: 6, lens: 3 } as const;
 const EPS = 1e-9;
 
@@ -96,6 +104,7 @@ export class BattleClock {
 /** Проверяем первое приземление корпуса, пока боец падает. Позже под ним может вырасти новая лужа. */
 export class Landings {
   private landed = new Set<number>();
+  point?: Vector3;
 
   touch(f: Fighter, wet: (p: Vector3) => boolean) {
     if (f.motor.mode !== 'fallen' && f.motor.mode !== 'down') {
@@ -109,6 +118,7 @@ export class Landings {
       if (p.y > seg.def.hitR + 0.055) continue;
       grounded = true;
       if (wet(p)) {
+        this.point = p;
         this.landed.add(f.id);
         return true;
       }
@@ -117,5 +127,5 @@ export class Landings {
     return false;
   }
 
-  reset() { this.landed.clear(); }
+  reset() { this.point=undefined; this.landed.clear(); }
 }

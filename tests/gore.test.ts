@@ -85,3 +85,32 @@ it('косметическая реакция не меняет позу мод�
   expect(f.rag.seg.chest.cache.rot.equals(before)).toBe(true);
   view.dispose(); sim.dispose();
 });
+
+import { vi } from 'vitest';
+import { Moment } from '../src/app/Moment';
+import type { Impact } from '../src/app/Impact';
+it('кольцо повтора сохраняет последнюю сцену, не перезаписывает её и освобождает холсты',()=>{
+  let made=0, shown=-1;
+  const make = () => {
+    const canvas = { width:432, height:200, value:-1, getContext:()=>({canvas,drawImage:(src:{value:number})=>{shown=canvas.value=src.value;}}) };
+    return canvas;
+  };
+  vi.stubGlobal('document',{createElement:()=>{made++; return make();}});
+  try {
+    const m=new Moment(), source=make();
+    for(let i=0;i<200;i++){
+      source.value=i;
+      if (i===30 || i===90) m.mark({fatal:true,contact:{seg:'head',type:'sever'}} as Impact);
+      m.capture(source as unknown as HTMLCanvasElement,1/12,false);
+    }
+    expect(made).toBeLessThanOrEqual(Moment.capacity);
+    m.play(make() as unknown as HTMLCanvasElement);
+    expect(shown).toBeGreaterThan(76);
+    expect(shown).toBeLessThan(90);
+    for(let i=0;i<20;i++) m.advance(0.1);
+    expect(shown).toBeGreaterThan(90);
+    expect(shown).toBeLessThan(108);
+    m.clear();
+    expect(m.playing || m.available).toBe(false);
+  } finally { vi.unstubAllGlobals(); }
+});

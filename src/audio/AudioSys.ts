@@ -241,8 +241,13 @@ export class AudioSys {
     const gap = 0.019 + Math.random() * 0.018;
     const sever = e.type === 'sever';
     const k = Math.min(1, e.intensity) * (sever || fatal ? 1 : 0.72);
+    const fabric = e.seg!=='head' && !e.seg.startsWith('hand');
+    if (fabric) {
+      this.noiseBurst(t,0.077*pitch,'highpass',3800*pitch,1.3,0.19*k*pitch,1900);
+      this.noiseBurst(t+gap,0.093*pitch,'bandpass',2240*pitch,1.1,0.26*k,660);
+    }
     // Влажный удар, короткое всасывание и отдельные капли.
-    this.noiseBurst(t, 0.145, 'bandpass', 990 * pitch, 1.8, 0.53 * k, 260);
+    this.noiseBurst(t, 0.145*pitch, 'bandpass', 990 * pitch, 1.8, 0.53 * k, 260);
     this.tone(t + gap, 470 * pitch, 0.078, 0.14 * k, 'sine', 105);
     this.noiseBurst(t + gap * 2, 0.098, 'lowpass', 1780 * pitch, 1.4, 0.36 * k, 670);
     if (sever || exposed || e.seg === 'head' || e.seg === 'chest') {
@@ -251,7 +256,7 @@ export class AudioSys {
       const count = ribs ? 2 + Math.floor(Math.random() * 2) : 1;
       for (let i = 0; i < count; i++) {
         const at = t + 0.012 + gap * i;
-        this.noiseBurst(at, 0.036, 'bandpass', (ribs ? 3450 : 2400) * pitch, 1.55, 0.59 * k, 1050);
+        this.noiseBurst(at, 0.036*pitch, 'bandpass', (ribs ? 3450 : 2400) * pitch, 1.55, 0.59 * k, 1050);
         this.tone(at, (ribs ? 710 : 430) * pitch * (1 - 0.1 * i), 0.05, 0.22 * k, 'triangle', 165);
       }
     }
@@ -270,6 +275,22 @@ export class AudioSys {
     }
   }
 
+  slow() {
+    if (!this.ok('slow',1.2)) return;
+    const t=this.ctx!.currentTime, k=0.88+Math.random()*0.22;
+    this.tone(t,83*k,0.68*k,0.34*k,'sine',39,0.042);
+    this.noiseBurst(t,0.58*k,'lowpass',216*k,1.3,0.38*k,66);
+  }
+
+  debris(solid: boolean) {
+    if (!this.ok(solid?'chips':'drip',solid?0.115:0.22)) return;
+    const t=this.ctx!.currentTime, k=0.76+Math.random()*0.48;
+    if (solid) {
+      this.noiseBurst(t,0.043*k,'highpass',2800*k,1.6,0.12*k);
+      this.tone(t+0.032*k,870*k,0.048*k,0.05*k,'triangle',370);
+    } else this.tone(t,485*k,0.063*k,0.045*k,'sine',937*k);
+  }
+
   flow(power: number) {
     if (!this.ok('flow', 0.26)) return;
     const t = this.ctx!.currentTime, pitch = 0.85 + Math.random() * 0.38;
@@ -281,7 +302,7 @@ export class AudioSys {
   splash() {
     if (!this.ok('splash', 0.22)) return;
     const t = this.ctx!.currentTime, pitch = 0.82 + Math.random() * 0.4;
-    this.noiseBurst(t, 0.27, 'lowpass', 570 * pitch, 1.1, 0.75, 1860);
+    this.noiseBurst(t, 0.27*pitch, 'lowpass', 570 * pitch, 1.1, 0.75, 1860);
     this.noiseBurst(t + 0.044, 0.24, 'highpass', 2050 * pitch, 0.8, 0.19, 660);
     for (let i = 0; i < 3; i++) this.tone(t + i * 0.054 * pitch, 296 + Math.random() * 235, 0.079, 0.08, 'sine', 116);
   }
@@ -332,8 +353,9 @@ export class AudioSys {
   fall(): void {
     if (!this.ok('fall', 0.15)) return;
     const t = this.ctx!.currentTime;
-    this.noiseBurst(t, 0.2, 'lowpass', 260, 0.7, 0.5);
-    this.tone(t, 70, 0.2, 0.35, 'sine', 40);
+    const k=0.85+Math.random()*0.31;
+    this.noiseBurst(t, 0.2*k, 'lowpass', 260*k, 0.7, 0.5*k);
+    this.tone(t, 70*k, 0.2*k, 0.35*k, 'sine', 40);
   }
 
   ui(): void {

@@ -504,6 +504,7 @@ export class WoundFX {
   }
 
   /** На кадр передаём самый сильный из одновременных импульсов с двух торцов. */
+  dripSound = false;
   pulsePower = 0;
   wet = (p: THREE.Vector3) => this.floor?.wet(p) ?? false;
 
@@ -574,6 +575,7 @@ export class WoundFX {
   update(dt: number) {
     if (dt <= 0) return;
     this.runoff.update(dt, BLOOD.dripSeconds, this.low, this.drop);
+    this.dripSound = false;
     this.fragments.update(dt);
     this.viscera.update(dt, this.floor);
     this.clock += dt;
@@ -619,6 +621,7 @@ export class WoundFX {
       d.pos.addScaledVector(d.vel, dt);
       if (this.floor && this.hitWall(d.pos, d.vel, d.r, dt)) { d.life = 0; continue; }
       if (d.pos.y <= 0.01) {
+        if (!d.secondary && d.r >= 0.009 && d.vel.y < -1.6) this.dripSound = true;
         this.floor?.drop(d.pos, d.vel, d.r);
         d.life = 0;
         if (!d.secondary && d.r >= 0.011 && d.vel.y < -2.7) this.splash(d.pos, d.clot ? 0.27 : 0.13);
