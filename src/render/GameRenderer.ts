@@ -43,7 +43,22 @@ export class GameRenderer {
   private sim: Simulation | null = null;
   quality: Quality = 'high';
   hitMarks = true;
+  private detailed = true;
+  private organs = true;
+  private extreme = false;
+  private readonly visible = new THREE.Frustum();
+  private readonly vp = new THREE.Matrix4();
+
+  configureGore(level: number, details: boolean, organs: boolean, arena: boolean) {
+    this.detailed = level>=2 && details;
+    this.organs = this.detailed && organs;
+    this.extreme = level===3;
+    this.wounds.configure(level,arena);
+    if (!this.organs) { this.wounds.viscera.clear(); this.wounds.fragments.clear(); }
+    this.setHitMarks(level>0);
+  }
   heroId = -1;
+  inspectWithoutItem = -1;
   private time = 0;
   private shakeAt = -1;
   private peakShake = 0;
@@ -135,6 +150,7 @@ export class GameRenderer {
 
   /** Привязать к новому миру: пересоздать представления. */
   attach(sim: Simulation): void {
+    this.inspectWithoutItem = -1;
     this.rig.camera.up.set(0, 1, 0);
     this.detach();
     this.sim = sim;
@@ -169,15 +185,18 @@ export class GameRenderer {
     }
   }
 
+  private readonly alive = new Set<number>();
+  private readonly aliveItems = new Set<number>();
   private syncViews(): void {
     const sim = this.sim;
     if (!sim) return;
-    const alive = new Set<number>();
+    const alive = this.alive;
+    alive.clear();
     for (const f of sim.fighters) {
       alive.add(f.id);
       if (!this.fighters.has(f.id)) {
         const fv = new FighterView(f, this.blobTex);
-        fv.setHitMarks(this.hitMarks);
+        fv.setHitMarks(this.hitMarks,this.detailed,this.organs);
         this.fighters.set(f.id, fv);
         this.scene.add(fv.root);
       }
@@ -189,7 +208,8 @@ export class GameRenderer {
         this.wounds.forget(id);
       }
     }
-    const aliveItems = new Set<number>();
+    const aliveItems = this.aliveItems;
+    aliveItems.clear();
     for (const it of sim.items) {
       if (it.removed) continue;
       aliveItems.add(it.id);
@@ -220,7 +240,7 @@ export class GameRenderer {
       const stain = iv.group.getObjectByName('blade-stain');
       if (stain) stain.visible = on;
     }
-    for (const fv of this.fighters.values()) fv.setHitMarks(on);
+    for (const fv of this.fighters.values()) fv.setHitMarks(on,this.detailed,this.organs);
   }
 
   /** Угол направления в мире на экране (для вытянутого контура удара). */
@@ -250,13 +270,14 @@ export class GameRenderer {
    */
   private transfer(id: number, power: number, at: THREE.Vector3, dir: THREE.Vector3, victim: number) {
     for (const [other, v] of this.fighters) {
-      if (other === victim) continue;
+      if (other === victim || this.wounds.level===1 || (!this.extreme && other!==id && power<0.7)) continue;
       const delta = _a.subVectors(v.segs.get('chest')!.group.position, at);
       const distance = delta.length();
       const exposure = delta.normalize().dot(dir);
       if (distance > 2.15 || (other !== id && exposure < 0.39)) continue;
       v.spatter(power * (1 - 0.38 * distance) * (other === id ? 0.89 : exposure), at);
     }
+    if (this.wounds.level===1) return;
     const source = this.fighters.get(id);
     if (!source) return;
     const hand = source.fighter.caps.weaponHand;
@@ -304,15 +325,15 @@ export class GameRenderer {
               if (this.hitMarks && !e.armored && local && anchor) {
                 const volume = Math.min(1.2, (deep ? 0.4 + e.mark.depth * 0.58 : 0.05 + e.mark.depth * 0.53)
                   * (0.72 + Math.min(0.52, e.intensity * 0.3)));
-                this.wounds.runoff.start(anchor, local, e.mark.ln, volume, e.fighter, fv.runoffSurface(e.seg));
-                if (deep && e.dmg === 'cut' && e.seg === 'head') {
+                if (this.wounds.level>1) this.wounds.runoff.start(anchor, local, e.mark.ln, volume, e.fighter, fv.runoffSurface(e.seg));
+                if (this.detailed && deep && e.dmg === 'cut' && e.seg === 'head') {
                   if (mouthContact(local)) this.wounds.fragments.burst(e.pos, e.pass, 0.66, true, false, true, true);
                   else if (e.mark.depth > 0.84) this.wounds.fragments.burst(e.pos,e.pass,0.55,true,false,true);
                 }
-                if (deep && e.dmg === 'cut' && e.seg !== 'head') {
+                if (this.detailed && deep && e.dmg === 'cut' && e.seg !== 'head') {
                   if (e.heavy) this.wounds.fragments.burst(e.pos, e.pass, e.intensity,
-                    e.seg === 'chest' || fv.exposed(e.seg), e.seg === 'lumbar' && e.intensity > 1.14 && Math.random() < 0.28);
-                  if (e.seg === 'lumbar') {
+                    e.seg === 'chest' || fv.exposed(e.seg), this.organs && e.seg === 'lumbar' && e.intensity > 1.14 && Math.random() < 0.28);
+                  if (this.organs && e.seg === 'lumbar') {
                     this.wounds.viscera.attach(e.fighter, anchor, local, e.mark.ln,
                       [anchor, fv.segs.get('pelvis')!.group, fv.segs.get('chest')!.group,
                         fv.segs.get('thighL')!.group, fv.segs.get('thighR')!.group,
@@ -351,7 +372,7 @@ export class GameRenderer {
             fv.separateCrown(e.crown, e.dir, loose);
             if (this.hitMarks) {
               const anchor = fv.segs.get('head')!.group;
-              this.wounds.fragments.burst(e.pos, e.dir, e.intensity, true, loose, true);
+              if (this.detailed) this.wounds.fragments.burst(e.pos, e.dir, e.intensity, true, loose && this.organs, true);
               this.wounds.spray(anchor, new THREE.Vector3(0, e.crown.height, 0), e.crown.normal, e.dir, 1.1, true, e.fighter);
               this.transfer(e.by, 1, e.pos, e.dir, e.fighter);
             }
@@ -364,7 +385,7 @@ export class GameRenderer {
               const local = e.mid ? new THREE.Vector3(0, seg.cutY ?? 0, 0) : seg.anchorParent;
               const normal = e.mid ? new THREE.Vector3(0, -1, 0) : local.clone().normalize();
               const power = Math.min(1.25, 0.82 + e.intensity * 0.3);
-              if (/[LR]$/.test(e.seg)) this.wounds.fragments.burst(e.pos, e.dir, power, true);
+              if (this.detailed && /[LR]$/.test(e.seg)) this.wounds.fragments.burst(e.pos, e.dir, power, true);
 
               if (e.mid) {
                 const end = fv?.distalAnchor(e.seg);
@@ -372,7 +393,7 @@ export class GameRenderer {
                 if (end) this.wounds.spray(end.group, local.clone().sub(end.piece.offset), new THREE.Vector3(0, 1, 0), e.dir, power * 0.85, true, e.fighter);
               } else {
                 const end = fv?.segs.get(e.seg)?.group;
-                if (end && e.seg === 'lumbar') {
+                if (this.organs && end && e.seg === 'lumbar') {
                   this.wounds.fragments.burst(e.pos, e.dir, power, true, power > 1.08);
                   const chains = this.wounds.viscera;
                   chains.forget(e.fighter);
@@ -425,7 +446,12 @@ export class GameRenderer {
     const sim = this.sim;
     if (sim) {
       this.syncViews();
+      const cam = this.rig.camera;
+      this.visible.setFromProjectionMatrix(this.vp.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse));
       for (const fv of this.fighters.values()) {
+        const chest = fv.fighter.rag.seg.chest.cache.pos;
+        fv.fine = this.visible.containsPoint(chest) && cam.position.distanceToSquared(chest) <
+          (this.quality==='low' ? 16 : this.extreme ? 144 : 81);
         fv.sync(alpha, dt);
         const f = fv.fighter;
         if (this.hitMarks) {
@@ -442,6 +468,8 @@ export class GameRenderer {
         }
       }
       for (const iv of this.items.values()) {
+        const show = iv.item.holder?.fighterId !== this.inspectWithoutItem;
+        iv.group.visible = show;
         const c = iv.item.cache;
         _p.copy(c.prevPos).lerp(c.pos, alpha);
         _q.copy(c.prevRot).slerp(c.rot, alpha);
@@ -452,8 +480,9 @@ export class GameRenderer {
           _a.copy(prof.activeA).lerp(prof.activeB, prof.kind === 'hammer' ? 0.2 : 0.8).applyQuaternion(_q).add(_p);
           _b.copy(prof.activeB).applyQuaternion(_q).add(_p);
           // шлейф — только у подтверждённой активной дуги
-          const active = iv.item.held && iv.item.activeArc && iv.item.tipSpeed > 3;
+          const active = show && iv.item.held && iv.item.activeArc && iv.item.tipSpeed > 3;
           iv.trail.push(_a, _b, this.time, active, iv.item.arcId);
+          if (!show) iv.trail.mesh.visible=false;
         }
       }
     }

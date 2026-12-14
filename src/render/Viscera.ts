@@ -25,6 +25,7 @@ class Strand {
   private readonly spline = Array.from({length: S}, () => new V());
   private readonly tmp = new V();
   private age = 0;
+  private readonly obstaclesNear: typeof this.obstacles = [];
   private refresh = 0;
   private spacing = 0;
   private xyz = new T.BufferAttribute(new Float32Array(S * M * 3), 3).setUsage(T.DynamicDrawUsage);
@@ -84,8 +85,10 @@ class Strand {
     this.elapsed = Math.min(4 * h, this.elapsed + dt);
     const steps = Math.floor(this.elapsed / h);
     this.elapsed -= steps * h;
+    this.obstaclesNear.length=0;
     for (const o of this.obstacles) {
       o.joint.getWorldPosition(o.center);
+      if (o.center.distanceToSquared(this.p[0])<2.1) this.obstaclesNear.push(o);
       o.axis.setFromMatrixColumn(o.joint.matrixWorld,1).normalize();
     }
     const axis = this.v.copy(this.normal).transformDirection(this.anchor.matrixWorld);
@@ -107,7 +110,7 @@ class Strand {
           const dist = d.length();
           if (dist > 1e-6) {
             d.multiplyScalar((1 - this.spacing / dist) * (i === 1 || j === 7 ? 1 : 0.5));
-            if (i > 1) q.add(d);
+            if (i > 1 && j !== 7) q.add(d);
             p.sub(d);
           }
           // Выход наружу остаётся направлен по нормали даже при падении на спину.
@@ -126,7 +129,7 @@ class Strand {
         }
       }
     }
-    if (floor) for (let i = 2; i < N; i += 3) {
+    if (floor) for (let i = 2; i < N && i <= 1 + this.age*21; i += 3) {
       const p = this.p[i], prev = this.last[i];
       if (p.y > radius + 0.004) { prev.x = Infinity; continue; }
       if (p.distanceToSquared(prev) < 0.036 ** 2) continue;
@@ -138,7 +141,7 @@ class Strand {
   }
 
   private collide(p: T.Vector3) {
-    for (const o of this.obstacles) {
+    for (const o of this.obstaclesNear) {
       const delta = this.tmp.subVectors(p, o.center);
       delta.addScaledVector(o.axis, -T.MathUtils.clamp(delta.dot(o.axis),-o.half,o.half));
       const d = delta.lengthSq();

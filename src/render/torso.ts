@@ -124,10 +124,10 @@ export function trunkLayer(id: SegId, soft: boolean) {
   return g.build();
 }
 
-export function trunkInterior(g: Tissue, holes: Opening[]) {
+export function trunkInterior(g: Tissue, holes: Opening[], soft = true) {
   const id = holes[0].id;
   bones(g, id, holes);
-  organs(g, id);
+  if (soft) organs(g, id);
 }
 
 /** На нижнем торце локальный Z развёрнут вместе с нормалью. */

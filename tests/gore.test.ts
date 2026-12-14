@@ -114,3 +114,12 @@ it('кольцо повтора сохраняет последнюю сцену
     expect(m.playing || m.available).toBe(false);
   } finally { vi.unstubAllGlobals(); }
 });
+
+import { validateSave } from '../src/save/Save';
+it('настройки v1 сохраняют отключение следов, опыты и запись по умолчанию выключены',()=>{
+  const read=(settings:object)=>validateSave({version:1,settings}).settings;
+  expect(read({hitMarks:false}).gore).toBe(0);
+  expect(read({gore:0}).hitMarks).toBe(false);
+  expect(read({})).toMatchObject({gore:2,partialCuts:false,momentReplay:false});
+  expect(read({gore:9,screenBlood:false,organs:false})).toMatchObject({gore:3,screenBlood:false,organs:false});
+});

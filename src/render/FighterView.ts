@@ -69,6 +69,8 @@ export class FighterView {
   readonly shadowBlob: THREE.Mesh;
   private readonly facing?: THREE.Mesh;
   private hitMarks = true;
+  private detailed = true;
+  private soft = true;
   private gripBlend = 0;
   private neck: THREE.Mesh;
   crown?: Crown;
@@ -80,7 +82,7 @@ export class FighterView {
     const base = this.originals.get(mesh) ?? mesh.geometry;
     const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(cut.normal, new THREE.Vector3(0, cut.height, 0));
     const { above, below } = splitByPlane(base, plane);
-    this.crown = new Crown(cut, plane, loose, sv.group, new THREE.Mesh(above, sv.mat), dir, this.hitMarks);
+    this.crown = new Crown(cut, plane, loose, sv.group, new THREE.Mesh(above, sv.mat), dir, this.hitMarks && this.soft);
     this.root.add(this.crown.lid);
     sv.group.add(this.crown.lower);
     // Сохраняем прежние раны на оставшейся части лица при смене режима отображения.
@@ -109,6 +111,7 @@ export class FighterView {
   private readonly organs = new Map<SegId, THREE.Mesh>();
 
   inspectBones(on: boolean, soft = false) {
+    on = on && this.detailed && (!soft || this.soft);
     for (const [id, sv] of this.segs) {
       const seg = this.fighter.rag.seg[id];
       const cropped = id === 'head' && !!this.crown;
@@ -143,7 +146,7 @@ export class FighterView {
   private partialBridge() {
     const f = this.fighter;
     if (this.bridge) this.bridge.visible = false;
-    if (!f.partial || !this.hitMarks) return;
+    if (!f.partial || !this.hitMarks || !this.detailed) return;
     const id = f.partial.seg, seg = f.rag.seg[id];
     if (!seg.attached || !seg.def.parent) return;
     const a = this.segs.get(seg.def.parent)!.group, b = this.segs.get(id)!.group;
@@ -332,6 +335,7 @@ export class FighterView {
     }
     if (id === 'lumbar') {
       cap.position.y = distal ? -0.096 : 0.104;
+      cap.userData.organs = true;
       this.stumps.set(cap, { plain: cap.geometry, open: waistSection(distal) });
       this.selectCap(cap);
       return;
@@ -351,7 +355,8 @@ export class FighterView {
 
   private selectCap(cap: THREE.Mesh) {
     const pair = this.stumps.get(cap)!;
-    cap.geometry = this.hitMarks ? pair.open : pair.plain;
+    const open = this.hitMarks && this.detailed && (this.soft || !cap.userData.organs);
+    cap.geometry = open ? pair.open : pair.plain;
     const m = cap.material as THREE.MeshStandardMaterial;
     m.side = THREE.DoubleSide;
     m.roughness = this.hitMarks ? 0.31 : 0.84;
@@ -363,12 +368,14 @@ export class FighterView {
     return this.pieceViews.find(p => p.piece.seg === id);
   }
 
-  setHitMarks(on: boolean): void {
-    if (on === this.hitMarks) return;
+  setHitMarks(on: boolean, detailed = this.detailed, soft = this.soft): void {
+    if (on === this.hitMarks && detailed===this.detailed && soft===this.soft) return;
+    this.detailed = detailed;
+    this.soft = soft;
     this.hitMarks = on;
     if (!on) this.inspectBones(false);
     for (const [id, mesh] of this.stains) mesh.visible = on && !(id === 'head' && this.crown);
-    this.crown?.show(on);
+    this.crown?.show(on && soft);
     for (const cap of this.stumps.keys()) this.selectCap(cap);
     for (const mesh of this.originals.keys()) this.rebuild(mesh);
     for (const m of this.marks) this.paintMark(m);
@@ -380,9 +387,9 @@ export class FighterView {
   }
 
   private capColor(m: THREE.MeshStandardMaterial): void {
-    m.color.set(this.hitMarks ? 0xffffff : 0x9a8169);
-    if (m.vertexColors !== this.hitMarks) {
-      m.vertexColors = this.hitMarks;
+    m.color.set(this.hitMarks && this.detailed ? 0xffffff : 0x9a8169);
+    if (m.vertexColors !== (this.hitMarks && this.detailed)) {
+      m.vertexColors = this.hitMarks && this.detailed;
       m.needsUpdate = true;
     }
   }
@@ -415,7 +422,7 @@ export class FighterView {
     }
     this.originals.set(mesh, base);
     const id = this.marks.find(m => m.surface === mesh)!.seg;
-    const holes = openings(id, wounds);
+    const holes = this.detailed ? openings(id, wounds) : [];
     if (!holes.length) {
       mesh.geometry = carveSurface(base, wounds, this.hitMarks && mesh !== this.segs.get(id)?.armor);
       return;
@@ -423,7 +430,7 @@ export class FighterView {
     // Глубокие прорубы открывают оболочку. Лёгкие следы по-прежнему меняют только рельеф.
     const light = wounds.filter(w => !w.deep);
     const skin = light.length ? carveSurface(base, light, this.hitMarks) : base;
-    const parts = excise(skin, holes, this.hitMarks, fabricAt(id, this.look));
+    const parts = excise(skin, holes, this.hitMarks, fabricAt(id, this.look), this.soft);
     if (skin !== base) skin.dispose();
     if (id === 'head' && this.crown && this.hitMarks) {
       // Вставка с черепом строится целиком, её тоже ограничивает плоскость среза.

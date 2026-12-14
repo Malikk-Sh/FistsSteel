@@ -161,7 +161,7 @@ function walls(g: Tissue, o: Opening, edges: [V,V][], cloth?: number) {
   }
 }
 
-export function excise(src: BufferGeometry, list: Opening[], visible = true, cloth?: number) {
+export function excise(src: BufferGeometry, list: Opening[], visible = true, cloth?: number, organs = true) {
   let shell = src;
   const lining = new Tissue(), cover = new Surface();
   for (const o of list) {
@@ -177,7 +177,7 @@ export function excise(src: BufferGeometry, list: Opening[], visible = true, clo
   }
   if (visible && list.length && isCore(list[0].id)) {
     if (list[0].id === 'head') skull(lining, true, list.map(o=>o.w.center));
-    else trunkInterior(lining, list);
+    else trunkInterior(lining, list, organs);
   }
   return { shell, cover: cover.build(), lining: lining.build() };
 }

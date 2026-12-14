@@ -350,10 +350,35 @@ export class WoundFX {
   private cursor = 0;
   private clock = 0;
   private low = false;
-  private floor?: BloodFloor;
+  level = 2;
+  private arenaBlood = true;
+  private layer?: BloodFloor;
+  private get floor() { return this.arenaBlood ? this.layer : undefined; }
+  configure(level: number, arena: boolean) {
+    if (level < this.level || !level) this.clear();
+    this.level = level;
+    this.arenaBlood = arena;
+    if (!arena) {
+      this.layer?.clear();
+      this.wall.count = this.wallCursor = 0;
+      this.contacts.clear();
+      this.wetSteps.clear();
+      this.drag.clear();
+    }
+  }
+
+  pool(p: THREE.Vector3) {
+    for(let i=0;i<5;i++) this.floor?.grow(p.x+0.29*Math.sin(i*1.35),p.z+0.28*Math.cos(i*1.35),BLOOD.poolRadius,i);
+  }
   private mist?: THREE.Texture;
 
   constructor() {
+    const pos = this.mesh.geometry.attributes.position;
+    for (let i=0; i<pos.count; i++) {
+      const width = 1 + pos.getY(i) * 0.18;
+      pos.setXYZ(i,pos.getX(i)*width,pos.getY(i),pos.getZ(i)*width);
+    }
+    this.mesh.geometry.computeVertexNormals();
     this.wall.count = 0;
     this.wall.frustumCulled = false;
     this.mesh.count = 0;
@@ -362,8 +387,8 @@ export class WoundFX {
   }
 
   mount(scene: THREE.Scene) {
-    this.floor = new BloodFloor();
-    scene.add(this.wall, this.runoff.mesh, this.mesh, this.floor.plane, this.fragments.mesh, this.viscera.root);
+    this.layer = new BloodFloor();
+    scene.add(this.wall, this.runoff.mesh, this.mesh, this.layer.plane, this.fragments.mesh, this.viscera.root);
     this.mist = makeBlobTexture();
     for (let i = 0; i < BLOOD.clouds; i++) {
       const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
@@ -379,7 +404,7 @@ export class WoundFX {
 
   quality(q: 'high' | 'low') {
     this.low = this.viscera.low = q === 'low';
-    this.floor?.quality(q);
+    this.layer?.quality(q);
   }
 
   stainBlade(blade: THREE.Object3D, tip: number) {
@@ -480,6 +505,8 @@ export class WoundFX {
   spray(anchor: THREE.Object3D, local: THREE.Vector3, normal: THREE.Vector3, pass: THREE.Vector3,
     power: number, detached = false, id?: number): void {
     if (id !== undefined) this.wounded.add(id);
+    if (this.level===1) { power=Math.min(0.23,power*0.25); detached=false; }
+    else if (this.level===3) power=Math.min(1.43,power*1.21);
     if (this.sources.length >= BLOOD.sources) {
       const i = this.sources.findIndex(s => !s.detached);
       this.sources.splice(Math.max(0, i), 1);
@@ -530,7 +557,7 @@ export class WoundFX {
       const r = (0.0045 + 0.005 * s.power) * (0.65 + Math.random() * 0.8);
       const clot = j % 8 === 0 && s.power * k > 0.64;
       const heavy = j % 4 === 1;
-      const vel = this.drop(this.origin, r * (clot ? 1.83 : heavy ? 1.35 : 0.88), false, clot);
+      const vel = this.drop(this.origin, r * (clot ? 1.47 : heavy ? 1.23 : 0.72), false, clot);
       vel.set(Math.random() - 0.5, 0.24 + Math.random() * 0.63, Math.random() - 0.5)
         .addScaledVector(this.direction, first ? 0.48 : 0.96)
         .addScaledVector(s.pass, first ? 0.26 + Math.random() * 1.24 : 0.1)
@@ -574,7 +601,7 @@ export class WoundFX {
 
   update(dt: number) {
     if (dt <= 0) return;
-    this.runoff.update(dt, BLOOD.dripSeconds, this.low, this.drop);
+    this.runoff.update(dt, this.level===3 ? 8.4 : BLOOD.dripSeconds, this.low, this.drop);
     this.dripSound = false;
     this.fragments.update(dt);
     this.viscera.update(dt, this.floor);
@@ -619,7 +646,7 @@ export class WoundFX {
       if (d.clot) d.vel.multiplyScalar(Math.exp(-dt * 0.9));
       d.vel.y -= 9.81 * dt;
       d.pos.addScaledVector(d.vel, dt);
-      if (this.floor && this.hitWall(d.pos, d.vel, d.r, dt)) { d.life = 0; continue; }
+      if (this.level>1 && this.floor && this.hitWall(d.pos, d.vel, d.r, dt)) { d.life = 0; continue; }
       if (d.pos.y <= 0.01) {
         if (!d.secondary && d.r >= 0.009 && d.vel.y < -1.6) this.dripSound = true;
         this.floor?.drop(d.pos, d.vel, d.r);
@@ -628,7 +655,7 @@ export class WoundFX {
         continue;
       }
       o.position.copy(d.pos);
-      const aspect = d.clot ? 1.14 : dropAspect(d.vel.length());
+      const aspect = d.clot ? 1.19 : dropAspect(d.vel.length());
       const radius = d.r / Math.cbrt(aspect);
       o.scale.set(radius, radius * aspect, radius);
       o.quaternion.setFromUnitVectors(this.up, this.direction.copy(d.vel).normalize());
@@ -649,7 +676,7 @@ export class WoundFX {
     this.contacts.clear();
     this.wall.count = this.wallCursor = 0;
     this.sources.length = this.mesh.count = this.cursor = this.clock = 0;
-    this.floor?.clear();
+    this.layer?.clear();
     this.fragments.clear();
     this.viscera.clear();
     this.drips.clear();
@@ -665,7 +692,7 @@ export class WoundFX {
     this.clear();
     this.runoff.dispose();
     this.wall.geometry.dispose(); this.wall.material.dispose(); this.wall.dispose(); this.wall.removeFromParent();
-    this.floor?.dispose();
+    this.layer?.dispose();
     this.fragments.dispose();
     this.viscera.root.removeFromParent();
     this.mist?.dispose();
