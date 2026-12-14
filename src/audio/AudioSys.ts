@@ -1,10 +1,33 @@
+import type { Impact } from '../app/Impact';
+
 /** Синтез звуков через Web Audio API — все звуки собственные, без внешних файлов. */
 export class AudioSys {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private air: GainNode | null = null;
   private noise: AudioBuffer | null = null;
-  enabled = true;
+  private active = new Set<AudioScheduledSourceNode>();
+  private sound = true;
+  get enabled() { return this.sound; }
+  set enabled(on: boolean) {
+    if (!on && this.sound) this.stopEffects();
+    this.sound = on;
+  }
+
+  stopEffects() {
+    for (const voice of this.active) voice.stop();
+    this.active.clear();
+    this.lastPlay.clear();
+  }
+
+  private track(voice: AudioScheduledSourceNode) {
+    this.active.add(voice);
+    voice.onended = () => {
+      this.active.delete(voice);
+      voice.disconnect();
+    };
+  }
+
   volume = 0.8;
   private lastPlay = new Map<string, number>();
 
@@ -52,7 +75,7 @@ export class AudioSys {
   }
 
   private ok(key: string, minGap: number, contact = false): boolean {
-    if (!this.enabled || !this.ctx || !this.master || this.ctx.state !== 'running') return false;
+    if (!this.enabled || this.volume <= 0 || !this.ctx || !this.master || this.ctx.state !== 'running') return false;
     const now = this.ctx.currentTime;
     const last = this.lastPlay.get(key) ?? -1;
     if (now - last < minGap) return false;
@@ -75,7 +98,9 @@ export class AudioSys {
 
   private noiseBurst(t: number, dur: number, type: BiquadFilterType, freq: number, q: number, peak: number, sweepTo?: number, bus = this.master!): void {
     const ctx = this.ctx!;
+    if (this.active.size >= 24) return;
     const src = ctx.createBufferSource();
+    this.track(src);
     src.buffer = this.noise;
     src.playbackRate.value = 0.8 + Math.random() * 0.4;
     const f = ctx.createBiquadFilter();
@@ -91,7 +116,9 @@ export class AudioSys {
 
   private tone(t: number, freq: number, dur: number, peak: number, type: OscillatorType = 'sine', toFreq?: number, attack = 0.003): void {
     const ctx = this.ctx!;
+    if (this.active.size >= 24) return;
     const o = ctx.createOscillator();
+    this.track(o);
     o.type = type;
     o.frequency.setValueAtTime(freq, t);
     if (toFreq) o.frequency.exponentialRampToValueAtTime(toFreq, t + dur);
@@ -204,6 +231,59 @@ export class AudioSys {
     this.noiseBurst(t, 0.05, 'highpass', 4800, 0.8, 0.55, 2600);
     this.noiseBurst(t + 0.015, 0.22, 'bandpass', 1500, 1.0, 0.85, 420);
     this.tone(t + 0.01, 78, 0.3, 0.75, 'sine', 38);
+  }
+
+  /** Один набор слоёв на самый сильный контакт. Варианты меняют и высоту, и ритм. */
+  injury({ contact: e, fatal }: Impact, exposed: boolean) {
+    if (!this.ok('injury', 0.075, true)) return;
+    const t = this.ctx!.currentTime;
+    const pitch = 0.86 + Math.random() * 0.29;
+    const gap = 0.019 + Math.random() * 0.018;
+    const sever = e.type === 'sever';
+    const k = Math.min(1, e.intensity) * (sever || fatal ? 1 : 0.72);
+    // Влажный удар, короткое всасывание и отдельные капли.
+    this.noiseBurst(t, 0.145, 'bandpass', 990 * pitch, 1.8, 0.53 * k, 260);
+    this.tone(t + gap, 470 * pitch, 0.078, 0.14 * k, 'sine', 105);
+    this.noiseBurst(t + gap * 2, 0.098, 'lowpass', 1780 * pitch, 1.4, 0.36 * k, 670);
+    if (sever || exposed || e.seg === 'head' || e.seg === 'chest') {
+      // Кость даёт один плотный щелчок, рёбра — серию более тонких.
+      const ribs = e.seg === 'chest';
+      const count = ribs ? 2 + Math.floor(Math.random() * 2) : 1;
+      for (let i = 0; i < count; i++) {
+        const at = t + 0.012 + gap * i;
+        this.noiseBurst(at, 0.036, 'bandpass', (ribs ? 3450 : 2400) * pitch, 1.55, 0.59 * k, 1050);
+        this.tone(at, (ribs ? 710 : 430) * pitch * (1 - 0.1 * i), 0.05, 0.22 * k, 'triangle', 165);
+      }
+    }
+    if (e.seg === 'lumbar' || (sever && e.crown && e.intensity >= 1.12)) {
+      const at = t + gap * 5;
+      this.tone(at, 178 * pitch, 0.22, 0.31, 'sine', 47);
+      this.noiseBurst(at, 0.26, 'bandpass', 360 * pitch, 1.3, 0.58, 1220);
+      this.tone(at + 0.12, 270 * pitch, 0.14, 0.16, 'sine', 93);
+    }
+    if ((fatal || (e.seg === 'chest' && e.intensity >= 0.95)) && this.ok('breath', 1.2)) {
+      const at = t + 0.09 + gap;
+      this.noiseBurst(at, 0.38, 'bandpass', 685 * pitch, 2.8, 0.32, 335);
+      for (let i = 0; i < 3; i++) {
+        this.tone(at + i * (0.036 + gap), pitch * (142 - i * 18), 0.135, 0.091 - i * 0.018, 'triangle', 62, 0.018);
+      }
+    }
+  }
+
+  flow(power: number) {
+    if (!this.ok('flow', 0.26)) return;
+    const t = this.ctx!.currentTime, pitch = 0.85 + Math.random() * 0.38;
+    const k = Math.min(1, power);
+    this.noiseBurst(t, 0.135, 'bandpass', 590 * pitch, 1.6, 0.25 * k, 1330);
+    this.tone(t + 0.019 * pitch, 420 * pitch, 0.077, 0.055 * k, 'sine', 159);
+  }
+
+  splash() {
+    if (!this.ok('splash', 0.22)) return;
+    const t = this.ctx!.currentTime, pitch = 0.82 + Math.random() * 0.4;
+    this.noiseBurst(t, 0.27, 'lowpass', 570 * pitch, 1.1, 0.75, 1860);
+    this.noiseBurst(t + 0.044, 0.24, 'highpass', 2050 * pitch, 0.8, 0.19, 660);
+    for (let i = 0; i < 3; i++) this.tone(t + i * 0.054 * pitch, 296 + Math.random() * 235, 0.079, 0.08, 'sine', 116);
   }
 
   /** Кулак: короткий приглушённый звук. */

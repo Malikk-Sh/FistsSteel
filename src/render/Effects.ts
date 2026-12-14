@@ -427,10 +427,15 @@ export class WoundFX {
     return d.vel;
   }
 
+  /** На кадр передаём самый сильный из одновременных импульсов с двух торцов. */
+  pulsePower = 0;
+  wet = (p: THREE.Vector3) => this.floor?.wet(p) ?? false;
+
   private pulse(s: Spray) {
     this.direction.copy(s.normal).transformDirection(s.anchor.matrixWorld);
     const first = s.pulses === 0;
     const k = s.detached ? Math.max(0, 1 - s.age / BLOOD.pulseSeconds) : first ? 1 : 0.44;
+    if (s.detached && s.pulses >= 2) this.pulsePower = Math.max(this.pulsePower, k * s.power);
     const n = Math.ceil((this.low ? 0.65 : 1) * (first ? 3 + 22 * s.power : 1 + 6 * k * s.power));
     if (first) {
       this.floor?.splatter(this.origin, s.pass, s.power);
@@ -544,6 +549,7 @@ export class WoundFX {
     this.viscera.clear();
     this.drips.clear();
     this.wetSteps.clear();
+    this.pulsePower = 0;
     this.wounded.clear();
     this.drag.clear();
     for (const c of this.clouds) c.sprite.visible = false;
