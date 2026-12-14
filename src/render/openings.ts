@@ -28,7 +28,8 @@ export function openings(id: SegId, wounds: Wound[]) {
       continue;
     }
     if (id === 'head') {
-      list.push({ id, w, u, v, n, half: 0.092, width: 0.088, repeat: false });
+      const k = Math.min(1,0.25 + 0.56*w.depth + 0.15*Math.min(1,w.length/0.18));
+      list.push({ id, w, u, v, n, half: 0.088*k, width: (0.036 + 0.032*w.depth)*k, repeat: false });
       continue;
     }
     if (isCore(id)) {
@@ -175,7 +176,7 @@ export function excise(src: BufferGeometry, list: Opening[], visible = true, clo
     if (!isCore(o.id)) limbInterior(lining, o);
   }
   if (visible && list.length && isCore(list[0].id)) {
-    if (list[0].id === 'head') skull(lining, true);
+    if (list[0].id === 'head') skull(lining, true, list.map(o=>o.w.center));
     else trunkInterior(lining, list);
   }
   return { shell, cover: cover.build(), lining: lining.build() };

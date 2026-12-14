@@ -109,6 +109,7 @@ export class Battle {
 
   private build(): void {
     this.sim = new Simulation({ arena: { radius: ARENA_RADIUS, curbHeight: 0.5 }, seed: this.cfg.setup.seed });
+    this.sim.partialCuts = this.settings.partialCuts;
     this.enc = new Encounter(this.sim, this.cfg.setup);
     this.enc.start();
     this.hero.followNearest = true;
@@ -152,6 +153,8 @@ export class Battle {
   }
 
   syncEffects() {
+    this.sim.partialCuts = this.settings.partialCuts;
+    if (!this.sim.partialCuts) for (const f of this.sim.fighters) f.partial = null;
     if (!this.settings.slowMotion) {
       this.clock.cancel();
       this.focus = null;

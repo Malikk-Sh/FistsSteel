@@ -138,7 +138,41 @@ export class FighterView {
     }
   }
 
-  private readonly slopes = new Map<SegId, number>();
+  private bridge?: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+
+  private partialBridge() {
+    const f = this.fighter;
+    if (this.bridge) this.bridge.visible = false;
+    if (!f.partial || !this.hitMarks) return;
+    const id = f.partial.seg, seg = f.rag.seg[id];
+    if (!seg.attached || !seg.def.parent) return;
+    const a = this.segs.get(seg.def.parent)!.group, b = this.segs.get(id)!.group;
+    if (!this.bridge) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(4*6*3),3).setUsage(THREE.DynamicDrawUsage));
+      this.bridge = new THREE.Mesh(geo,new THREE.MeshStandardMaterial({ color:0xca5543,roughness:0.31,side:THREE.DoubleSide }));
+      this.bridge.frustumCulled = false;
+      this.root.add(this.bridge);
+    }
+    const p = this.bridge.geometry.attributes.position;
+    for (let i=0; i<4; i++) {
+      const t=i*1.63, r=seg.def.hitR*1.06, x=r*Math.cos(t), z=r*Math.sin(t);
+      _a.set(x,0.024,z).add(seg.anchorParent).applyQuaternion(a.quaternion).add(a.position);
+      _b.set(x,-0.062,z).add(seg.anchorSelf).applyQuaternion(b.quaternion).add(b.position);
+      if (_a.distanceToSquared(_b)>0.21**2) return;
+      _d.set(-z,0,x).normalize().applyQuaternion(b.quaternion).multiplyScalar(0.007);
+      for (let j=0; j<6; j++) {
+        const base = j===0 || j===1 || j===4 ? _a : _b;
+        _p.copy(base).addScaledVector(_d,j===0 || j===2 || j===3 ? 1 : -1);
+        p.setXYZ(i*6+j,_p.x,_p.y,_p.z);
+      }
+    }
+    p.needsUpdate = true;
+    this.bridge.geometry.computeVertexNormals();
+    this.bridge.visible = true;
+  }
+
+  private readonly planes = new Map<SegId, THREE.Vector3>();
   private readonly ray = new THREE.Raycaster();
   private readonly probes = new Map<THREE.BufferGeometry, THREE.Mesh>();
   private readonly probeMat = new THREE.MeshBasicMaterial({ side: THREE.FrontSide });
@@ -284,9 +318,7 @@ export class FighterView {
   }
 
   cutAngle(id: SegId, axis: THREE.Vector3) {
-    const local = axis.clone().applyQuaternion(this.fighter.rag.seg[id].cache.rot.clone().invert());
-    const k = Math.hypot(local.x, local.z) * (local.x < 0 ? -1 : 1);
-    this.slopes.set(id, THREE.MathUtils.clamp(k, -0.78, 0.78));
+    this.planes.set(id, axis.clone().normalize());
   }
 
   private showBreak(cap: THREE.Mesh, id: SegId, r: number, distal: boolean, host = id) {
@@ -307,7 +339,11 @@ export class FighterView {
     if (!/^(upperArm|foreArm|hand|thigh|shin|foot)/.test(id)) return;
     const rim = cap.geometry.attributes.position;
     for (let i = 0; i < rim.count; i++) r = Math.max(r, Math.hypot(rim.getX(i), rim.getZ(i)) * 0.955);
-    const open = fracture(/[LR]$/.test(host) ? host : id, r, distal, this.slopes.get(id) ?? STUMP.slope);
+    const plane = this.planes.get(id);
+    const slope = plane?.clone().applyQuaternion(_q.copy(this.fighter.rag.seg[host].cache.rot).invert())
+      .applyQuaternion(_q.copy(cap.quaternion).invert());
+    const phase = plane ? 3*plane.x + 7*plane.z + 2*plane.y : 0;
+    const open = fracture(id, r, distal, slope?.x ?? STUMP.slope, slope?.z, phase);
     this.stumps.set(cap, { plain: cap.geometry, open });
     this.capColor(cap.material as THREE.MeshStandardMaterial);
     this.selectCap(cap);
@@ -774,6 +810,7 @@ export class FighterView {
     }
     this.crown?.update(dt, f.sim.arena.radius);
     this.syncGrip(alpha, dt);
+    this.partialBridge();
     // обломки разрезов внутри звеньев
     const pcs = f.rag.pieces;
     while (this.pieceViews.length < pcs.length) this.addPiece(pcs[this.pieceViews.length]);

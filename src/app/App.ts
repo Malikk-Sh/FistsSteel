@@ -416,6 +416,7 @@ export class App {
       rng('Громкость', 0, 1, 0.05, () => s.volume, v => s.volume = v),
       chk('Замедление при ударе', () => s.slowMotion, v => s.slowMotion = v),
       chk('Вибрация', () => s.vibration, (v) => (s.vibration = v)),
+      chk('Экспериментальные частичные отсечения', () => s.partialCuts, v => s.partialCuts = v),
       chk('Следы попаданий', () => s.hitMarks, (v) => (s.hitMarks = v)),
       chk('Аркадный финиш в кампании', () => s.arcadeFinish, (v) => (s.arcadeFinish = v)),
       rng('Тряска', 0, 1.5, 0.1, () => s.shake, (v) => (s.shake = v)),

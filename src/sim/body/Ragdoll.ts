@@ -228,8 +228,9 @@ export class Ragdoll {
   }
 
   /** Привести все прикреплённые сегменты в движение приводами. */
-  applyMuscles(dt: number): void {
+  applyMuscles(dt: number, relaxed?: SegId): void {
     for (const id of SEG_IDS) {
+      if (id === relaxed) continue;
       const s = this.seg[id];
       const d = s.def;
       if (!d.parent || !s.attached) continue;

@@ -5,6 +5,7 @@ import { ArenaId, ARENA_THEMES, buildArena } from './arenas';
 import { CanvasRenderer } from './CanvasRenderer';
 import { CameraRig } from './CameraRig';
 import { ImpactFX, Particles, WoundFX, Trail, makeBlobTexture } from './Effects';
+import { mouthContact } from './head';
 import { FighterView } from './FighterView';
 import { buildItemMesh, wetBlade } from './itemModels';
 
@@ -304,8 +305,9 @@ export class GameRenderer {
                 const volume = Math.min(1.2, (deep ? 0.4 + e.mark.depth * 0.58 : 0.05 + e.mark.depth * 0.53)
                   * (0.72 + Math.min(0.52, e.intensity * 0.3)));
                 this.wounds.runoff.start(anchor, local, e.mark.ln, volume, e.fighter, fv.runoffSurface(e.seg));
-                if (deep && e.dmg === 'cut' && e.seg === 'head' && e.mark.ln.z > 0.45) {
-                  this.wounds.fragments.burst(e.pos, e.pass, 1, true, false, true);
+                if (deep && e.dmg === 'cut' && e.seg === 'head') {
+                  if (mouthContact(local)) this.wounds.fragments.burst(e.pos, e.pass, 0.66, true, false, true, true);
+                  else if (e.mark.depth > 0.84) this.wounds.fragments.burst(e.pos,e.pass,0.55,true,false,true);
                 }
                 if (deep && e.dmg === 'cut' && e.seg !== 'head') {
                   if (e.heavy) this.wounds.fragments.burst(e.pos, e.pass, e.intensity,

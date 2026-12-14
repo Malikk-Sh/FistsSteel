@@ -5,6 +5,7 @@ export interface Settings {
   volume: number;
   slowMotion: boolean;
   vibration: boolean;
+  partialCuts: boolean;
   hitMarks: boolean;
   arcadeFinish: boolean;
   shake: number;
@@ -35,7 +36,7 @@ export interface SaveData {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  sound: true, volume: 0.8, slowMotion: true, vibration: true, hitMarks: true, arcadeFinish: true, shake: 1, mirrorHud: false, sensitivity: 1, bladeSens: 1, swordControl: 'analog', quality: 'high', fullscreen: false, swipe: 24,
+  sound: true, volume: 0.8, slowMotion: true, vibration: true, partialCuts: false, hitMarks: true, arcadeFinish: true, shake: 1, mirrorHud: false, sensitivity: 1, bladeSens: 1, swordControl: 'analog', quality: 'high', fullscreen: false, swipe: 24,
 };
 
 export function defaultSave(): SaveData {
@@ -66,6 +67,7 @@ export function validateSave(raw: unknown): SaveData {
     volume: num(s.volume, 0, 1, DEFAULT_SETTINGS.volume),
     slowMotion: s.slowMotion !== false,
     vibration: typeof s.vibration === 'boolean' ? s.vibration : true,
+    partialCuts: s.partialCuts === true,
     hitMarks: typeof s.hitMarks === 'boolean' ? s.hitMarks : true,
     arcadeFinish: s.arcadeFinish !== false,
     shake: num(s.shake, 0, 1.5, 1),

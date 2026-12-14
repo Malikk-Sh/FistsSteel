@@ -45,3 +45,27 @@ it('края раны пружинят, целая поверхность ост
   expect(Math.abs(g.attributes.position.getX(2))).toBeLessThan(0.0001);
   g.dispose();
 });
+
+import { heroSpec, newSim, ready } from './helpers';
+import { mouthContact } from '../src/render/head';
+it('область зубов ограничена передней нижней частью лица', () => {
+  expect(mouthContact(new Vector3(0,-0.045,0.11))).toBe(true);
+  for (const p of [new Vector3(0,0.035,0.1),new Vector3(0,-0.045,-0.11)]) expect(mouthContact(p)).toBe(false);
+});
+
+it('частичное отделение требует явного согласия, сохраняет сустав и отпускает его к подъёму', async () => {
+  await ready();
+  const sim=newSim(), f=sim.addFighter(heroSpec(),new Vector3(),0,0,true);
+  const partial = () => { sim.queueBench(f,{kind:'partial',seg:'foreArmL',anatomy:true}); sim.tick(); };
+  partial();
+  expect(f.partial).toBeNull();
+  sim.partialCuts=true; partial();
+  expect(f.partial?.seg).toBe('foreArmL');
+  for(let i=0;i<60;i++) sim.tick();
+  expect(f.partial).toBeNull();
+  expect(f.rag.seg.foreArmL.attached).toBe(true);
+  expect(f.rag.seg.foreArmL.cache.pos.length()).toBeLessThan(4);
+  partial(); f.motor.setMode('fallen'); sim.tick();
+  expect(f.partial).toBeNull();
+  sim.dispose();
+});

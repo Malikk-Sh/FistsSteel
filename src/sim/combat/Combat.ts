@@ -967,6 +967,7 @@ export class Combat {
     const chain = limb ? (limb.kind === 'arm' ? ARM_CHAIN[limb.side] : LEG_CHAIN[limb.side]) : [seg];
     if (dmg === 'cut') {
       if (cut === 'deep' && !armored && !f.invulnerable) {
+        if (this.sim.partialCuts && I >= 0.97 && !s.passive && !s.weak) f.relaxLimb(seg);
         // проруб: звено на короткое время теряет силу (необратимо — только отделение)
         for (const id of chain) {
           const g = f.rag.seg[id];
@@ -1228,7 +1229,7 @@ export class Combat {
   }
 
   /** Тестовая кромка в локальных координатах передней стороны звена. */
-  benchCut(f: Fighter, seg: SegId, cut: 'mark' | 'deep', actor?: Fighter): void {
+  benchCut(f: Fighter, seg: SegId, cut: 'mark' | 'deep', actor?: Fighter, partial = false): void {
     const s = f.rag.seg[seg];
     if (!s.attached) return;
     const deep = cut === 'deep', intensity = deep ? 1.05 : 0.24;
@@ -1247,6 +1248,7 @@ export class Combat {
       material: armored ? 'armor' : 'cloth',
       mark: { lp: new Vector3(), ln, lt, len: Math.min(s.def.hitR * 1.8, deep ? 0.19 : 0.09), depth: deep ? 0.92 : 0.16 },
     });
+    if (partial && deep && !armored && this.sim.partialCuts) f.relaxLimb(seg);
     if (deep && !armored) this.coreReaction(f, seg, intensity);
   }
 
