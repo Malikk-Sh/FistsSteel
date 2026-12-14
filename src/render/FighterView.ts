@@ -4,10 +4,10 @@ import { makeTwoBoneResult, solveGripArm } from '../sim/body/ik';
 import { ARM_CHAIN, SEG_IDS, SegId, sideSign } from '../sim/body/skeleton';
 import { PALETTES } from '../sim/fighter/profiles';
 import { CUT_RULES } from '../sim/combat/Combat';
-import { buildArmorGeometry, buildCapGeometry, buildSegmentGeometry, lookFor } from './characterModels';
+import { fabricAt, buildArmorGeometry, buildCapGeometry, buildSegmentGeometry, lookFor } from './characterModels';
 import { Crown, headLayer, neckEnd } from './head';
 import { splitByPlane, splitByPlaneY } from './geo';
-import { carveSurface, Wound } from './wounds';
+import { carveSurface, Wound, WoundMotion } from './wounds';
 import { excise, openings } from './openings';
 import { trunkLayer, waistSection } from './torso';
 import { fracture, limbBones, STUMP } from './limbs';
@@ -69,6 +69,8 @@ export class FighterView {
   readonly shadowBlob: THREE.Mesh;
   private readonly facing?: THREE.Mesh;
   private hitMarks = true;
+  private detailed = true;
+  private soft = true;
   private gripBlend = 0;
   private neck: THREE.Mesh;
   crown?: Crown;
@@ -80,7 +82,7 @@ export class FighterView {
     const base = this.originals.get(mesh) ?? mesh.geometry;
     const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(cut.normal, new THREE.Vector3(0, cut.height, 0));
     const { above, below } = splitByPlane(base, plane);
-    this.crown = new Crown(cut, plane, loose, sv.group, new THREE.Mesh(above, sv.mat), dir, this.hitMarks);
+    this.crown = new Crown(cut, plane, loose, sv.group, new THREE.Mesh(above, sv.mat), dir, this.hitMarks && this.soft);
     this.root.add(this.crown.lid);
     sv.group.add(this.crown.lower);
     // Сохраняем прежние раны на оставшейся части лица при смене режима отображения.
@@ -100,13 +102,16 @@ export class FighterView {
   markBudget = CUT_RULES.marksPerFighter;
   readonly marks: MarkView[] = [];
   private readonly originals = new Map<THREE.Mesh, THREE.BufferGeometry>();
-  private readonly cuts = new Map<THREE.Mesh, { surface: THREE.Mesh; lining: THREE.Mesh }>();
+  private readonly cuts = new Map<THREE.Mesh, { surface: THREE.Mesh; lining: THREE.Mesh; motion: WoundMotion }>();
+  private readonly look: ReturnType<typeof lookFor>;
+  fine = true;
   private readonly stumps = new Map<THREE.Mesh, { plain: THREE.BufferGeometry; open: THREE.BufferGeometry }>();
   private readonly skeleton = new Map<SegId, THREE.Mesh>();
 
   private readonly organs = new Map<SegId, THREE.Mesh>();
 
   inspectBones(on: boolean, soft = false) {
+    on = on && this.detailed && (!soft || this.soft);
     for (const [id, sv] of this.segs) {
       const seg = this.fighter.rag.seg[id];
       const cropped = id === 'head' && !!this.crown;
@@ -136,19 +141,53 @@ export class FighterView {
     }
   }
 
-  private readonly slopes = new Map<SegId, number>();
+  private bridge?: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+
+  private partialBridge() {
+    const f = this.fighter;
+    if (this.bridge) this.bridge.visible = false;
+    if (!f.partial || !this.hitMarks || !this.detailed) return;
+    const id = f.partial.seg, seg = f.rag.seg[id];
+    if (!seg.attached || !seg.def.parent) return;
+    const a = this.segs.get(seg.def.parent)!.group, b = this.segs.get(id)!.group;
+    if (!this.bridge) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(4*6*3),3).setUsage(THREE.DynamicDrawUsage));
+      this.bridge = new THREE.Mesh(geo,new THREE.MeshStandardMaterial({ color:0xca5543,roughness:0.31,side:THREE.DoubleSide }));
+      this.bridge.frustumCulled = false;
+      this.root.add(this.bridge);
+    }
+    const p = this.bridge.geometry.attributes.position;
+    for (let i=0; i<4; i++) {
+      const t=i*1.63, r=seg.def.hitR*1.06, x=r*Math.cos(t), z=r*Math.sin(t);
+      _a.set(x,0.024,z).add(seg.anchorParent).applyQuaternion(a.quaternion).add(a.position);
+      _b.set(x,-0.062,z).add(seg.anchorSelf).applyQuaternion(b.quaternion).add(b.position);
+      if (_a.distanceToSquared(_b)>0.21**2) return;
+      _d.set(-z,0,x).normalize().applyQuaternion(b.quaternion).multiplyScalar(0.007);
+      for (let j=0; j<6; j++) {
+        const base = j===0 || j===1 || j===4 ? _a : _b;
+        _p.copy(base).addScaledVector(_d,j===0 || j===2 || j===3 ? 1 : -1);
+        p.setXYZ(i*6+j,_p.x,_p.y,_p.z);
+      }
+    }
+    p.needsUpdate = true;
+    this.bridge.geometry.computeVertexNormals();
+    this.bridge.visible = true;
+  }
+
+  private readonly planes = new Map<SegId, THREE.Vector3>();
   private readonly ray = new THREE.Raycaster();
   private readonly probes = new Map<THREE.BufferGeometry, THREE.Mesh>();
   private readonly probeMat = new THREE.MeshBasicMaterial({ side: THREE.FrontSide });
   /** Обломки разрезов внутри звеньев: группа следует за телом обломка, внутренняя — в системе звена. */
-  private readonly pieceViews: { piece: Piece; group: THREE.Group }[] = [];
+  readonly pieceViews: { piece: Piece; group: THREE.Group }[] = [];
   /** Материалы заглушек срезов внутри звеньев (цвет зависит от настройки следов). */
   private readonly midCapMats: THREE.MeshStandardMaterial[] = [];
 
   constructor(f: Fighter, blobTex: THREE.Texture) {
     this.fighter = f;
     const palette = PALETTES[f.info.palette];
-    const look = lookFor(f.spec.behavior, palette, f.spec.resilience);
+    const look = this.look = lookFor(f.spec.behavior, palette, f.spec.resilience);
     const capGeoCache = new Map<number, THREE.BufferGeometry>();
     for (const id of SEG_IDS) {
       const geo = buildSegmentGeometry(id, f.sk, look);
@@ -231,18 +270,24 @@ export class FighterView {
   // Обратные брызги на поверхности ткани и лица. Один пакет треугольников на зону.
   private readonly stains = new Map<SegId, THREE.Mesh>();
 
-  spatter(power: number) {
-    for (const id of ['head', 'chest', 'upperArmR', 'upperArmL'] as const) {
+  runoffSurface(id: SegId) {
+    return (p: THREE.Vector3, normal: THREE.Vector3, out: THREE.Vector3, outN: THREE.Vector3) =>
+      this.project(id, p, normal, false, out, outN);
+  }
+
+  spatter(power: number, at?: THREE.Vector3) {
+    for (const id of ['head', 'chest', 'upperArmR', 'upperArmL', 'handR', 'handL'] as const) {
       const sv = this.segs.get(id);
       if (!sv || (id === 'head' && this.crown) || !this.fighter.rag.seg[id].attached || sv.armor?.visible) continue;
       const prev = this.stains.get(id);
       const points: number[] = [];
       const head = id === 'head', width = head ? 0.075 : id === 'chest' ? 0.17 : 0.041;
-      const count = Math.ceil(power * (head ? 11 : 19));
+      const toward = at ? sv.group.worldToLocal(at.clone()).normalize() : new THREE.Vector3(0,0,1);
+      const count = Math.ceil(power * (head ? 11 : 15));
       for (let n = 0; n < count; n++) {
         const x = width * (Math.random() * 2 - 1);
         const y = (Math.random() * 2 - 1) * (head ? 0.065 : 0.103);
-        this.ray.set(new THREE.Vector3(x, y, 0.4), new THREE.Vector3(0, 0, -1));
+        this.ray.set(new THREE.Vector3(x, y, 0).projectOnPlane(toward).addScaledVector(toward,0.4), toward.clone().negate());
         this.ray.far = 0.52;
         const hit = this.ray.intersectObject(this.probe(this.originals.get(sv.mesh) ?? sv.mesh.geometry), false)[0];
         if (!hit?.face) continue;
@@ -276,9 +321,7 @@ export class FighterView {
   }
 
   cutAngle(id: SegId, axis: THREE.Vector3) {
-    const local = axis.clone().applyQuaternion(this.fighter.rag.seg[id].cache.rot.clone().invert());
-    const k = Math.hypot(local.x, local.z) * (local.x < 0 ? -1 : 1);
-    this.slopes.set(id, THREE.MathUtils.clamp(k, -0.78, 0.78));
+    this.planes.set(id, axis.clone().normalize());
   }
 
   private showBreak(cap: THREE.Mesh, id: SegId, r: number, distal: boolean, host = id) {
@@ -292,6 +335,7 @@ export class FighterView {
     }
     if (id === 'lumbar') {
       cap.position.y = distal ? -0.096 : 0.104;
+      cap.userData.organs = true;
       this.stumps.set(cap, { plain: cap.geometry, open: waistSection(distal) });
       this.selectCap(cap);
       return;
@@ -299,7 +343,11 @@ export class FighterView {
     if (!/^(upperArm|foreArm|hand|thigh|shin|foot)/.test(id)) return;
     const rim = cap.geometry.attributes.position;
     for (let i = 0; i < rim.count; i++) r = Math.max(r, Math.hypot(rim.getX(i), rim.getZ(i)) * 0.955);
-    const open = fracture(/[LR]$/.test(host) ? host : id, r, distal, this.slopes.get(id) ?? STUMP.slope);
+    const plane = this.planes.get(id);
+    const slope = plane?.clone().applyQuaternion(_q.copy(this.fighter.rag.seg[host].cache.rot).invert())
+      .applyQuaternion(_q.copy(cap.quaternion).invert());
+    const phase = plane ? 3*plane.x + 7*plane.z + 2*plane.y : 0;
+    const open = fracture(id, r, distal, slope?.x ?? STUMP.slope, slope?.z, phase);
     this.stumps.set(cap, { plain: cap.geometry, open });
     this.capColor(cap.material as THREE.MeshStandardMaterial);
     this.selectCap(cap);
@@ -307,7 +355,8 @@ export class FighterView {
 
   private selectCap(cap: THREE.Mesh) {
     const pair = this.stumps.get(cap)!;
-    cap.geometry = this.hitMarks ? pair.open : pair.plain;
+    const open = this.hitMarks && this.detailed && (this.soft || !cap.userData.organs);
+    cap.geometry = open ? pair.open : pair.plain;
     const m = cap.material as THREE.MeshStandardMaterial;
     m.side = THREE.DoubleSide;
     m.roughness = this.hitMarks ? 0.31 : 0.84;
@@ -319,12 +368,14 @@ export class FighterView {
     return this.pieceViews.find(p => p.piece.seg === id);
   }
 
-  setHitMarks(on: boolean): void {
-    if (on === this.hitMarks) return;
+  setHitMarks(on: boolean, detailed = this.detailed, soft = this.soft): void {
+    if (on === this.hitMarks && detailed===this.detailed && soft===this.soft) return;
+    this.detailed = detailed;
+    this.soft = soft;
     this.hitMarks = on;
     if (!on) this.inspectBones(false);
     for (const [id, mesh] of this.stains) mesh.visible = on && !(id === 'head' && this.crown);
-    this.crown?.show(on);
+    this.crown?.show(on && soft);
     for (const cap of this.stumps.keys()) this.selectCap(cap);
     for (const mesh of this.originals.keys()) this.rebuild(mesh);
     for (const m of this.marks) this.paintMark(m);
@@ -336,9 +387,9 @@ export class FighterView {
   }
 
   private capColor(m: THREE.MeshStandardMaterial): void {
-    m.color.set(this.hitMarks ? 0xffffff : 0x9a8169);
-    if (m.vertexColors !== this.hitMarks) {
-      m.vertexColors = this.hitMarks;
+    m.color.set(this.hitMarks && this.detailed ? 0xffffff : 0x9a8169);
+    if (m.vertexColors !== (this.hitMarks && this.detailed)) {
+      m.vertexColors = this.hitMarks && this.detailed;
       m.needsUpdate = true;
     }
   }
@@ -371,15 +422,15 @@ export class FighterView {
     }
     this.originals.set(mesh, base);
     const id = this.marks.find(m => m.surface === mesh)!.seg;
-    const holes = openings(id, wounds);
+    const holes = this.detailed ? openings(id, wounds) : [];
     if (!holes.length) {
-      mesh.geometry = carveSurface(base, wounds, this.hitMarks);
+      mesh.geometry = carveSurface(base, wounds, this.hitMarks && mesh !== this.segs.get(id)?.armor);
       return;
     }
     // Глубокие прорубы открывают оболочку. Лёгкие следы по-прежнему меняют только рельеф.
     const light = wounds.filter(w => !w.deep);
     const skin = light.length ? carveSurface(base, light, this.hitMarks) : base;
-    const parts = excise(skin, holes, this.hitMarks);
+    const parts = excise(skin, holes, this.hitMarks, fabricAt(id, this.look), this.soft);
     if (skin !== base) skin.dispose();
     if (id === 'head' && this.crown && this.hitMarks) {
       // Вставка с черепом строится целиком, её тоже ограничивает плоскость среза.
@@ -407,7 +458,8 @@ export class FighterView {
       }
     }
     mesh.add(surface, lining);
-    this.cuts.set(mesh, { surface, lining });
+    (parts.lining.getAttribute('position') as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
+    this.cuts.set(mesh, { surface, lining, motion: new WoundMotion(parts.lining) });
   }
 
   private remember(m: MarkView): void {
@@ -595,6 +647,8 @@ export class FighterView {
     layers.push({ w: deep ? 0.04 : 0.012, lift: 0.0015, bright: deep ? 0xd9dfe6 : 0xf6f8fa, neutral: deep ? 0xd9dfe6 : 0xf6f8fa });
     if (deep) layers.push({ w: 0.016, lift: 0.0028, bright: 0x474e56, neutral: 0x474e56 });
     const mv: MarkView = { seg: id, deep, armored: onArmor, center: center.clone(), meshes: [], colors: [] };
+    mv.surface = sv.armor;
+    mv.wound = { center, normal:n0, tangent:m.lt.clone().normalize(), length:m.len, depth:deep ? 0.39 : 0.12 };
     const N = pts.length;
     for (const L of layers) {
       const pos = new Float32Array(N * 2 * 3);
@@ -607,7 +661,7 @@ export class FighterView {
         // сужение к концам: острый край пореза
         const u = N > 1 ? i / (N - 1) : 0.5;
         const taper = Math.pow(Math.sin(Math.PI * u), deep ? 0.5 : 0.8);
-        const hw = (L.w * 0.5) * Math.max(0.12, taper);
+        const hw = (L.w * 0.5) * Math.max(0.12, taper) * (0.73 + 0.22 * Math.sin(i*8 + m.len));
         const c = _o.copy(pts[i]).addScaledVector(nrm[i], L.lift);
         pos.set([c.x + side.x * hw, c.y + side.y * hw, c.z + side.z * hw], i * 6);
         pos.set([c.x - side.x * hw, c.y - side.y * hw, c.z - side.z * hw], i * 6 + 3);
@@ -636,7 +690,74 @@ export class FighterView {
     this.remember(mv);
   }
 
+  private hitZone: SegId = 'chest';
+  private recoil = 0;
+  private sinceHit = 20;
+  private breath = 0;
+  private brace = 0;
+
+  /** Накладываем реакцию на заново интерполированную позу. Кэши Rapier не меняются. */
+  private react(dt: number) {
+    const f = this.fighter, mode = f.motor.mode;
+    this.sinceHit += dt;
+    this.breath += dt;
+    const active = f.status === 'active' && !f.headOutcome;
+    const standing = active && mode === 'stand';
+    const chest = this.segs.get('chest')!.group;
+    const injured = this.segs.get(this.hitZone)!.group;
+    const t = this.sinceHit;
+    const k = this.recoil * Math.exp(-t*4.8);
+    if (f.rag.seg[this.hitZone].attached && t < 1.2 && /[LR]$/.test(this.hitZone)) {
+      const side = this.hitZone.endsWith('L') ? 'L' : 'R';
+      if (!/Arm|hand/.test(this.hitZone) || (!f.hands[side] && f.arms.supportHand() !== side)) {
+        injured.rotateZ(Math.sin(53*t)*0.064*k);
+      }
+    }
+    const fall = active && mode === 'fallen' && chest.position.y > 0.22;
+    this.brace += ((fall ? 1 : 0) - this.brace) * (1-Math.exp(-dt*12));
+    if (!active || !f.rag.seg.chest.attached) return;
+    if (standing) {
+      const sign = this.hitZone.endsWith('L') ? -1 : 1;
+      const stagger = Math.sin(t*13)*k;
+      const impaired = (side: 'L'|'R') => !f.legOk(side) || f.rag.seg[side === 'L' ? 'thighL':'thighR'].actuator !== 'ok';
+      const limp = Number(impaired('L'))-Number(impaired('R'));
+      const stride = Math.sin(this.breath * 9) * Math.min(1,f.motor.moveVel.length());
+      chest.rotateZ(sign*stagger*0.066 + limp * (0.036 + stride*0.046));
+      chest.rotateX(0.19*stagger + Math.sin(this.breath*5.7)*0.024*this.recoil*Math.exp(-t*0.33));
+    }
+    if (!this.fine || mode === 'getup' || mode === 'crawl' || mode === 'down') return;
+    const guard = standing ? Math.min(1,t*12)*Math.exp(-t*2.7)*this.recoil : 0;
+    const amount = Math.max(guard, this.brace) * 0.62;
+    if (amount < 0.015 || (!fall && !standing)) return;
+    const first = this.hitZone.endsWith('L') ? 'R' : 'L';
+    const free = (s: 'L'|'R') => !f.hands[s] && f.arms.supportHand()!==s && f.armOk(s)
+      && !f.partial?.seg.endsWith(s) && !f.intent.attack;
+    const side = free(first) ? first : first === 'L' ? 'R' : 'L';
+    if (!free(side)) return;
+    const [ua,fa,hd] = ARM_CHAIN[side], sk = f.sk;
+    shoulder.copy(f.rag.seg[ua].anchorParent).applyQuaternion(chest.quaternion).add(chest.position);
+    if (fall) {
+      palm.set(0.1*sideSign(side),0,0.22).applyQuaternion(chest.quaternion).add(shoulder);
+      palm.y = 0.06;
+    } else {
+      palm.set(sideSign(side)*0.044,0,0.144).applyQuaternion(chest.quaternion)
+        .add(f.rag.seg[this.hitZone].attached ? injured.position : chest.position);
+    }
+    palm.sub(shoulder).clampLength(0.16,sk.armLen+sk.handOffset-0.01).add(shoulder);
+    solveGripArm(shoulder,palm,chest.quaternion,sideSign(side),sk.upperArmLen,sk.foreArmLen,sk.handOffset,gripIK);
+    const arm = this.segs.get(ua)!.group, fore = this.segs.get(fa)!.group, hand = this.segs.get(hd)!.group;
+    arm.position.lerp(_a.lerpVectors(shoulder,gripIK.mid,0.5),amount);
+    arm.quaternion.slerp(gripIK.upper,amount);
+    fore.position.lerp(_a.lerpVectors(gripIK.mid,gripIK.end,0.43),amount);
+    fore.quaternion.slerp(gripIK.lower,amount);
+    hand.position.lerp(gripIK.end,amount);
+    hand.quaternion.slerp(gripIK.lower,amount);
+  }
+
   flash(id: SegId, k = 1): void {
+    if (this.sinceHit > 0.075 || this.recoil <= k) {
+      this.hitZone = id; this.sinceHit = 0; this.recoil = k;
+    }
     const sv = this.segs.get(id);
     if (sv) sv.flash = Math.max(sv.flash, k);
   }
@@ -658,6 +779,7 @@ export class FighterView {
     _q.copy(c.prevRot).slerp(c.rot, alpha);
     hiltAxis.set(0, 1, 0).applyQuaternion(_q);
     for (const side of [main, support]) {
+      if (f.partial?.seg.endsWith(side)) continue;
       const [ua, fa, hd] = ARM_CHAIN[side];
       const upper = this.segs.get(ua)!.group;
       const lower = this.segs.get(fa)!.group;
@@ -757,8 +879,14 @@ export class FighterView {
       const tone = act === 'off' ? 0.7 : act === 'weak' ? 0.88 : 1;
       sv.mat.color.setScalar(tone);
     }
+    if (this.fine && this.hitMarks) for (const [mesh, cut] of this.cuts) {
+      if (!mesh.visible || !mesh.parent) continue;
+      cut.motion.update(dt, mesh.parent.position, _q.copy(mesh.parent.quaternion).invert());
+    }
     this.crown?.update(dt, f.sim.arena.radius);
+    this.react(dt);
     this.syncGrip(alpha, dt);
+    this.partialBridge();
     // обломки разрезов внутри звеньев
     const pcs = f.rag.pieces;
     while (this.pieceViews.length < pcs.length) this.addPiece(pcs[this.pieceViews.length]);

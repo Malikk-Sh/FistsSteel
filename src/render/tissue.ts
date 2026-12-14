@@ -11,6 +11,20 @@ export class Tissue {
   private xyz: number[] = [];
   private rgb: number[] = [];
   private c = new Color();
+  private deform: number[] = [];
+  /** Маска смещения только для подвижных вершин. Без отдельных объектов лоскутов. */
+  motion(a: number, b: number, c: number, axis: V) {
+    const first = this.xyz.length / 3 - 3;
+    let i = first;
+    for (const weight of [a,b,c]) {
+      if (weight) this.deform.push(i, weight, axis.x, axis.y, axis.z);
+      i++;
+    }
+  }
+  get count() { return this.xyz.length / 3; }
+  softSince(first: number) {
+    for (let i=first; i<this.count; i++) this.deform.push(i, 0.41, 0,0,0);
+  }
 
   tri(a: V, b: V, c: V, tint: number, shade = 1) {
     this.xyz.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
@@ -66,6 +80,7 @@ export class Tissue {
     g.setAttribute('color', new Float32BufferAttribute(this.rgb, 3));
     g.computeVertexNormals();
     g.computeBoundingSphere();
+    if (this.deform.length) g.userData.flex = new Float32Array(this.deform);
     return g;
   }
 }

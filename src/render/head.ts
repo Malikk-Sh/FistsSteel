@@ -7,7 +7,11 @@ const ring = (count: number, at: (angle: number, i: number) => V) =>
   Array.from({ length: count }, (_, i) => at(tau * i / count, i));
 
 /** Внутренняя и наружная поверхности свода соединены по нижней кромке. */
-export function skull(g: Tissue, damaged: boolean) {
+export function mouthContact(p: V) {
+  return p.z > 0.063 && Math.abs(p.x)<0.054 && p.y < -0.015 && p.y > -0.085;
+}
+
+export function skull(g: Tissue, damaged: boolean, hits: V[] = []) {
   const rim: V[][] = [];
   for (const k of [1, 0.88]) {
     let prev: V[] = [];
@@ -21,6 +25,17 @@ export function skull(g: Tissue, damaged: boolean) {
     rim.push(prev);
   }
   g.band(rim[0], rim[1], ivory);
+  for (const hit of hits) {
+    const n = hit.clone().sub(new V(0,0.021,-0.009)).normalize();
+    const u = new V(0,1,0).cross(n).normalize(), v = n.clone().cross(u);
+    const origin = new V(0,0.021,-0.009).addScaledVector(n,0.094);
+    for (let j=0; j<5; j++) {
+      const t = j*1.29 + hit.y*46;
+      const tip = origin.clone().addScaledVector(u,Math.cos(t)*0.024).addScaledVector(v,Math.sin(t)*0.027);
+      g.tube(origin,tip,0.0026,0x76232b,0.0007,4);
+      g.tri(tip,origin,origin.clone().addScaledVector(n,0.004).addScaledVector(u,0.009),0xffe6bc);
+    }
+  }
   g.oval(new V(0, -0.014, 0.05), 0.066, 0.048, 0.036, ivory);
   g.oval(new V(0, -0.044, 0.074), 0.042, 0.02, 0.013, 0x481325);
   for (const s of [-1, 1]) {
@@ -30,7 +45,7 @@ export function skull(g: Tissue, damaged: boolean) {
       new V(x + 0.032 * r * Math.cos(a), 0.014 + 0.028 * r * Math.sin(a), z - 0.009 * s * Math.cos(a)));
     g.band(socket(1.13, 0.074), socket(0.86, 0.093), ivory);
     g.band(socket(0.86, 0.093), socket(0.73, 0.076), 0xbe875a);
-    if (!damaged || s > 0) {
+    if (!damaged || !hits.some(p=>p.distanceToSquared(new V(x,0.014,0.103))<0.043**2)) {
       g.oval(new V(x, 0.014, 0.085), 0.016, 0.016, 0.013, 0xfff3d9);
       g.oval(new V(x, 0.014, 0.099), 0.0065, 0.0065, 0.004, 0x332220);
     }
@@ -40,7 +55,7 @@ export function skull(g: Tissue, damaged: boolean) {
   }
   g.oval(new V(0, -0.069, 0.061), 0.039, 0.016, 0.016, ivory);
   for (let j = 0; j < 2; j++) for (let i = -3; i <= 3; i++) {
-    if (damaged && ((j === 0 && (i === -1 || i === -2)) || (j === 1 && i === 1))) continue;
+    if (damaged && hits.some(p=>mouthContact(p) && Math.abs(p.x-i*0.0105)<0.016 && Math.abs(p.y+0.03+j*0.031)<0.026)) continue;
     const x = i * 0.0105, z = 0.091 - i * i * 0.00155 - j * 0.004;
     const y = -0.03 - j * 0.031;
     g.tube(new V(x, y, z), new V(x, y + (j ? 0.013 : -0.015), z + 0.002), 0.0052, 0xfff2ce, 0.0047, 5);
@@ -103,6 +118,11 @@ export function neckEnd(upper: boolean) {
     p.y += i % 3 ? 0.007 : 0.016;
     g.tube(c[i], p, 0.0041, i % 4 ? 0xeb5349 : 0x851124, 0.0019);
     if (i % 3 === 0) g.tri(c[i], b[i + 1], p, 0xce5935);
+  }
+  for (let i=0;i<9;i++) {
+    const p = d[(i*5)%24], end=p.clone().multiplyScalar(0.7);
+    end.y+=0.009+0.006*Math.sin(i+0.5);
+    g.tube(p,end,0.003,i%2 ? 0x7d1623 : 0xf49c7a,0.001,5);
   }
   const z = upper ? 0.019 : -0.019;
   g.tube(new V(0, 0.002, z), new V(0, 0.026, z), 0.017, ivory, 0.015, 8);

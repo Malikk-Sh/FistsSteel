@@ -4,7 +4,7 @@ import type { GameRenderer } from '../render/GameRenderer';
 import { SEG_IDS, SEG_NAMES_RU, type SegId } from '../sim/body/skeleton';
 import { button, h } from './dom';
 
-type Action = 'mark' | 'deep' | 'sever' | 'crown';
+type Action = 'partial' | 'mark' | 'deep' | 'sever' | 'crown';
 type Subject = 'opponent' | 'hero';
 
 export class Anatomy {
@@ -13,6 +13,7 @@ export class Anatomy {
   private readonly target = h('select', { 'aria-label': 'Боец' });
   private readonly zone = h('select', { 'aria-label': 'Часть тела' });
   private readonly info = h('div', { class: 'anatomy-info', 'aria-live': 'polite' });
+  speed = 1;
   private readonly center = new Vector3();
   private readonly touches = new Map<number, { x: number; y: number }>();
   private yaw = -1.32;
@@ -44,6 +45,8 @@ export class Anatomy {
     }
   });
   private resetCenter = true;
+  private follow = false;
+  private readonly front = new Vector3();
   private walking = false;
   private layer = 0;
   get soft() { return this.layer === 2; }
@@ -101,6 +104,61 @@ export class Anatomy {
       this.info.textContent = ['Внешний вид', 'Скелет · целые звенья', 'Органы и мозг'][n];
     };
     const layer = button('Кости', '', () => setLayer((this.layer + 1) % 3));
+    const speed = h('select',{'aria-label':'Скорость времени'});
+    for (const k of [1,0.5,0.25,0.1]) speed.append(h('option',{value:String(k)},String(k)+'×'));
+    speed.onchange=()=>{this.speed=Number(speed.value);};
+    const step = button('1 тик','',()=>{
+      this.walking=false;
+      this.b.anatomyTick();
+      pause.textContent='Пуск';
+    });
+    const demo = h('select',{'aria-label':'Демонстрация'});
+    const examples: [string,string,SegId][] = [
+      ['mark','Поверхностная рана','upperArmL'],['deep','Глубокая рана','chest'],['cloth','Разрыв одежды','upperArmR'],
+      ['muscle','Мышцы','thighR'],['bone','Перелом','foreArmL'],['partial','Частичное отделение','foreArmL'],
+      ['sever','Полное отделение','foreArmL'],['organs','Органы','chest'],['loop','Выпадение петли','lumbar'],
+      ['run','Потёки','thighL'],['spots','Свежие пятна','chest'],['soak','Сильное загрязнение','chest'],
+      ['face','Лицо','head'],['skull','Срез головы','head'],['pool','Падение в лужу','pelvis'],
+    ];
+    for (const [k,name] of examples) demo.append(h('option',{value:k},name));
+    const show = button('Показать','',()=>{
+      const [k,name,id] = examples[demo.selectedIndex], s=this.b.goreSettings;
+      if (!s.hitMarks || ((!s.detailed || s.gore<2) && !['mark','spots','soak','pool'].includes(k))
+          || (['loop','organs'].includes(k) && !s.organs) || (k==='pool' && !s.arenaBlood)) {
+        this.info.textContent='Включите эффект в разделе «Жестокость»';
+        return;
+      }
+      if (k==='partial' && !s.partialCuts) {
+        this.info.textContent='Включите частичные отсечения в настройках';
+        return;
+      }
+      this.b.restart();
+      this.b.hud.setVisible(false);
+      this.walking=false;
+      pause.textContent='Стоп';
+      this.zone.value=id;
+      setLayer(0);
+      this.view(k==='pool' || k==='sever');
+      this.distance=k==='pool' ? 3.8 : k==='sever' ? 2.45 : k==='loop' ? 1.65 :
+        k==='organs' ? 1.37 : id==='head' ? 0.62 : id==='chest' ? 1.04 : 0.82;
+      if (['run','cloth','bone','muscle','partial','mark'].includes(k)) {
+        this.follow=true;
+        this.distance=k==='run' ? 0.62 : 0.72;
+      }
+      if (k==='skull') this.elevation=0.94;
+      if (k==='organs') setLayer(2);
+      else if (k==='spots' || k==='soak') {
+        this.b.demoStains(this.fighter,k==='spots' ? 0.48 : 1.9);
+      } else if (k==='pool') {
+        this.b.demoPuddle(this.fighter);
+        this.fighter.motor.setMode('fallen');
+        this.elevation=0.63;
+      } else {
+        submit(k==='mark' ? 'mark' : k==='partial' ? 'partial' : k==='sever' ? 'sever' : k==='skull' ? 'crown' : 'deep');
+        if (k==='bone') submit('deep');
+      }
+      this.info.textContent=name;
+    });
     this.root.append(this.pad,
       h('div', { class: 'anatomy-top' }, button('‹ Тренировка', '', exit),
         button('Сброс', '', () => {
@@ -110,7 +168,7 @@ export class Anatomy {
           this.b.hud.setVisible(false);
           pause.textContent = 'Стоп';
           this.view(true);
-        }), pause),
+        }), pause, speed, step),
       h('div', { class: 'anatomy-panel' },
         h('div', { class: 'anatomy-title' }, 'Анатомия', layer),
         this.target, this.zone,
@@ -119,6 +177,7 @@ export class Anatomy {
         h('div', { class: 'anatomy-pair' }, this.detail, button('Обзор', '', () => this.view(true))),
         h('div', { class: 'anatomy-pair' }, button('Клинок', '', () => this.view(false, true)), walk),
         this.info),
+      h('div',{class:'anatomy-demo'},demo,show),
       h('div', { class: 'anatomy-zoom' }, button('−', '', () => this.zoom(1.3)), button('+', '', () => this.zoom(1 / 1.3))),
     );
     this.bindCamera();
@@ -131,6 +190,7 @@ export class Anatomy {
   private get part() { return this.zone.value as SegId; }
 
   private view(overview: boolean, blade = false) {
+    this.follow = !overview && !blade && (this.part==='lumbar' || this.part==='chest');
     this.end = null;
     this.overview = overview;
     this.blade = blade;
@@ -153,6 +213,7 @@ export class Anatomy {
     };
     this.pad.onpointerdown = e => {
       if (this.touches.size >= 2) return;
+      this.follow=false;
       this.pad.setPointerCapture(e.pointerId);
       this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
     };
@@ -217,6 +278,23 @@ export class Anatomy {
         this.elevation = MathUtils.clamp(Math.asin(MathUtils.clamp(d.y, -1, 1)) + 0.2, -1.34, 1.28);
       }
     }
+    if (this.follow && !this.end) {
+      // Ось модели конечности меняется вместе с хватом. Для примеров следим за самой раной.
+      const marks = renderer.fighterView(f.id)?.marks;
+      const mark = marks && marks[marks.length-1];
+      const front=this.front.set(0,0,1);
+      const limb = /[LR]$/.test(this.part);
+      if (limb && mark?.seg===this.part && mark.wound) {
+        front.copy(mark.wound.normal);
+        point.copy(mark.center).applyQuaternion(seg.cache.rot).add(seg.cache.pos);
+        if (this.part==='thighL') point.y-=0.061;
+      }
+      front.applyQuaternion(seg.cache.rot);
+      const angle=Math.atan2(front.x,front.z)+0.23;
+      const weight=this.resetCenter ? 1 : 1-Math.exp(-dt*12);
+      if (Math.abs(front.y)<0.93) this.yaw+=Math.atan2(Math.sin(angle-this.yaw),Math.cos(angle-this.yaw))*weight;
+      this.elevation+=(MathUtils.clamp(Math.asin(MathUtils.clamp(front.y,-1,1))+0.17,limb ? -0.84 : -0.3,1.4)-this.elevation)*weight;
+    }
     if (item) point.copy(item.cache.pos).lerp(item.tip, 0.56);
     else if (this.blade) this.info.textContent = 'Клинок выпущен';
     if (this.overview) point.y = Math.max(0.64, point.y);
@@ -234,13 +312,16 @@ export class Anatomy {
     // Центрируем объект в свободной части экрана слева от панели.
     cam.translateX(d * Math.tan(cam.fov * Math.PI / 360) * cam.aspect * MathUtils.clamp(210 / window.innerWidth, 0.19, 0.37));
     cam.updateMatrixWorld();
+    renderer.inspectWithoutItem = this.layer || (this.follow && this.part==='lumbar' && f.motor.mode!=='stand')
+      || (head && this.end && !this.overview) ? f.id : -1;
     // В режиме осмотра рука, закрывшая срез при падении, не мешает рассмотреть его.
     for (const actor of this.b.sim.fighters) {
       const fv = renderer.fighterView(actor.id);
       if (!fv) continue;
       const inspect = actor === f && head && this.end && !this.overview;
+      const clearView = actor===f && renderer.inspectWithoutItem===actor.id && !this.layer;
       for (const [id, part] of fv.segs) {
-        if (/^(upperArm|foreArm|hand)/.test(id)) part.group.visible = !inspect;
+        if (/^(upperArm|foreArm|hand)/.test(id)) part.group.visible = !inspect && !clearView;
         if (id === 'chest') part.group.visible = !(inspect && (lid || this.end === 'self'));
       }
     }

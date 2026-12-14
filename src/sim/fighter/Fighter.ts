@@ -34,6 +34,12 @@ export interface ArmorState {
 }
 
 export class Fighter {
+  partial: { seg: SegId; until: number } | null = null;
+
+  relaxLimb(seg: SegId) {
+    if (this.status === 'active' && this.motor.mode === 'stand' && this.rag.seg[seg].attached &&
+        /^(upperArm|foreArm|thigh|shin)/.test(seg)) this.partial = { seg, until: this.sim.time + 0.88 };
+  }
   readonly id: number;
   readonly team: number;
   readonly spec: FighterSpec;
@@ -342,7 +348,9 @@ export class Fighter {
     this.rag.tuning.recovery = m === 'getup' || (m === 'fallen' && !this.arms.kickActive);
     this.rag.tuning.damping = this.rag.tuning.recovery ? 10 : undefined;
     if (this.headOutcome) for (const id of SEG_IDS) this.rag.seg[id].muscleScale = 0;
-    this.rag.applyMuscles(dt);
+    if (this.partial && (this.partial.until <= t || m !== 'stand' || this.status !== 'active'
+        || !this.rag.seg[this.partial.seg].attached)) this.partial = null;
+    this.rag.applyMuscles(dt, this.partial?.seg);
     for (const s of ['L', 'R'] as LimbSide[]) {
       const it = this.hands[s];
       if (it) it.updateGrip(dt);

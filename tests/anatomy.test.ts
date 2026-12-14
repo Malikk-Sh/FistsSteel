@@ -129,7 +129,11 @@ it('одна текстура, только грязные кадры до 10 Г
     }
     expect(map.version).toBe(start + 11);
     floor.flush(32);
-    expect(map.version).toBe(start + 11);
+    expect(map.version).toBe(start + 12); // один проход высыхания старых следов
+    for (let i=0; i<10; i++) floor.flush(3);
+    const dry = map.version;
+    floor.flush(32);
+    expect(map.version).toBe(dry);
     floor.quality('low');
     expect((floor.plane.material.map!.image as HTMLCanvasElement).width).toBe(BLOOD.low);
     expect(floor.plane.visible && floor.wet(p)).toBe(true);

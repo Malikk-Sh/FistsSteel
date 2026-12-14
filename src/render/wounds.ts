@@ -44,16 +44,17 @@ export function carveSurface(base: BufferGeometry, marks: Wound[], red: boolean)
       const z = Math.abs(diff.dot(w.normal));
       if (z > 0.055) continue;
       const wobble = Math.sin(9 * u + w.phase) + 0.55 * Math.sin(23 * u - w.phase);
-      const vSide = diff.dot(w.across) / w.width - 0.095 * wobble;
+      const vSide = diff.dot(w.across) / w.width - 0.154 * wobble;
       const fade = clamp((0.055 - z) / 0.024);
       const taper = Math.sqrt(Math.max(0, 1 - u * u));
       const edge = Math.abs(vSide) / Math.max(0.05, taper * (0.94 + 0.08 * wobble));
       const groove = clamp(1 - edge) * taper * fade;
       const stainAmount = clamp(1 - 0.58 * u * u - 0.10 * vSide * vSide + 0.11 * wobble) * fade;
-      const depth = groove * (0.001 + w.depth * w.depth * 0.021);
+      const depth = groove * (0.0024 + w.depth * w.depth * 0.021);
       if (depth > deepest) {
         deepest = depth;
-        offset.copy(w.normal).multiplyScalar(-depth);
+        offset.copy(w.normal).multiplyScalar(-depth)
+          .addScaledVector(w.across, Math.sign(vSide) * 0.0031 * taper * fade * clamp(1 - Math.abs(edge-0.8)*3));
       }
       if (red) {
         c.lerp(stain, stainAmount * (0.7 + 0.3 * w.depth));
@@ -165,4 +166,42 @@ export function carveSurface(base: BufferGeometry, marks: Wound[], red: boolean)
   out.computeVertexNormals();
   out.computeBoundingSphere();
   return out;
+}
+
+/** Реакция подвижных вершин на ускорение звена. Меняет только буфер представления. */
+export class WoundMotion {
+  private age = 0;
+  private prev = new Vector3();
+  private velocity = new Vector3();
+  private dv = new Vector3();
+  private offset = new Vector3();
+  private readonly rest: Float32Array;
+  private readonly weights: Float32Array;
+  constructor(private readonly g: BufferGeometry) {
+    this.weights = g.userData.flex ?? new Float32Array();
+    const p = g.getAttribute('position');
+    this.rest = new Float32Array(this.weights.length / 5 * 3);
+    for (let i=0, j=0; i<this.weights.length; i+=5) {
+      const k = this.weights[i];
+      this.rest[j++]=p.getX(k); this.rest[j++]=p.getY(k); this.rest[j++]=p.getZ(k);
+    }
+  }
+  update(dt: number, at: Vector3, inverse: import('three').Quaternion) {
+    if (!dt || !this.weights.length) return;
+    if (!this.age) this.prev.copy(at);
+    this.age += dt;
+    this.dv.subVectors(at,this.prev).multiplyScalar(1/dt).clampLength(0,12);
+    this.prev.copy(at);
+    this.velocity.sub(this.dv).applyQuaternion(inverse).multiplyScalar(0.006).clampLength(0,0.021);
+    this.offset.lerp(this.velocity,1-Math.exp(-dt*17));
+    this.velocity.copy(this.dv);
+    const spread = 0.034 * Math.sin(this.age*21) * Math.exp(-this.age*9);
+    const p = this.g.getAttribute('position'), w = this.weights, r = this.rest;
+    for (let i=0,j=0; i<w.length; i+=5,j+=3) {
+      const k=w[i+1];
+      p.setXYZ(w[i], r[j]+k*(this.offset.x+spread*w[i+2]), r[j+1]+k*(this.offset.y+spread*w[i+3]),
+        r[j+2]+k*(this.offset.z+spread*w[i+4]));
+    }
+    p.needsUpdate = true;
+  }
 }

@@ -5,6 +5,14 @@ export interface Settings {
   volume: number;
   slowMotion: boolean;
   vibration: boolean;
+  gore: 0|1|2|3;
+  screenBlood: boolean;
+  organs: boolean;
+  detailed: boolean;
+  arenaBlood: boolean;
+  cinematic: boolean;
+  momentReplay: boolean;
+  partialCuts: boolean;
   hitMarks: boolean;
   arcadeFinish: boolean;
   shake: number;
@@ -35,7 +43,8 @@ export interface SaveData {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  sound: true, volume: 0.8, slowMotion: true, vibration: true, hitMarks: true, arcadeFinish: true, shake: 1, mirrorHud: false, sensitivity: 1, bladeSens: 1, swordControl: 'analog', quality: 'high', fullscreen: false, swipe: 24,
+  gore: 2, screenBlood: true, organs: true, detailed: true, arenaBlood: true,
+  sound: true, volume: 0.8, slowMotion: true, vibration: true, cinematic: true, momentReplay: false, partialCuts: false, hitMarks: true, arcadeFinish: true, shake: 1, mirrorHud: false, sensitivity: 1, bladeSens: 1, swordControl: 'analog', quality: 'high', fullscreen: false, swipe: 24,
 };
 
 export function defaultSave(): SaveData {
@@ -61,12 +70,21 @@ export function validateSave(raw: unknown): SaveData {
   d.lastMission = Math.round(num(r.lastMission, 1, 12, 1));
   d.tutorialSeen = r.tutorialSeen === true;
   const s = (r.settings ?? {}) as Record<string, unknown>;
+  const gore = s.hitMarks === false ? 0 : (Math.round(num(s.gore,0,3,2)) as Settings['gore']);
   d.settings = {
+    gore,
+    screenBlood: s.screenBlood !== false,
+    organs: s.organs !== false,
+    detailed: s.detailed !== false,
+    arenaBlood: s.arenaBlood !== false,
     sound: typeof s.sound === 'boolean' ? s.sound : true,
     volume: num(s.volume, 0, 1, DEFAULT_SETTINGS.volume),
     slowMotion: s.slowMotion !== false,
     vibration: typeof s.vibration === 'boolean' ? s.vibration : true,
-    hitMarks: typeof s.hitMarks === 'boolean' ? s.hitMarks : true,
+    cinematic: s.cinematic !== false,
+    momentReplay: s.momentReplay === true,
+    partialCuts: s.partialCuts === true,
+    hitMarks: gore > 0,
     arcadeFinish: s.arcadeFinish !== false,
     shake: num(s.shake, 0, 1.5, 1),
     mirrorHud: typeof s.mirrorHud === 'boolean' ? s.mirrorHud : false,

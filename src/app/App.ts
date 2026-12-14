@@ -180,7 +180,7 @@ export class App {
     this.input.swipeThreshold = s.swipe;
     this.input.leftHanded = s.mirrorHud;
     this.renderer.rig.shakeScale = s.shake;
-    this.renderer.setHitMarks(s.hitMarks);
+    this.renderer.configureGore(s.hitMarks ? s.gore : 0,s.detailed,s.organs,s.arenaBlood);
     if (!this.battle || this.renderer.quality !== s.quality) this.renderer.setQuality(s.quality);
     this.battle?.hud.setMirror(s.mirrorHud);
   }
@@ -386,6 +386,17 @@ export class App {
       i.addEventListener('pointerdown', (e) => e.stopPropagation());
       return h('label', { class: 'toggle' }, label, i);
     };
+    const levels = h('select',{'aria-label':'Жестокость'});
+    ['Выключено','Умеренно','Жестоко','Экстремально'].forEach((label,i)=>{
+      levels.append(h('option',{value:String(i)},label));
+    });
+    levels.value=String(s.gore);
+    levels.onchange=()=>{
+      s.gore=Number(levels.value) as typeof s.gore;
+      s.hitMarks=s.gore>0;
+      this.applySettings();
+      this.save.save();
+    };
     const sword = h('select');
     for (const [value, label] of [['analog', 'Свободный стик'], ['relative', 'Только кисть'], ['gestures', 'Удары по жестам']]) {
       sword.append(h('option', { value }, label));
@@ -414,9 +425,7 @@ export class App {
       }),
       chk('Звук', () => s.sound, (v) => (s.sound = v)),
       rng('Громкость', 0, 1, 0.05, () => s.volume, v => s.volume = v),
-      chk('Замедление при ударе', () => s.slowMotion, v => s.slowMotion = v),
       chk('Вибрация', () => s.vibration, (v) => (s.vibration = v)),
-      chk('Следы попаданий', () => s.hitMarks, (v) => (s.hitMarks = v)),
       chk('Аркадный финиш в кампании', () => s.arcadeFinish, (v) => (s.arcadeFinish = v)),
       rng('Тряска', 0, 1.5, 0.1, () => s.shake, (v) => (s.shake = v)),
       chk('Режим для левшей (зоны и HUD зеркально)', () => s.mirrorHud, (v) => (s.mirrorHud = v)),
@@ -425,6 +434,17 @@ export class App {
       rng('Чувствительность кисти', 0.5, 1.8, 0.05, () => s.bladeSens, (v) => (s.bladeSens = v)),
       rng('Порог свайпа', 20, 28, 1, () => s.swipe, (v) => (s.swipe = v)),
       h('div', { class: 'toggle' }, 'Качество', q),
+      h('section',{class:'gore-settings'},
+        h('label',{class:'toggle'},h('b',{},'Жестокость'),levels),
+        chk('Кровь на экране',()=>s.screenBlood,v=>s.screenBlood=v),
+        chk('Внутренние органы',()=>s.organs,v=>s.organs=v),
+        chk('Детализированные повреждения',()=>s.detailed,v=>s.detailed=v),
+        chk('Кровь на арене',()=>s.arenaBlood,v=>s.arenaBlood=v),
+        chk('Кинематографическая камера',()=>s.cinematic,v=>s.cinematic=v),
+        chk('Замедление при ударе',()=>s.slowMotion,v=>s.slowMotion=v),
+        chk('Повтор последнего момента',()=>s.momentReplay,v=>s.momentReplay=v),
+        chk('Экспериментальные частичные отсечения',()=>s.partialCuts,v=>s.partialCuts=v),
+        h('small',{},'Частичные отсечения временно ослабляют сустав и могут изменить ход боя.')),
       h('div', { class: 'keys' },
         h('b', {}, 'Клавиатура и мышь'),
         h('div', {}, 'WASD / стрелки — ходьба, Shift — медленно'),
@@ -574,6 +594,17 @@ export class App {
     this.ui.append(el);
   }
 
+  private replayButton(b: Battle) {
+    return button('Смотреть повтор','btn secondary',()=>{
+      if (!b.moment.available || !this.overlayEl) return;
+      const canvas = h('canvas');
+      const movie = h('div',{class:'moment'},canvas,
+        button('Закрыть повтор','btn',()=>{ b.moment.stop(); movie.remove(); }));
+      this.overlayEl.append(movie);
+      b.moment.play(canvas);
+    });
+  }
+
   openPause(): void {
     const b = this.battle;
     if (!b) return;
@@ -589,6 +620,7 @@ export class App {
         h('h2', {}, 'Пауза'),
         h('div', { class: 'row' },
           button('Продолжить', 'btn accent', resume),
+          b.moment.available ? this.replayButton(b) : null,
           button('Повторить', 'btn secondary', () => {
             this.closeOverlay();
             b.restart();
@@ -639,6 +671,7 @@ export class App {
     if (mid && o !== 'victory' && (this.failStreak.get(mid) ?? 0) >= 2) {
       buttons.push(button('Потренироваться', 'btn secondary', () => this.practiceMission(mid)));
     }
+    if (b.moment.available) buttons.push(this.replayButton(b));
     buttons.push(button('Оружие', 'btn secondary', () => this.showWeapons()));
     buttons.push(button('Меню', 'btn secondary', () => this.showMenu()));
     const el = h('div', { class: 'screen result' },

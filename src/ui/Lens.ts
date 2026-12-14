@@ -33,10 +33,10 @@ export class Lens {
     window.addEventListener('blur', () => this.fingers.clear(), opts);
   }
 
-  splash(at: number, power: number) {
+  splash(at: number, power: number, level = 2) {
     const drops: Drop[] = [];
     const rand = Math.random;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < (level===1 ? 1 : level===3 ? 5 : 4); i++) {
       const along = i < 2 ? 0.26 + rand() * 0.46 : 0.14 + rand() * 0.72;
       for (let j = 0; j < 5 + power * 6; j++) {
         const d = j ? rand() ** 2 * 0.083 : 0.008;

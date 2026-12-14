@@ -28,7 +28,8 @@ export function openings(id: SegId, wounds: Wound[]) {
       continue;
     }
     if (id === 'head') {
-      list.push({ id, w, u, v, n, half: 0.092, width: 0.088, repeat: false });
+      const k = Math.min(1,0.25 + 0.56*w.depth + 0.15*Math.min(1,w.length/0.18));
+      list.push({ id, w, u, v, n, half: 0.088*k, width: (0.036 + 0.032*w.depth)*k, repeat: false });
       continue;
     }
     if (isCore(id)) {
@@ -72,7 +73,8 @@ function planes(o: Opening) {
   for (let i = 0; i < 12; i++) {
     const a = i * Math.PI / 6;
     const axis = u.clone().multiplyScalar(Math.cos(a) / half).addScaledVector(v, Math.sin(a) / width);
-    const k = (0.97 + 0.067 * Math.cos(a * 5)) / axis.length();
+    const phase = w.center.x*105 + w.center.y*77 + w.center.z*62 + w.depth*4 + u.y;
+    const k = (0.965 + 0.089 * Math.cos(a * 5 + phase) + 0.056*Math.sin(3*a-phase)) / axis.length();
     list.push(side(axis.normalize(), k));
   }
   return list;
@@ -108,22 +110,49 @@ function subtract(tri: Vertex[], planes: Plane[], out: Surface, cover: Surface, 
   }
 }
 
-function walls(g: Tissue, o: Opening, edges: [V,V][]) {
+function walls(g: Tissue, o: Opening, edges: [V,V][], cloth?: number) {
   const { w, n } = o;
   const base = w.center.clone().addScaledVector(n, isCore(o.id) ? -0.164 : -0.048);
   const pt = (p: V, k: number, z: number) => {
     const a = p.clone().sub(w.center);
     return w.center.clone().addScaledVector(a, k).addScaledVector(n, -z);
   };
+  let flaps = 0, bridges = 0;
   for (const [a,b] of edges) {
+    const seed = Math.sin(a.x * 486 + b.z * 731 + a.y * 357);
+    const outward = a.clone().sub(w.center).projectOnPlane(n).normalize();
+    const length = a.distanceTo(b);
+    if (cloth !== undefined && length > 0.007 && seed > -0.5 && flaps++ < 10) {
+      const t = a.clone().lerp(b, 0.37).addScaledVector(n, 0.008 + seed * 0.004)
+        .addScaledVector(outward, 0.012);
+      t.y -= 0.026 + 0.013 * seed;
+      const end = t.clone().lerp(b, 0.36).addScaledVector(n, 0.006);
+      g.tri(a,b,t,cloth,0.64); g.motion(0,0,1,outward);
+      g.tri(b,t,end,cloth,0.45); g.motion(0,1,0.67,outward);
+      const thread = t.clone().addScaledVector(o.u, 0.002);
+      g.tri(t, thread, a, 0xc98d68); g.motion(1,1,0,outward);
+    }
     let p = a, q = b;
     for (const [scale, z, color] of [[1.16, -0.0015, 0x8e1521], [1.03, -0.004, 0xcc4c3b], [0.91, 0.001, fat], [0.84, 0.009, red], [0.68, 0.027, 0x751425]]) {
-      const x = pt(a, scale, z), y = pt(b, scale, z);
-      g.tri(p,q,x,color); g.tri(x,q,y,color);
+      const layer = (point: V) => {
+        const rough = Math.sin(point.x*242 + point.y*398 + point.z*247);
+        return pt(point, scale + 0.034*rough, z + rough*0.0025);
+      };
+      const x = layer(a), y = layer(b);
+      const tint = z === -0.0015 && cloth !== undefined ? 0x53151a : color;
+      const soft = z < 0.01 ? 0.24 : 0;
+      g.tri(p,q,x,tint,0.92+0.12*seed); g.motion(p===a ? 0 : 0.24, p===a ? 0 : 0.24,soft,outward);
+      g.tri(x,q,y,tint,0.85+0.12*seed); g.motion(soft,p===a ? 0 : 0.24,soft,outward);
       p = x; q = y;
     }
     g.tri(p,q,base,marrow);
-    const seed = Math.sin(a.x * 486 + b.z * 731);
+    if (length > 0.008 && seed > 0.35 && bridges++ < 3) {
+      const left = pt(a,0.79,0.008), right = pt(b,0.76,0.017);
+      right.addScaledVector(o.v, -1.73*right.clone().sub(w.center).dot(o.v));
+      const middle = left.clone().lerp(right,0.61).addScaledVector(n, -0.007);
+      g.tube(left,middle,0.0028,0xe68870,0.0012,4);
+      g.tube(middle,right,0.0012,0xa93238,0.0025,4);
+    }
     if (seed > 0.1 && a.distanceToSquared(b) > 0.000014) {
       const tip = pt(a, 0.78, -0.006).addScaledVector(o.v, -0.009 * seed);
       g.tri(a,b,tip,seed > 0.6 ? 0xba2830 : 0xd96553);
@@ -132,7 +161,7 @@ function walls(g: Tissue, o: Opening, edges: [V,V][]) {
   }
 }
 
-export function excise(src: BufferGeometry, list: Opening[], visible = true) {
+export function excise(src: BufferGeometry, list: Opening[], visible = true, cloth?: number, organs = true) {
   let shell = src;
   const lining = new Tissue(), cover = new Surface();
   for (const o of list) {
@@ -143,12 +172,12 @@ export function excise(src: BufferGeometry, list: Opening[], visible = true) {
     if (shell !== src) shell.dispose();
     shell = out.build();
     if (!visible) continue;
-    walls(lining, o, edges);
+    walls(lining, o, edges, cloth);
     if (!isCore(o.id)) limbInterior(lining, o);
   }
   if (visible && list.length && isCore(list[0].id)) {
-    if (list[0].id === 'head') skull(lining, true);
-    else trunkInterior(lining, list);
+    if (list[0].id === 'head') skull(lining, true, list.map(o=>o.w.center));
+    else trunkInterior(lining, list, organs);
   }
   return { shell, cover: cover.build(), lining: lining.build() };
 }

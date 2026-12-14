@@ -14,13 +14,13 @@ export function shafts(id: SegId) {
 export const STUMP = { projection: 0.047, slope: 0.27, fragments: 30 } as const;
 
 /** Ось Y направлена наружу. Противоположные кромки скола имеют обратный профиль. */
-export function fracture(id: SegId, r: number, distal: boolean, slope: number) {
+export function fracture(id: SegId, r: number, distal: boolean, slope: number, tilt = 0, phase = 0) {
   const g = new Tissue();
   const sign = distal ? -1 : 1;
   const ring = (radius: number, y: number, uneven: number) => Array.from({ length: 28 }, (_, i) => {
-    const a = Math.PI * i / 14, noise = Math.sin(a * 7 + 0.3) + Math.cos(a * 11);
+    const a = Math.PI * i / 14, noise = Math.sin(a * 7 + 0.3 + phase) + Math.cos(a * 11 - phase);
     const s = r * radius * (1 + uneven * noise);
-    return new V(Math.cos(a) * s, r * (y + noise * uneven), Math.sin(a) * s);
+    return new V(Math.cos(a) * s, r * (y + noise * uneven + 0.19 * sign * (slope * Math.cos(a) + tilt * Math.sin(a))), Math.sin(a) * s);
   });
   const skin = ring(1.03, 0.045, 0.026), yellow = ring(0.91, 0.082, 0.054);
   const muscle = ring(0.755, 0.075, 0.061), core = ring(0.48, 0.015, 0.076);
@@ -45,7 +45,7 @@ export function fracture(id: SegId, r: number, distal: boolean, slope: number) {
     const height = (distal ? 0.016 : STUMP.projection) * (1 - Math.abs(x) * 0.27);
     const rim = (scale: number, y: number, jag: number) => Array.from({ length: 12 }, (_, i) => {
       const a = i * Math.PI / 6, k = Math.cos(a), l = Math.sin(a);
-      const crack = (0.34 * Math.cos(a * 5) + 0.1 * Math.sin(a * 3) + k * slope) * radius;
+      const crack = (0.34 * Math.cos(a * 5 + phase) + 0.1 * Math.sin(a * 3) + k * slope + l * tilt) * radius;
       return new V(base + k * scale * radius, Math.min(distal ? 0.033 : 0.06, y + sign * jag * crack), l * scale * radius);
     });
     const end = rim(0.93, height, 1), hole = rim(0.56, height - 0.001, 1);
@@ -53,7 +53,13 @@ export function fracture(id: SegId, r: number, distal: boolean, slope: number) {
     g.band(rim(1.14, -0.003, 0), middle, 0xeac090);
     g.band(middle, end, ivory, 0.06);
     g.band(end, hole, 0xfff7d2);
-    g.band(hole, rim(0, height - 0.007, 0), marrow);
+    const inner = rim(0.39,height - 0.003,0.64);
+    g.band(hole, inner, 0xc88255, 0.34);
+    g.band(inner, rim(0, height - 0.009, 0), marrow);
+    for (let j=0; j<12; j+=3) {
+      g.tri(hole[j],inner[(j+1)%12],inner[(j+2)%12],0xf7de9d);
+      g.tube(middle[j],end[(j+1)%12],radius*0.095,0xffdb9a,radius*0.034,4);
+    }
     g.tri(middle[2], end[3], end[3].clone().add(new V(0.006, 0.009, 0.004)), ivory);
   }
   return g.build();
@@ -86,7 +92,15 @@ export function limbInterior(g: Tissue, o: Opening) {
     const d = span(axis) * (0.87 - t * t * 0.57);
     const r = size * Math.min(span(across) * 0.86, 0.041);
     const a = center.clone().addScaledVector(axis, -d), b = center.clone().addScaledVector(axis, d);
-    g.tube(a, b, r, ivory, r * 0.91, 9);
+    const left = center.clone().addScaledVector(axis,-r*0.27);
+    const right = center.clone().addScaledVector(axis,r*0.34);
+    g.tube(a, left, r, ivory, r * 0.91, 9);
+    g.tube(right,b,r*0.92,0xffda9b,r,9);
+    g.tube(left,right,r*0.46,marrow,r*0.52,6);
+    for (const sign of [-1,1]) {
+      const tip = center.clone().addScaledVector(n,r).addScaledVector(axis,r*0.35*sign);
+      g.tri(center.clone().addScaledVector(axis,-sign*r*1.6), left.clone().addScaledVector(across,r*sign),tip,ivory);
+    }
     for (const p of [a, b]) g.oval(p, r * 1.19, r * 1.15, r * 1.18, 0xffdda3, 0, 7);
   }
 }

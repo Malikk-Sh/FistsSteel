@@ -56,7 +56,7 @@ export type SimEvent =
 
 export type BenchAction =
   | { kind: 'disarm'; hand: LimbSide }
-  | { kind: 'mark' | 'deep' | 'sever' | 'crown'; seg: SegId; anatomy?: boolean };
+  | { kind: 'mark' | 'deep' | 'sever' | 'crown' | 'partial'; seg: SegId; anatomy?: boolean };
 
 export interface SimOptions {
   arena: ArenaGeom;
@@ -78,6 +78,7 @@ export class Simulation implements SimContext {
   readonly rng: Rng;
   readonly friendlyFire: boolean;
   time = 0;
+  partialCuts = false;
   tickCount = 0;
   events: SimEvent[] = [];
   private readonly benchQueue: { fighter: Fighter; action: BenchAction }[] = [];
@@ -222,7 +223,9 @@ export class Simulation implements SimContext {
         if (action.kind === 'crown') {
           if (action.seg === 'head') this.combat.benchCrown(fighter, actor?.id);
         } else if (action.kind === 'sever') this.combat.forceSever(fighter, action.seg, actor?.id);
-        else this.combat.benchCut(fighter, action.seg, action.kind, actor);
+        else if (action.kind === 'partial') {
+          if (action.anatomy && this.partialCuts) this.combat.benchCut(fighter, action.seg, 'deep', actor, true);
+        } else this.combat.benchCut(fighter, action.seg, action.kind, actor);
       }
     }
     this.benchQueue.length = 0;

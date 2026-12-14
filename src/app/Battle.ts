@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { BattleClock, IMPACT, impactOf, Landings } from './Impact';
+import { Moment } from './Moment';
+import { frameImpact, BattleClock, IMPACT, impactOf, Landings } from './Impact';
 import { Lens } from '../ui/Lens';
 import { DT } from '../sim/constants';
 import { Simulation, SimEvent } from '../sim/Simulation';
@@ -51,10 +52,11 @@ export class Battle {
   readonly cfg: BattleConfig;
   sim!: Simulation;
   enc!: Encounter;
+  readonly moment = new Moment();
   private readonly clock = new BattleClock();
   private readonly lens: Lens;
   private readonly landings = new Landings();
-  private focus: { id: number; seg: SegId; point: THREE.Vector3; local: THREE.Vector3; strength: number } | null = null;
+  private focus: { at: number; by: number; direction: THREE.Vector3; id: number; seg: SegId; point: THREE.Vector3; local: THREE.Vector3; strength: number } | null = null;
   private buzz = 0;
   /** Сколько тиков, включая текущий, ещё пройдёт в этом кадре (по нему ход пальца кадра делится между тиками). */
   private ticksLeft = 1;
@@ -70,6 +72,21 @@ export class Battle {
   private replayIndex = 0;
   stepMode = false;
   private stepRequests = 0;
+  private anatomySteps = 0;
+  private stepped = false;
+  private recordingMode = '';
+  anatomyTick() {
+    if (!this.anatomy) return;
+    this.setPaused(true);
+    this.anatomySteps++;
+  }
+  demoPuddle(f: Fighter) {
+    if (this.settings.hitMarks && this.settings.arenaBlood) this.renderer.wounds.pool(f.pelvisPos());
+  }
+  demoStains(f: Fighter, power: number) {
+    if (this.settings.hitMarks) this.renderer.fighterView(f.id)?.spatter(power);
+  }
+  get goreSettings() { return this.settings; }
   private tutorialStage = 0;
   private tutorialT = 0;
   private parrySeen = false;
@@ -109,6 +126,7 @@ export class Battle {
 
   private build(): void {
     this.sim = new Simulation({ arena: { radius: ARENA_RADIUS, curbHeight: 0.5 }, seed: this.cfg.setup.seed });
+    this.sim.partialCuts = this.settings.partialCuts;
     this.enc = new Encounter(this.sim, this.cfg.setup);
     this.enc.start();
     this.hero.followNearest = true;
@@ -122,11 +140,13 @@ export class Battle {
     this.hud.setWaves(this.enc.totalWaves, 0);
     this.hud.setGoal(this.cfg.setup.objective === 'disarm' ? 'Цель: обезоружить мечника' : '');
     this.hud.setVisible(true);
+    this.moment.clear();
     this.clock.reset();
     this.lens.clear();
     this.landings.reset();
     this.focus = null;
-    this.stepRequests = 0;
+    this.stepped = false;
+    this.stepRequests = this.anatomySteps = 0;
     this.hitstopLog.length = 0;
     this.exchange = { at: -10, level: 0 };
     this.outcomeNotified = false;
@@ -152,11 +172,15 @@ export class Battle {
   }
 
   syncEffects() {
-    if (!this.settings.slowMotion) {
-      this.clock.cancel();
-      this.focus = null;
-    }
-    if (!this.settings.hitMarks) this.lens.clear();
+    this.sim.partialCuts = this.settings.partialCuts;
+    if (!this.sim.partialCuts) for (const f of this.sim.fighters) f.partial = null;
+    if (!this.settings.slowMotion) this.clock.cancel();
+    if (!this.settings.cinematic) this.focus = null;
+    const mode = [this.settings.hitMarks,this.settings.gore,this.settings.arenaBlood,this.settings.detailed,
+      this.settings.organs,this.settings.quality].join('/');
+    if (!this.settings.momentReplay || mode!==this.recordingMode) this.moment.clear();
+    this.recordingMode=mode;
+    if (!this.settings.hitMarks || !this.settings.screenBlood) this.lens.clear();
   }
 
   setPaused(p: boolean): void {
@@ -182,7 +206,7 @@ export class Battle {
     rec.aimRadius = rec.rightMode === 'analog' ? 60 / this.settings.bladeSens : 60;
     if (rec.rightMode === 'sword') {
       const yaw = this.hero.motor.heading;
-      const m = this.renderer.rig.camera.matrixWorld.elements;
+      const m = this.renderer.rig.inputMatrix.elements;
       const lateral = Math.cos(yaw) * m[0] - Math.sin(yaw) * m[2];
       // Строго сбоку взмах виден в глубину. Не меняем сторону из-за покачивания на границе.
       if (Math.abs(lateral) > 0.2) rec.flipSwordSides = lateral < 0;
@@ -236,7 +260,7 @@ export class Battle {
     it.aimX = armed ? a.keyX : 0;
     it.aimY = armed ? -a.keyY : 0;
     // Ось камеры нужна режиму «Только кисть» и повторам. Свободный стик использует оси героя.
-    const cm = this.renderer.rig.camera.matrixWorld.elements;
+    const cm = this.renderer.rig.inputMatrix.elements;
     const crl = Math.hypot(cm[0], cm[2]);
     it.aimRX = !it.swordStick && crl > 1e-6 ? cm[0] / crl : 1;
     it.aimRZ = !it.swordStick && crl > 1e-6 ? cm[2] / crl : 0;
@@ -280,7 +304,10 @@ export class Battle {
     this.sim.combat.hitstopRequest = 0;
     if (req > 0 && !this.stepMode) this.applyHitstop(req);
     for (const f of this.sim.fighters) {
-      if (this.landings.touch(f, this.renderer.wounds.wet) && this.settings.hitMarks) this.audio.splash();
+      if (this.landings.touch(f, this.renderer.wounds.wet) && this.settings.hitMarks) {
+        this.audio.splash();
+        if (this.landings.point) this.renderer.wounds.landing(this.landings.point);
+      }
     }
   }
 
@@ -305,18 +332,25 @@ export class Battle {
     const { main, wound } = impactOf(events, heroId);
     this.renderer.handleEvents(events, main?.fatal);
     this.buzz = 0;
-    if (wound && this.settings.hitMarks && !this.anatomy) this.lens.splash(this.clock.now, wound);
+    if (wound && this.settings.screenBlood && this.settings.hitMarks && !this.anatomy) {
+      this.lens.splash(this.clock.now, wound, this.settings.gore);
+    }
     if (main) {
       const e = main.contact;
       const sever = e.type === 'sever';
       this.contactHold = { fighter: e.fighter, pos: e.pos.clone(), until: this.sim.time + (sever ? 2.2 : 1.3),
         piece: sever ? e.segs[0] ?? e.seg : null };
-      if (this.clock.start(main, this.settings.slowMotion && !this.anatomy && !this.stepMode)) {
+      const running = !this.anatomy && !this.stepMode;
+      if (running && this.settings.momentReplay) this.moment.mark(main);
+      const slow = this.clock.start(main, this.settings.slowMotion && running);
+      if (slow) this.audio.slow();
+      const followUp = main.fatal && this.focus && this.clock.now-this.focus.at < 0.08;
+      if (running && this.settings.cinematic && (slow || followUp || (!this.settings.slowMotion && (sever || main.fatal) && !this.focus))) {
         const cache = this.sim.fighterById(e.fighter)!.rag.seg[e.seg].cache;
         const local = e.pos.clone().sub(cache.pos).applyQuaternion(cache.rot.clone().invert());
         // Если бой продолжается, оставляем место для героя и следующей угрозы.
         const strength = main.fatal && this.enc.outcome ? 1 : 0.62;
-        this.focus = { id: e.fighter, seg: e.seg, point: e.pos.clone(), local, strength };
+        this.focus = { at: followUp ? this.focus!.at : this.clock.now, by: e.by, direction: (e.type==='hit'?e.pass:e.dir).clone().normalize(), id: e.fighter, seg: e.seg, point: e.pos.clone(), local, strength };
       }
       if (sever) this.audio.sever();
       if (this.settings.hitMarks) this.audio.injury(main, !!this.renderer.fighterView(e.fighter)?.exposed(e.seg));
@@ -391,6 +425,9 @@ export class Battle {
           break;
         case 'pickup':
           this.audio.pickup();
+          break;
+        case 'fall':
+          this.audio.fall();
           break;
         case 'status':
           if (!main && e.status !== 'active') this.audio.fall();
@@ -481,27 +518,36 @@ export class Battle {
     const hero = this.enc.hero;
     const rig = this.renderer.rig;
     rig.frame(dt, this.collectFramePoints(), _v.copy(hero.pelvisPos()), instant);
-    if (!this.clock.slow) this.focus = null;
+    if (this.focus && this.clock.now-this.focus.at >= IMPACT.seconds) this.focus = null;
     const focus = this.focus;
     if (!focus) return;
     const cache = this.sim.fighterById(focus.id)?.rag.seg[focus.seg].cache;
     if (!cache) return;
-    const age = this.clock.age;
+    const age = this.clock.now - focus.at;
     const k = THREE.MathUtils.smoothstep(age, 0, 0.21) * (1 - THREE.MathUtils.smoothstep(age, 0.54, IMPACT.seconds));
     const at = _v.copy(focus.local).applyQuaternion(cache.rot).add(cache.pos);
     at.lerp(focus.point, 1 - THREE.MathUtils.smoothstep(age, 0.04, 0.28));
-    rig.accent(at, k * focus.strength);
+    const victim = this.sim.fighterById(focus.id)!.rag.seg.chest.cache.pos;
+    const attacker = this.sim.fighterById(focus.by)?.rag.seg.chest.cache.pos ?? hero.rag.seg.chest.cache.pos;
+    const extent = frameImpact(at,focus.direction,victim,attacker,hero.rag.seg.chest.cache.pos);
+    const strength = this.sim.fighters.length > 2 && !this.enc.outcome ? 0.38 : focus.strength;
+    rig.accent(at, k*strength, focus.direction.x < 0 ? -1 : 1, extent);
   }
 
   /** Кадр: realDt — реальное время кадра. */
   frame(realDt: number): void {
+    if (this.moment.playing) { this.moment.advance(realDt); return; }
     const t0 = performance.now();
     if (realDt > 0.25) {
       realDt = DT;
       this.clock.acc = 0;
     }
     let sceneDt = 0;
-    if (this.stepMode) {
+    if (this.anatomy && this.anatomySteps>0) {
+      this.clock.acc = this.hitstop = 0;
+      this.stepped=true;
+      while (this.anatomySteps>0) { this.anatomySteps--; this.tick(); sceneDt+=DT; }
+    } else if (this.stepMode) {
       this.clock.cancel();
       this.clock.acc = this.hitstop = 0;
       if (!this.paused) while (this.stepRequests > 0) {
@@ -510,7 +556,8 @@ export class Battle {
         sceneDt += DT;
       }
     } else if (!this.paused) {
-      sceneDt = this.clock.advance(realDt, left => {
+      this.stepped=false;
+      sceneDt = this.clock.advance(realDt*(this.anatomy?.speed ?? 1), left => {
         this.ticksLeft = left;
         this.tick();
       });
@@ -519,14 +566,19 @@ export class Battle {
     // события, не доставшиеся тикам (кадр без тиков), — в распознаватель: HUD показывает пальцы сразу
     this.syncAttackMode();
     this.input.flushAll();
-    const alpha = this.stepMode ? 1 : this.clock.alpha;
+    const alpha = this.stepMode || this.stepped ? 1 : this.clock.alpha;
     if (this.anatomy) {
       this.anatomy.frame(this.renderer, realDt);
       for (const f of this.sim.fighters) this.renderer.fighterView(f.id)?.inspectBones(this.anatomy.inspecting(f.id), this.anatomy.soft);
     }
     else this.updateCamera(this.paused ? 0 : realDt);
     this.renderer.render(alpha, sceneDt, this.sim.time);
+    if (this.settings.momentReplay && !this.anatomy && !this.paused && !this.stepMode && !this.outcomeNotified) {
+      this.moment.capture(this.renderer.renderer.domElement,realDt,this.renderer.quality==='low');
+    }
     const fx = this.renderer.wounds;
+    if (sceneDt>0 && fx.dripSound) this.audio.debris(false);
+    if (sceneDt>0 && fx.fragments.landed) this.audio.debris(true);
     if (fx.pulsePower && sceneDt > 0) this.audio.flow(fx.pulsePower);
     fx.pulsePower = 0;
     if (!this.anatomy) {
@@ -643,5 +695,6 @@ export class Battle {
     this.sim.dispose();
     this.hud.dispose();
     this.lens.dispose();
+    this.moment.clear();
   }
 }
