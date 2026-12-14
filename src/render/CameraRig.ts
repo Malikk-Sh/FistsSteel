@@ -13,6 +13,8 @@ const _d = new THREE.Vector3();
  */
 export class CameraRig {
   readonly camera: THREE.PerspectiveCamera;
+  /** Положение без приближения для управления кистью и записи ввода. */
+  readonly inputPosition = new THREE.Vector3();
   readonly pitch = (32 * Math.PI) / 180;
   readonly vfov = 34;
   private readonly target = new THREE.Vector3(0, 0, 0);
@@ -50,6 +52,7 @@ export class CameraRig {
   }
 
   snap(hero: THREE.Vector3): void {
+    this.shakeAmp = 0;
     this.target.set(hero.x, 0, hero.z);
   }
 
@@ -130,6 +133,7 @@ export class CameraRig {
     const k = instant ? 1 : 1 - Math.exp(-4 * dt);
     this.target.lerp(focus, k);
     cam.position.copy(this.target).addScaledVector(_f, -this.dist);
+    if (!this.shakeScale) this.shakeAmp = 0;
     if (this.shakeAmp > 0.001) {
       this.shakeT += dt;
       const a = this.shakeAmp;
@@ -137,7 +141,17 @@ export class CameraRig {
       cam.position.y += Math.sin(this.shakeT * 53 + 1.3) * a * 0.4;
       this.shakeAmp *= Math.exp(-9 * dt);
     }
+    this.inputPosition.copy(cam.position);
     cam.lookAt(this.target);
+    cam.updateMatrixWorld();
+  }
+
+  /** Сдвиг вдоль фиксированной оси обзора. Базовые дистанция, цель и оси ввода не меняются. */
+  accent(point: THREE.Vector3, blend: number) {
+    const cam = this.camera;
+    const goal = _d.copy(point).addScaledVector(_f.set(0, -Math.sin(this.pitch), -Math.cos(this.pitch)),
+      -clamp(this.dist * 0.54, 2.45, 4.3));
+    cam.position.lerpVectors(this.inputPosition, goal, blend);
     cam.updateMatrixWorld();
   }
 

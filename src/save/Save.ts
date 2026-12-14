@@ -2,6 +2,8 @@ import type { ItemKind } from '../sim/items/profiles';
 
 export interface Settings {
   sound: boolean;
+  volume: number;
+  slowMotion: boolean;
   vibration: boolean;
   hitMarks: boolean;
   arcadeFinish: boolean;
@@ -33,7 +35,7 @@ export interface SaveData {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  sound: true, vibration: true, hitMarks: true, arcadeFinish: true, shake: 1, mirrorHud: false, sensitivity: 1, bladeSens: 1, swordControl: 'analog', quality: 'high', fullscreen: false, swipe: 24,
+  sound: true, volume: 0.8, slowMotion: true, vibration: true, hitMarks: true, arcadeFinish: true, shake: 1, mirrorHud: false, sensitivity: 1, bladeSens: 1, swordControl: 'analog', quality: 'high', fullscreen: false, swipe: 24,
 };
 
 export function defaultSave(): SaveData {
@@ -61,6 +63,8 @@ export function validateSave(raw: unknown): SaveData {
   const s = (r.settings ?? {}) as Record<string, unknown>;
   d.settings = {
     sound: typeof s.sound === 'boolean' ? s.sound : true,
+    volume: num(s.volume, 0, 1, DEFAULT_SETTINGS.volume),
+    slowMotion: s.slowMotion !== false,
     vibration: typeof s.vibration === 'boolean' ? s.vibration : true,
     hitMarks: typeof s.hitMarks === 'boolean' ? s.hitMarks : true,
     arcadeFinish: s.arcadeFinish !== false,

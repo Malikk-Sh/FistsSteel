@@ -174,13 +174,14 @@ export class App {
   applySettings(): void {
     const s = this.save.data.settings;
     this.audio.enabled = s.sound;
+    this.audio.setVolume(s.volume);
+    this.battle?.syncEffects();
     this.input.sensitivity = s.sensitivity;
     this.input.swipeThreshold = s.swipe;
     this.input.leftHanded = s.mirrorHud;
     this.renderer.rig.shakeScale = s.shake;
     this.renderer.setHitMarks(s.hitMarks);
-    if (this.renderer.quality !== s.quality) this.renderer.setQuality(s.quality);
-    else this.renderer.setQuality(s.quality);
+    if (!this.battle || this.renderer.quality !== s.quality) this.renderer.setQuality(s.quality);
     this.battle?.hud.setMirror(s.mirrorHud);
   }
 
@@ -207,6 +208,7 @@ export class App {
     // частота кадров для оценки скорости пальца: события касания приходят раз в кадр
     this.input.rec.noteFrame(dt * 1000);
     if (this.battle) {
+      if (document.hidden && !this.manual) return;
       this.battle.frame(dt);
       if (this.perfEl) {
         const st = this.battle.frameStats();
@@ -411,6 +413,8 @@ export class App {
         else this.exitFullscreen();
       }),
       chk('Звук', () => s.sound, (v) => (s.sound = v)),
+      rng('Громкость', 0, 1, 0.05, () => s.volume, v => s.volume = v),
+      chk('Замедление при ударе', () => s.slowMotion, v => s.slowMotion = v),
       chk('Вибрация', () => s.vibration, (v) => (s.vibration = v)),
       chk('Следы попаданий', () => s.hitMarks, (v) => (s.hitMarks = v)),
       chk('Аркадный финиш в кампании', () => s.arcadeFinish, (v) => (s.arcadeFinish = v)),

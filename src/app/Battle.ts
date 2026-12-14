@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { DT, MAX_CATCHUP_STEPS } from '../sim/constants';
+import { BattleClock, IMPACT, impactOf, Landings } from './Impact';
+import { Lens } from '../ui/Lens';
+import { DT } from '../sim/constants';
 import { Simulation, SimEvent } from '../sim/Simulation';
 import { Encounter, EncounterSetup } from '../sim/encounter/Encounter';
 import { PICKUP_HOLD, PICKUP_SHOW, reachableItem } from '../sim/ai/AIBrain';
@@ -49,11 +51,16 @@ export class Battle {
   readonly cfg: BattleConfig;
   sim!: Simulation;
   enc!: Encounter;
-  private acc = 0;
+  private readonly clock = new BattleClock();
+  private readonly lens: Lens;
+  private readonly landings = new Landings();
+  private focus: { id: number; seg: SegId; point: THREE.Vector3; local: THREE.Vector3; strength: number } | null = null;
+  private buzz = 0;
   /** Сколько тиков, включая текущий, ещё пройдёт в этом кадре (по нему ход пальца кадра делится между тиками). */
   private ticksLeft = 1;
   paused = false;
-  hitstop = 0;
+  get hitstop() { return this.clock.hold; }
+  set hitstop(s: number) { this.clock.hold = s; }
   private outcomeNotified = false;
   readonly hud: Hud;
   anatomy?: Anatomy;
@@ -96,6 +103,7 @@ export class Battle {
       onReset: cfg.training ? () => (this.hooks.onResetExchange ? this.hooks.onResetExchange(this) : this.restart()) : null,
     });
     this.hud.setMirror(settings.mirrorHud);
+    this.lens = new Lens(hudParent);
     this.build();
   }
 
@@ -114,8 +122,12 @@ export class Battle {
     this.hud.setWaves(this.enc.totalWaves, 0);
     this.hud.setGoal(this.cfg.setup.objective === 'disarm' ? 'Цель: обезоружить мечника' : '');
     this.hud.setVisible(true);
-    this.acc = 0;
-    this.hitstop = 0;
+    this.clock.reset();
+    this.lens.clear();
+    this.landings.reset();
+    this.focus = null;
+    this.stepRequests = 0;
+    this.hitstopLog.length = 0;
     this.exchange = { at: -10, level: 0 };
     this.outcomeNotified = false;
     this.tutorialStage = 0;
@@ -129,6 +141,7 @@ export class Battle {
   /** «Повторить» / сброс обмена: полностью пересоздать мир, без накопления тел и слушателей. */
   restart(): void {
     this.input.cancelAll();
+    this.audio.stopEffects();
     this.renderer.detach();
     this.sim.dispose();
     this.paused = false;
@@ -138,17 +151,26 @@ export class Battle {
     this.build();
   }
 
+  syncEffects() {
+    if (!this.settings.slowMotion) {
+      this.clock.cancel();
+      this.focus = null;
+    }
+    if (!this.settings.hitMarks) this.lens.clear();
+  }
+
   setPaused(p: boolean): void {
     this.paused = p;
     if (p) {
       // пауза: оба указателя, ожидающие команды и буфер атаки очищаются без синтетической атаки
       this.input.cancelAll();
+      this.audio.stopEffects();
       this.enc.hero.arms.clearBuffer();
     }
   }
 
   requestStep(): void {
-    this.stepRequests++;
+    if (this.stepMode && !this.paused) this.stepRequests++;
   }
 
   private syncAttackMode(): void {
@@ -224,7 +246,7 @@ export class Battle {
       it.aimY = -pad.dy * pad.mag;
     }
     // положение камеры: экранный ход цели и движение рабочей точки — в перспективе кадра
-    const cpos = this.renderer.rig.camera.position;
+    const cpos = this.renderer.rig.inputPosition;
     it.aimCam = !it.swordStick;
     it.aimCX = cpos.x;
     it.aimCY = cpos.y;
@@ -246,11 +268,20 @@ export class Battle {
     this.enc.preTick(DT);
     this.anatomy?.beforeTick();
     this.sim.tick();
+    const wave = this.enc.waveIndex;
     this.enc.postTick(DT);
+    if (wave !== this.enc.waveIndex) {
+      this.contactHold = this.focus = null;
+      this.clock.cancel();
+      this.landings.reset();
+    }
     this.handleEvents(this.sim.events);
     const req = this.sim.combat.hitstopRequest;
     this.sim.combat.hitstopRequest = 0;
-    if (req > 0) this.applyHitstop(req);
+    if (req > 0 && !this.stepMode) this.applyHitstop(req);
+    for (const f of this.sim.fighters) {
+      if (this.landings.touch(f, this.renderer.wounds.wet) && this.settings.hitMarks) this.audio.splash();
+    }
   }
 
   /**
@@ -270,12 +301,31 @@ export class Battle {
   }
 
   private handleEvents(events: SimEvent[]): void {
-    this.renderer.handleEvents(events);
     const heroId = this.enc.hero.id;
+    const { main, wound } = impactOf(events, heroId);
+    this.renderer.handleEvents(events, main?.fatal);
+    this.buzz = 0;
+    if (wound && this.settings.hitMarks && !this.anatomy) this.lens.splash(this.clock.now, wound);
+    if (main) {
+      const e = main.contact;
+      const sever = e.type === 'sever';
+      this.contactHold = { fighter: e.fighter, pos: e.pos.clone(), until: this.sim.time + (sever ? 2.2 : 1.3),
+        piece: sever ? e.segs[0] ?? e.seg : null };
+      if (this.clock.start(main, this.settings.slowMotion && !this.anatomy && !this.stepMode)) {
+        const cache = this.sim.fighterById(e.fighter)!.rag.seg[e.seg].cache;
+        const local = e.pos.clone().sub(cache.pos).applyQuaternion(cache.rot.clone().invert());
+        // Если бой продолжается, оставляем место для героя и следующей угрозы.
+        const strength = main.fatal && this.enc.outcome ? 1 : 0.62;
+        this.focus = { id: e.fighter, seg: e.seg, point: e.pos.clone(), local, strength };
+      }
+      if (sever) this.audio.sever();
+      if (this.settings.hitMarks) this.audio.injury(main, !!this.renderer.fighterView(e.fighter)?.exposed(e.seg));
+      if (main.fatal && (e.fighter === heroId || e.by === heroId)) this.vibrate(e.fighter === heroId ? 98 : 78);
+    }
     for (const e of events) {
-      // кадр удерживает область сильного контакта: проруб, тяжёлое попадание, отделение
-      if (e.type === 'hit' && (e.cut === 'deep' || e.heavy)) this.contactHold = { fighter: e.fighter, pos: e.pos.clone(), until: this.sim.time + 1.3, piece: null };
-      if (e.type === 'sever') this.contactHold = { fighter: e.fighter, pos: e.pos.clone(), until: this.sim.time + 2.2, piece: e.segs[0] ?? null };
+      if (!main && e.type === 'hit' && e.heavy) {
+        this.contactHold = { fighter: e.fighter, pos: e.pos.clone(), until: this.sim.time + 1.3, piece: null };
+      }
       switch (e.type) {
         case 'clash': {
           const mine = e.attacker === heroId || e.defender === heroId;
@@ -303,6 +353,10 @@ export class Battle {
             if (e.fighter === heroId) this.hud.injure(e.seg, this.sim.time);
             break;
           }
+          if (main && main.contact !== e && e.cut && !e.armored) {
+            if (e.fighter === heroId) this.hud.injure(e.seg, this.sim.time);
+            break;
+          }
           if (e.torsoImpact) this.audio.torsoImpact(e.torsoImpact);
           if (e.cut) {
             if (e.armored) this.audio.armorHit(e.intensity * (e.cut === 'mark' ? 0.55 : 1), e.cut === 'deep');
@@ -318,14 +372,13 @@ export class Battle {
           break;
         }
         case 'sever':
-          this.audio.sever();
           if (e.fighter === heroId) {
             this.hud.injure(e.seg, this.sim.time);
             this.vibrate(70);
           } else if (e.by === heroId) this.vibrate(30);
           break;
         case 'disarm':
-          this.audio.gripLoss();
+          if (!main || main.contact.fighter !== e.fighter) this.audio.gripLoss();
           break;
         case 'itemFloor':
           this.audio.itemFloor(e.intensity, e.kind === 'hammer' || e.kind === 'round_shield');
@@ -340,18 +393,22 @@ export class Battle {
           this.audio.pickup();
           break;
         case 'status':
-          if (e.status !== 'active') this.audio.fall();
+          if (!main && e.status !== 'active') this.audio.fall();
           break;
         default:
           break;
       }
     }
+    if (this.buzz && this.settings.vibration) this.flushVibration();
   }
 
   private vibrate(ms: number): void {
-    if (!this.settings.vibration) return;
+    this.buzz = Math.max(this.buzz, ms);
+  }
+
+  private flushVibration() {
     try {
-      navigator.vibrate?.(ms);
+      navigator.vibrate?.(this.buzz);
     } catch {
       /* ignore */
     }
@@ -422,58 +479,64 @@ export class Battle {
 
   private updateCamera(dt: number, instant = false): void {
     const hero = this.enc.hero;
-    this.renderer.rig.frame(dt, this.collectFramePoints(), _v.copy(hero.pelvisPos()), instant);
+    const rig = this.renderer.rig;
+    rig.frame(dt, this.collectFramePoints(), _v.copy(hero.pelvisPos()), instant);
+    if (!this.clock.slow) this.focus = null;
+    const focus = this.focus;
+    if (!focus) return;
+    const cache = this.sim.fighterById(focus.id)?.rag.seg[focus.seg].cache;
+    if (!cache) return;
+    const age = this.clock.age;
+    const k = THREE.MathUtils.smoothstep(age, 0, 0.21) * (1 - THREE.MathUtils.smoothstep(age, 0.54, IMPACT.seconds));
+    const at = _v.copy(focus.local).applyQuaternion(cache.rot).add(cache.pos);
+    at.lerp(focus.point, 1 - THREE.MathUtils.smoothstep(age, 0.04, 0.28));
+    rig.accent(at, k * focus.strength);
   }
 
   /** Кадр: realDt — реальное время кадра. */
   frame(realDt: number): void {
     const t0 = performance.now();
-    // после длинного фонового перерыва — сброс накопителя
     if (realDt > 0.25) {
       realDt = DT;
-      this.acc = 0;
+      this.clock.acc = 0;
     }
-    if (!this.paused) {
-      if (this.hitstop > 0) {
-        // короткая остановка: ввод копится в очереди, окна отбива в игровых часах не удлиняются
-        this.hitstop -= realDt;
-      } else if (this.stepMode) {
-        while (this.stepRequests > 0) {
-          this.stepRequests--;
-          this.tick();
-        }
-        this.acc = 0;
-      } else {
-        this.acc += realDt;
-        let steps = 0;
-        const planned = Math.min(MAX_CATCHUP_STEPS, Math.floor(this.acc / DT + 1e-6));
-        while (this.acc >= DT && steps < MAX_CATCHUP_STEPS) {
-          this.ticksLeft = Math.max(1, planned - steps);
-          this.tick();
-          this.acc -= DT;
-          steps++;
-          if (this.hitstop > 0) break;
-        }
-        if (steps >= MAX_CATCHUP_STEPS) this.acc = Math.min(this.acc, DT);
-        this.ticksLeft = 1;
+    let sceneDt = 0;
+    if (this.stepMode) {
+      this.clock.cancel();
+      this.clock.acc = this.hitstop = 0;
+      if (!this.paused) while (this.stepRequests > 0) {
+        this.stepRequests--;
+        this.tick();
+        sceneDt += DT;
       }
+    } else if (!this.paused) {
+      sceneDt = this.clock.advance(realDt, left => {
+        this.ticksLeft = left;
+        this.tick();
+      });
+      this.ticksLeft = 1;
     }
     // события, не доставшиеся тикам (кадр без тиков), — в распознаватель: HUD показывает пальцы сразу
     this.syncAttackMode();
     this.input.flushAll();
-    const alpha = this.paused || this.stepMode || this.hitstop > 0 ? 1 : Math.min(1, this.acc / DT);
+    const alpha = this.stepMode ? 1 : this.clock.alpha;
     if (this.anatomy) {
       this.anatomy.frame(this.renderer, realDt);
       for (const f of this.sim.fighters) this.renderer.fighterView(f.id)?.inspectBones(this.anatomy.inspecting(f.id), this.anatomy.soft);
     }
-    else this.updateCamera(realDt);
-    this.renderer.render(alpha, this.paused ? 0 : realDt, this.sim.time);
+    else this.updateCamera(this.paused ? 0 : realDt);
+    this.renderer.render(alpha, sceneDt, this.sim.time);
+    const fx = this.renderer.wounds;
+    if (fx.pulsePower && sceneDt > 0) this.audio.flow(fx.pulsePower);
+    fx.pulsePower = 0;
     if (!this.anatomy) {
       this.updateHud();
-      this.updateTutorial(realDt);
+      this.lens.draw(this.clock.now);
+      this.updateTutorial(this.paused ? 0 : realDt);
     }
     if (this.enc.outcomeReady && !this.outcomeNotified) {
       this.outcomeNotified = true;
+      this.lens.clear();
       this.input.cancelAll();
       if (this.enc.outcome === 'victory') this.audio.victory();
       else this.audio.defeat();
@@ -575,8 +638,10 @@ export class Battle {
   }
 
   dispose(): void {
+    this.audio.stopEffects();
     this.renderer.detach();
     this.sim.dispose();
     this.hud.dispose();
+    this.lens.dispose();
   }
 }

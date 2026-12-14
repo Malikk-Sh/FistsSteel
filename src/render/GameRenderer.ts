@@ -229,12 +229,12 @@ export class GameRenderer {
   }
 
   /** Несколько контактов одного взмаха дают один толчок по самому сильному событию. */
-  private shake(amount: number): void {
+  private shake(amount: number, fatal = false): void {
     if (this.time - this.shakeAt > 0.075) {
       this.shakeAt = this.time;
       this.peakShake = 0;
     }
-    const peak = Math.min(0.07, amount);
+    const peak = Math.min(fatal ? 0.125 : 0.07, amount);
     if (peak > this.peakShake) {
       this.rig.shake(peak - this.peakShake);
       this.peakShake = peak;
@@ -258,7 +258,8 @@ export class GameRenderer {
     source.spatter(power);
   }
 
-  handleEvents(events: SimEvent[]): void {
+  handleEvents(events: SimEvent[], fatal = false): void {
+    if (fatal) this.shake(0.125, true);
     for (const e of events) {
       switch (e.type) {
         case 'step':

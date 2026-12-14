@@ -324,3 +324,10 @@ select { font: inherit; font-weight: 700; padding: 6px 8px; border-radius: 10px;
 .anatomy-title { display: flex; align-items: center; justify-content: space-between; }
 .anatomy-title button { padding: 3px 9px; min-height: 29px; font-size: 12px; }
 .anatomy.bones .anatomy-title button { background: var(--teal); color: white; }
+
+.lens {
+  position: fixed; z-index: 2; pointer-events: none;
+  left: var(--safe-l); top: var(--safe-t);
+  width: calc(100% - var(--safe-l) - var(--safe-r));
+  height: calc(100% - var(--safe-t) - var(--safe-b));
+}
