@@ -13,6 +13,14 @@ export interface CharacterLook {
   hair: 'short' | 'shaved' | 'knot';
 }
 
+export function fabricAt(id: SegId, look: CharacterLook) {
+  if (id === 'chest' || id === 'lumbar') return look.palette.jacket;
+  if (id === 'pelvis' || /^thigh/.test(id)) return look.palette.pants;
+  if (!look.bareArms && /^upperArm/.test(id)) return look.palette.jacket;
+  if (!look.bareArms && /^foreArm/.test(id)) return look.palette.wraps;
+  return undefined;
+}
+
 export function lookFor(behavior: Behavior, palette: Palette, resilience: number): CharacterLook {
   switch (behavior) {
     case 'hero':

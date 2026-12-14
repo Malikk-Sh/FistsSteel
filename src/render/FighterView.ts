@@ -4,10 +4,10 @@ import { makeTwoBoneResult, solveGripArm } from '../sim/body/ik';
 import { ARM_CHAIN, SEG_IDS, SegId, sideSign } from '../sim/body/skeleton';
 import { PALETTES } from '../sim/fighter/profiles';
 import { CUT_RULES } from '../sim/combat/Combat';
-import { buildArmorGeometry, buildCapGeometry, buildSegmentGeometry, lookFor } from './characterModels';
+import { fabricAt, buildArmorGeometry, buildCapGeometry, buildSegmentGeometry, lookFor } from './characterModels';
 import { Crown, headLayer, neckEnd } from './head';
 import { splitByPlane, splitByPlaneY } from './geo';
-import { carveSurface, Wound } from './wounds';
+import { carveSurface, Wound, WoundMotion } from './wounds';
 import { excise, openings } from './openings';
 import { trunkLayer, waistSection } from './torso';
 import { fracture, limbBones, STUMP } from './limbs';
@@ -100,7 +100,9 @@ export class FighterView {
   markBudget = CUT_RULES.marksPerFighter;
   readonly marks: MarkView[] = [];
   private readonly originals = new Map<THREE.Mesh, THREE.BufferGeometry>();
-  private readonly cuts = new Map<THREE.Mesh, { surface: THREE.Mesh; lining: THREE.Mesh }>();
+  private readonly cuts = new Map<THREE.Mesh, { surface: THREE.Mesh; lining: THREE.Mesh; motion: WoundMotion }>();
+  private readonly look: ReturnType<typeof lookFor>;
+  fine = true;
   private readonly stumps = new Map<THREE.Mesh, { plain: THREE.BufferGeometry; open: THREE.BufferGeometry }>();
   private readonly skeleton = new Map<SegId, THREE.Mesh>();
 
@@ -148,7 +150,7 @@ export class FighterView {
   constructor(f: Fighter, blobTex: THREE.Texture) {
     this.fighter = f;
     const palette = PALETTES[f.info.palette];
-    const look = lookFor(f.spec.behavior, palette, f.spec.resilience);
+    const look = this.look = lookFor(f.spec.behavior, palette, f.spec.resilience);
     const capGeoCache = new Map<number, THREE.BufferGeometry>();
     for (const id of SEG_IDS) {
       const geo = buildSegmentGeometry(id, f.sk, look);
@@ -379,13 +381,13 @@ export class FighterView {
     const id = this.marks.find(m => m.surface === mesh)!.seg;
     const holes = openings(id, wounds);
     if (!holes.length) {
-      mesh.geometry = carveSurface(base, wounds, this.hitMarks);
+      mesh.geometry = carveSurface(base, wounds, this.hitMarks && mesh !== this.segs.get(id)?.armor);
       return;
     }
     // Глубокие прорубы открывают оболочку. Лёгкие следы по-прежнему меняют только рельеф.
     const light = wounds.filter(w => !w.deep);
     const skin = light.length ? carveSurface(base, light, this.hitMarks) : base;
-    const parts = excise(skin, holes, this.hitMarks);
+    const parts = excise(skin, holes, this.hitMarks, fabricAt(id, this.look));
     if (skin !== base) skin.dispose();
     if (id === 'head' && this.crown && this.hitMarks) {
       // Вставка с черепом строится целиком, её тоже ограничивает плоскость среза.
@@ -413,7 +415,8 @@ export class FighterView {
       }
     }
     mesh.add(surface, lining);
-    this.cuts.set(mesh, { surface, lining });
+    (parts.lining.getAttribute('position') as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
+    this.cuts.set(mesh, { surface, lining, motion: new WoundMotion(parts.lining) });
   }
 
   private remember(m: MarkView): void {
@@ -601,6 +604,8 @@ export class FighterView {
     layers.push({ w: deep ? 0.04 : 0.012, lift: 0.0015, bright: deep ? 0xd9dfe6 : 0xf6f8fa, neutral: deep ? 0xd9dfe6 : 0xf6f8fa });
     if (deep) layers.push({ w: 0.016, lift: 0.0028, bright: 0x474e56, neutral: 0x474e56 });
     const mv: MarkView = { seg: id, deep, armored: onArmor, center: center.clone(), meshes: [], colors: [] };
+    mv.surface = sv.armor;
+    mv.wound = { center, normal:n0, tangent:m.lt.clone().normalize(), length:m.len, depth:deep ? 0.39 : 0.12 };
     const N = pts.length;
     for (const L of layers) {
       const pos = new Float32Array(N * 2 * 3);
@@ -613,7 +618,7 @@ export class FighterView {
         // сужение к концам: острый край пореза
         const u = N > 1 ? i / (N - 1) : 0.5;
         const taper = Math.pow(Math.sin(Math.PI * u), deep ? 0.5 : 0.8);
-        const hw = (L.w * 0.5) * Math.max(0.12, taper);
+        const hw = (L.w * 0.5) * Math.max(0.12, taper) * (0.73 + 0.22 * Math.sin(i*8 + m.len));
         const c = _o.copy(pts[i]).addScaledVector(nrm[i], L.lift);
         pos.set([c.x + side.x * hw, c.y + side.y * hw, c.z + side.z * hw], i * 6);
         pos.set([c.x - side.x * hw, c.y - side.y * hw, c.z - side.z * hw], i * 6 + 3);
@@ -762,6 +767,10 @@ export class FighterView {
       const act = seg.actuator;
       const tone = act === 'off' ? 0.7 : act === 'weak' ? 0.88 : 1;
       sv.mat.color.setScalar(tone);
+    }
+    if (this.fine && this.hitMarks) for (const [mesh, cut] of this.cuts) {
+      if (!mesh.visible || !mesh.parent) continue;
+      cut.motion.update(dt, mesh.parent.position, _q.copy(mesh.parent.quaternion).invert());
     }
     this.crown?.update(dt, f.sim.arena.radius);
     this.syncGrip(alpha, dt);

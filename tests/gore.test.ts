@@ -28,3 +28,20 @@ it('потёк растёт по мировой вертикали, перехо
   expect(runs.mesh.visible).toBe(false);
   runs.dispose();
 });
+
+import { Tissue } from '../src/render/tissue';
+import { WoundMotion } from '../src/render/wounds';
+import { Quaternion } from 'three';
+it('края раны пружинят, целая поверхность остаётся неподвижной', () => {
+  const tissue = new Tissue(), p = new Vector3(), q = new Quaternion();
+  tissue.tri(p,p,p,0xff8844);
+  tissue.motion(0,0,1,new Vector3(1,0,0));
+  const g=tissue.build(), motion=new WoundMotion(g);
+  motion.update(0.05,p,q);
+  const x = g.attributes.position.getX(2);
+  expect(x).toBeGreaterThan(0.01);
+  expect(g.attributes.position.getX(0)).toEqual(0);
+  for (let i=0; i<60; i++) motion.update(1/60,p,q);
+  expect(Math.abs(g.attributes.position.getX(2))).toBeLessThan(0.0001);
+  g.dispose();
+});
