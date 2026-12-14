@@ -1,3 +1,4 @@
+import { Viscera } from './Viscera';
 import { Fragments } from './Fragments';
 import { BloodFloor, BLOOD } from './BloodFloor';
 import * as THREE from 'three';
@@ -314,6 +315,7 @@ type Spray = {
 
 /** Один буфер вытянутых капель. Координаты источника локальны для движущегося звена. */
 export class WoundFX {
+  readonly viscera = new Viscera();
   readonly fragments = new Fragments();
   readonly mesh = new THREE.InstancedMesh(
     new THREE.SphereGeometry(1, 7, 5),
@@ -346,7 +348,7 @@ export class WoundFX {
 
   mount(scene: THREE.Scene) {
     this.floor = new BloodFloor();
-    scene.add(this.mesh, this.floor.plane, this.fragments.mesh);
+    scene.add(this.mesh, this.floor.plane, this.fragments.mesh, this.viscera.root);
     this.mist = makeBlobTexture();
     for (let i = 0; i < BLOOD.clouds; i++) {
       const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
@@ -396,6 +398,7 @@ export class WoundFX {
   }
 
   forget(id: number) {
+    this.viscera.forget(id);
     this.drag.delete(id);
     this.wetSteps.delete(id);
     this.wounded.delete(id);
@@ -480,6 +483,7 @@ export class WoundFX {
 
   update(dt: number) {
     this.fragments.update(dt);
+    this.viscera.update(dt, this.floor);
     this.clock += dt;
     const stamp = this.clock >= BLOOD.interval;
     if (stamp) this.clock = 0;
@@ -537,6 +541,7 @@ export class WoundFX {
     this.sources.length = this.mesh.count = this.cursor = this.clock = 0;
     this.floor?.clear();
     this.fragments.clear();
+    this.viscera.clear();
     this.drips.clear();
     this.wetSteps.clear();
     this.wounded.clear();
@@ -549,6 +554,7 @@ export class WoundFX {
     this.clear();
     this.floor?.dispose();
     this.fragments.dispose();
+    this.viscera.root.removeFromParent();
     this.mist?.dispose();
     for (const c of this.clouds) { c.sprite.material.dispose(); c.sprite.removeFromParent(); }
     this.mesh.geometry.dispose();

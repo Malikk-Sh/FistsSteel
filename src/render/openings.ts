@@ -3,6 +3,7 @@ import { isCore, type SegId } from '../sim/body/skeleton';
 import type { Wound } from './wounds';
 import { Tissue, fat, marrow, red } from './tissue';
 import { limbInterior } from './limbs';
+import { trunkInterior } from './torso';
 
 export interface Opening {
   w: Wound; u: V; v: V; n: V; half: number; width: number;
@@ -12,7 +13,7 @@ export interface Opening {
 /** Состояние только для представления. Пересекающиеся разрезы берут одну общую полость. */
 export function openings(id: SegId, wounds: Wound[]) {
   const list: Opening[] = [];
-  if (isCore(id)) return list;
+  if (id === 'head') return list;
   for (const w of wounds) {
     if (!w.deep) continue;
     const n = w.normal, u = w.tangent, v = n.clone().cross(u).normalize();
@@ -24,6 +25,12 @@ export function openings(id: SegId, wounds: Wound[]) {
     if (prev) {
       if (!prev.repeat) { prev.width *= 1.24; prev.half *= 1.06; }
       prev.repeat = true;
+      continue;
+    }
+    if (isCore(id)) {
+      const chest = id === 'chest', k = 0.82 + 0.18 * w.depth;
+      list.push({ id, w, u, v, n, half: (chest ? 0.155 : 0.113) * k,
+        width: (chest ? 0.106 : 0.056) * k, repeat: false });
       continue;
     }
     const small = /^(hand|foot)/.test(id);
@@ -57,7 +64,7 @@ class Surface {
 function planes(o: Opening) {
   const { u, v, n, half, width, w } = o;
   const side = (axis: V, r: number) => ({ axis, d: axis.dot(w.center) + r });
-  const list = [side(n.clone().negate(), Math.min(0.061, width * 1.6))];
+  const list = [side(n.clone().negate(), isCore(o.id) ? 0.135 : Math.min(0.061, width * 1.6))];
   for (let i = 0; i < 12; i++) {
     const a = i * Math.PI / 6;
     const axis = u.clone().multiplyScalar(Math.cos(a) / half).addScaledVector(v, Math.sin(a) / width);
@@ -99,7 +106,7 @@ function subtract(tri: Vertex[], planes: Plane[], out: Surface, cover: Surface, 
 
 function walls(g: Tissue, o: Opening, edges: [V,V][]) {
   const { w, n } = o;
-  const base = w.center.clone().addScaledVector(n, -0.048);
+  const base = w.center.clone().addScaledVector(n, isCore(o.id) ? -0.164 : -0.048);
   const pt = (p: V, k: number, z: number) => {
     const a = p.clone().sub(w.center);
     return w.center.clone().addScaledVector(a, k).addScaledVector(n, -z);
@@ -121,7 +128,7 @@ function walls(g: Tissue, o: Opening, edges: [V,V][]) {
   }
 }
 
-export function excise(src: BufferGeometry, list: Opening[]) {
+export function excise(src: BufferGeometry, list: Opening[], visible = true) {
   let shell = src;
   const lining = new Tissue(), cover = new Surface();
   for (const o of list) {
@@ -131,8 +138,10 @@ export function excise(src: BufferGeometry, list: Opening[]) {
     for (let i = 0; i < pos.count; i += 3) subtract([at(i),at(i+1),at(i+2)], set, out, cover, edges);
     if (shell !== src) shell.dispose();
     shell = out.build();
+    if (!visible) continue;
     walls(lining, o, edges);
-    limbInterior(lining, o);
+    if (!isCore(o.id)) limbInterior(lining, o);
   }
+  if (visible && list.length && isCore(list[0].id)) trunkInterior(lining, list);
   return { shell, cover: cover.build(), lining: lining.build() };
 }

@@ -26,16 +26,23 @@ export class Anatomy {
     this.view(false);
     if (this.fighter.rag.seg[this.part].cutHere) {
       this.end = side;
-      this.distance = 0.69;
+      this.distance = this.part === 'lumbar' ? 0.80 : 0.69;
       this.info.textContent = side === 'parent' ? 'Срез у тела' : 'Срез на отделённой части';
       this.resetCenter = true;
+    } else if (this.part === 'lumbar' || this.part === 'chest') {
+      // Взгляд на переднюю сторону выбранного звена после падения, в том числе на паузе.
+      const front = new Vector3(0, 0, 1).applyQuaternion(this.fighter.rag.seg[this.part].cache.rot);
+      this.yaw = Math.atan2(front.x, front.z) + 0.11;
+      this.elevation = MathUtils.clamp(Math.asin(MathUtils.clamp(front.y, -1, 1)) + 0.15, -0.36, 1.48);
+      this.distance = this.part === 'lumbar' ? 0.82 : 0.96;
     }
   });
   private resetCenter = true;
   private walking = false;
-  private bones = false;
+  private layer = 0;
+  get soft() { return this.layer === 2; }
 
-  inspecting(id: number) { return this.bones && this.fighter.id === id; }
+  inspecting(id: number) { return this.layer !== 0 && this.fighter.id === id; }
 
   constructor(private b: Battle, exit: () => void) {
     this.target.append(h('option', { value: 'opponent' }, 'Соперник'), h('option', { value: 'hero' }, 'Герой'));
@@ -47,7 +54,7 @@ export class Anatomy {
     this.target.onchange = () => this.view(true);
     this.zone.onchange = () => this.view(false);
     const submit = (kind: Action) => {
-      this.bones = false;
+      setLayer(0);
       const f = this.fighter;
       const seg = this.part;
       if (!f.rag.seg[seg].attached) {
@@ -55,7 +62,9 @@ export class Anatomy {
         return;
       }
       const plate = f.armor.get(seg);
-      if (plate && !plate.broken && kind === 'sever') {
+      const chest = f.armor.get('chest');
+      if (kind === 'sever' && ((plate && !plate.broken) ||
+          ((seg === 'lumbar' || seg === 'pelvis') && chest && !chest.broken))) {
         this.info.textContent = 'Зона защищена бронёй';
         return;
       }
@@ -78,14 +87,16 @@ export class Anatomy {
       this.b.setPaused(!this.b.paused);
       pause.textContent = this.b.paused ? 'Пуск' : 'Стоп';
     });
-    const layer = button('Кости', '', () => {
-      this.bones = !this.bones;
-      this.info.textContent = this.bones ? 'Скелет · целые звенья' : 'Внешний вид';
-    });
+    const setLayer = (n: number) => {
+      this.layer = n;
+      layer.textContent = ['Кости', 'Органы', 'Закрыть'][n];
+      this.info.textContent = ['Внешний вид', 'Скелет · целые звенья', 'Органы · грудь и живот'][n];
+    };
+    const layer = button('Кости', '', () => setLayer((this.layer + 1) % 3));
     this.root.append(this.pad,
       h('div', { class: 'anatomy-top' }, button('‹ Тренировка', '', exit),
         button('Сброс', '', () => {
-          this.bones = false;
+          setLayer(0);
           this.walking = false;
           this.b.restart();
           this.b.hud.setVisible(false);
@@ -119,7 +130,7 @@ export class Anatomy {
     const side = this.part.endsWith('L') ? 0.65 : this.part.endsWith('R') ? -0.65 : 0.18;
     this.yaw = this.fighter.motor.heading + (blade ? 1.32 : overview ? 0.77 : side);
     this.elevation = overview ? 0.22 : 0.12;
-    this.distance = overview ? 3.65 : blade ? 2.78 : this.part === 'chest' ? 1.54 : 1.08;
+    this.distance = overview ? 3.65 : blade ? 2.78 : this.part === 'chest' ? 1.11 : 1.08;
     this.info.textContent = 'Поворот пальцем · Зум двумя';
   }
 
@@ -164,7 +175,7 @@ export class Anatomy {
 
   frame(rig: CameraRig, dt: number) {
     const f = this.fighter, cam = rig.camera;
-    this.root.classList.toggle('bones', this.bones);
+    this.root.classList.toggle('bones', this.layer !== 0);
     const target = this.overview ? f.pelvisPos() : f.rag.seg[this.part].cache.pos;
     const item = this.blade && f.caps.weaponHand ? f.hands[f.caps.weaponHand] : null;
     const point = rig.focusPoint.copy(target);
@@ -181,7 +192,7 @@ export class Anatomy {
           ? new Vector3(0, near ? -1 : 1, 0) : anchor.clone().normalize();
         d.applyQuaternion(c.rot);
         this.yaw = Math.atan2(d.x, d.z) + 0.4;
-        this.elevation = MathUtils.clamp(Math.asin(MathUtils.clamp(d.y, -1, 1)) + 0.28, -0.56, 1.28);
+        this.elevation = MathUtils.clamp(Math.asin(MathUtils.clamp(d.y, -1, 1)) + 0.2, -1.34, 1.28);
       }
     }
     if (item) point.copy(item.cache.pos).lerp(item.tip, 0.56);
@@ -191,7 +202,7 @@ export class Anatomy {
     this.resetCenter = false;
     const d = this.distance, y = this.elevation;
     cam.position.set(Math.sin(this.yaw) * Math.cos(y), Math.sin(y), Math.cos(this.yaw) * Math.cos(y)).multiplyScalar(d).add(this.center);
-    cam.position.y = Math.max(0.08, cam.position.y);
+    if (!this.end) cam.position.y = Math.max(0.08, cam.position.y);
     cam.lookAt(this.center);
     // Центрируем объект в свободной части экрана слева от панели.
     cam.translateX(d * Math.tan(cam.fov * Math.PI / 360) * cam.aspect * MathUtils.clamp(210 / window.innerWidth, 0.19, 0.37));
