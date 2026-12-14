@@ -1,0 +1,138 @@
+import { BufferGeometry, Float32BufferAttribute, Vector3 as V } from 'three';
+import { isCore, type SegId } from '../sim/body/skeleton';
+import type { Wound } from './wounds';
+import { Tissue, fat, marrow, red } from './tissue';
+import { limbInterior } from './limbs';
+
+export interface Opening {
+  w: Wound; u: V; v: V; n: V; half: number; width: number;
+  id: SegId; repeat: boolean;
+}
+
+/** Состояние только для представления. Пересекающиеся разрезы берут одну общую полость. */
+export function openings(id: SegId, wounds: Wound[]) {
+  const list: Opening[] = [];
+  if (isCore(id)) return list;
+  for (const w of wounds) {
+    if (!w.deep) continue;
+    const n = w.normal, u = w.tangent, v = n.clone().cross(u).normalize();
+    const prev = list.find(o => {
+      const d = w.center.clone().sub(o.w.center);
+      return n.dot(o.n) > 0.48 && Math.abs(d.dot(o.n)) < 0.034 &&
+        Math.hypot(d.dot(o.u) / o.half, d.dot(o.v) / o.width) < 1.14;
+    });
+    if (prev) {
+      if (!prev.repeat) { prev.width *= 1.24; prev.half *= 1.06; }
+      prev.repeat = true;
+      continue;
+    }
+    const small = /^(hand|foot)/.test(id);
+    const half = Math.min(small ? 0.036 : 0.071, Math.max(0.034, w.length * 0.47));
+    const width = Math.min(half * 0.61, 0.017 + 0.014 * w.depth);
+    list.push({ id, w, u, v, n, half, width, repeat: false });
+  }
+  return list.slice(-3);
+}
+
+type Vertex = { p: V; c: V };
+type Plane = { axis: V; d: number };
+class Surface {
+  positions: number[] = [];
+  colors: number[] = [];
+  add(tri: Vertex[]) {
+    for (let j = 2; j < tri.length; j++) for (const { p, c } of [tri[0], tri[j - 1], tri[j]]) {
+      this.positions.push(p.x, p.y, p.z);
+      this.colors.push(c.x, c.y, c.z);
+    }
+  }
+  build() {
+    const g = new BufferGeometry();
+    g.setAttribute('position', new Float32BufferAttribute(this.positions, 3));
+    g.setAttribute('color', new Float32BufferAttribute(this.colors, 3));
+    g.computeVertexNormals();
+    return g;
+  }
+}
+
+function planes(o: Opening) {
+  const { u, v, n, half, width, w } = o;
+  const side = (axis: V, r: number) => ({ axis, d: axis.dot(w.center) + r });
+  const list = [side(n.clone().negate(), Math.min(0.061, width * 1.6))];
+  for (let i = 0; i < 12; i++) {
+    const a = i * Math.PI / 6;
+    const axis = u.clone().multiplyScalar(Math.cos(a) / half).addScaledVector(v, Math.sin(a) / width);
+    const k = (0.97 + 0.067 * Math.cos(a * 5)) / axis.length();
+    list.push(side(axis.normalize(), k));
+  }
+  return list;
+}
+
+/** Вычитаем выпуклое окно из каждого треугольника. Внешние части уходят в оболочку,
+ * внутренние сохраняются для восстановления поверхности при отключении эффектов. */
+function subtract(tri: Vertex[], planes: Plane[], out: Surface, cover: Surface, edges: [V,V][]) {
+  if (planes.some(({ axis, d }) => tri.every(v => v.p.dot(axis) >= d))) { out.add(tri); return; }
+  let rest = tri;
+  for (const { axis, d } of planes) {
+    const inner: Vertex[] = [], outer: Vertex[] = [];
+    let a = rest[rest.length - 1], da = a.p.dot(axis) - d;
+    for (const b of rest) {
+      const db = b.p.dot(axis) - d;
+      if (da * db < 0) {
+        const t = da / (da - db);
+        const crossing = { p: a.p.clone().lerp(b.p, t), c: a.c.clone().lerp(b.c, t) };
+        inner.push(crossing); outer.push(crossing);
+      }
+      if (db <= 0) inner.push(b);
+      if (db >= 0) outer.push(b);
+      a = b; da = db;
+    }
+    out.add(outer);
+    if (inner.length < 3) return;
+    rest = inner;
+  }
+  cover.add(rest);
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i].p, b = rest[(i + 1) % rest.length].p;
+    if (planes.some(({ axis, d }) => Math.abs(a.dot(axis) - d) < 1e-6 && Math.abs(b.dot(axis) - d) < 1e-6)) edges.push([a,b]);
+  }
+}
+
+function walls(g: Tissue, o: Opening, edges: [V,V][]) {
+  const { w, n } = o;
+  const base = w.center.clone().addScaledVector(n, -0.048);
+  const pt = (p: V, k: number, z: number) => {
+    const a = p.clone().sub(w.center);
+    return w.center.clone().addScaledVector(a, k).addScaledVector(n, -z);
+  };
+  for (const [a,b] of edges) {
+    let p = a, q = b;
+    for (const [scale, z, color] of [[1.16, -0.0015, 0x8e1521], [1.03, -0.004, 0xcc4c3b], [0.91, 0.001, fat], [0.84, 0.009, red], [0.68, 0.027, 0x751425]]) {
+      const x = pt(a, scale, z), y = pt(b, scale, z);
+      g.tri(p,q,x,color); g.tri(x,q,y,color);
+      p = x; q = y;
+    }
+    g.tri(p,q,base,marrow);
+    const seed = Math.sin(a.x * 486 + b.z * 731);
+    if (seed > 0.1 && a.distanceToSquared(b) > 0.000014) {
+      const tip = pt(a, 0.78, -0.006).addScaledVector(o.v, -0.009 * seed);
+      g.tri(a,b,tip,seed > 0.6 ? 0xba2830 : 0xd96553);
+      g.tube(tip, pt(b, 0.6, 0.012), 0.0017, 0xfee1b8, 0.00065, 4);
+    }
+  }
+}
+
+export function excise(src: BufferGeometry, list: Opening[]) {
+  let shell = src;
+  const lining = new Tissue(), cover = new Surface();
+  for (const o of list) {
+    const { position: pos, color: rgb } = shell.attributes;
+    const set = planes(o), out = new Surface(), edges: [V,V][] = [];
+    const at = (i: number) => ({ p: new V().fromBufferAttribute(pos, i), c: new V().fromBufferAttribute(rgb, i) });
+    for (let i = 0; i < pos.count; i += 3) subtract([at(i),at(i+1),at(i+2)], set, out, cover, edges);
+    if (shell !== src) shell.dispose();
+    shell = out.build();
+    walls(lining, o, edges);
+    limbInterior(lining, o);
+  }
+  return { shell, cover: cover.build(), lining: lining.build() };
+}

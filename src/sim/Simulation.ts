@@ -38,7 +38,7 @@ export type SimEvent =
     mark?: { lp: Vector3; ln: Vector3; lt: Vector3; len: number; depth: number };
   }
   /** Отделение: по стыку звена seg или (mid) по сечению внутри него — тогда seg остаётся культёй. */
-  | { type: 'sever'; pos: Vector3; dir: Vector3; fighter: number; seg: SegId; segs: SegId[]; by: number; intensity: number; mid?: boolean }
+  | { type: 'sever'; pos: Vector3; dir: Vector3; fighter: number; seg: SegId; segs: SegId[]; by: number; intensity: number; mid?: boolean; plane?: Vector3 }
   | { type: 'disarm'; fighter: number; item: number; pos: Vector3; dir: Vector3; by: number }
   | { type: 'disable'; fighter: number; seg: SegId }
   | { type: 'armorBreak'; fighter: number; seg: SegId; pos: Vector3 }

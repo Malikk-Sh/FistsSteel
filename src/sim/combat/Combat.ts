@@ -290,7 +290,7 @@ export class Combat {
   private readonly shieldBlocks = new Map<string, { item: Item; t: number }>();
   private tickNo = 0;
   private lastDt = 1 / 60;
-  private severQueue: { f: Fighter; seg: SegId; pos: Vector3; dir: Vector3; by: number; I: number; mid?: number | null }[] = [];
+  private severQueue: { f: Fighter; seg: SegId; pos: Vector3; dir: Vector3; by: number; I: number; plane: Vector3; mid?: number | null }[] = [];
   private releaseQueue: { f: Fighter; hand: LimbSide; pos: Vector3; dir: Vector3; by: number }[] = [];
   /**
    * Кто последним ослабил хват руки активным действием: «боец+рука» → автор и время. Если меч выпал вскоре после
@@ -613,7 +613,7 @@ export class Combat {
     this.releaseQueue.length = 0;
     const severed = new Set<Fighter>();
     for (const q of this.severQueue) {
-      if (this.doSever(q.f, q.seg, q.pos, t, q.dir, q.by, q.I, q.mid ?? null)) severed.add(q.f);
+      if (this.doSever(q.f, q.seg, q.pos, t, q.dir, q.by, q.I, q.mid ?? null, q.plane)) severed.add(q.f);
     }
     this.severQueue.length = 0;
     // Пересчёт функций всех бойцов одновременно.
@@ -919,7 +919,7 @@ export class Combat {
       if (cut === 'sever' && d.severSeg && !f.invulnerable && !this.severQueue.some((q) => q.f === f && q.seg === d.severSeg)) {
         const arcDir = s.cache.velocityAt(c.point, new Vector3());
         if (arcDir.lengthSq() < 1e-6) arcDir.copy(kdir);
-        this.severQueue.push({ f, seg: d.severSeg, pos: c.point.clone(), dir: arcDir.normalize(), by: s.owner.id, I, mid: d.severMid });
+        this.severQueue.push({ f, seg: d.severSeg, pos: c.point.clone(), dir: arcDir.normalize(), by: s.owner.id, I, mid: d.severMid, plane: new Vector3().crossVectors(c.sAxis, d.pass).normalize() });
       } else if (cut === 'deep' && !armored && !f.invulnerable) {
         // проруб: звено на короткое время теряет силу (необратимо — только отделение)
         for (const id of chain) {
@@ -1101,7 +1101,7 @@ export class Combat {
    * Ветвь сохраняет свои скорости и получает ограниченный импульс по дуге; предмет в отделённой
    * кисти освобождается в тот же момент; остаток тела получает локальный отклик.
    */
-  private doSever(f: Fighter, seg: SegId, pos: Vector3, t: number, dir?: Vector3, by = -1, I = 1, mid: number | null = null): boolean {
+  private doSever(f: Fighter, seg: SegId, pos: Vector3, t: number, dir?: Vector3, by = -1, I = 1, mid: number | null = null, plane?: Vector3): boolean {
     const s = f.rag.seg[seg];
     if (!s.attached) return false;
     // разрез внутри звена: культя остаётся, отделяется дальняя часть вместе с дочерней ветвью
@@ -1143,7 +1143,7 @@ export class Combat {
     }
     f.lastInjury = { seg, at: t, kind: 'sever' };
     this.requestHitstop(0.035);
-    this.sim.events.push({ type: 'sever', pos: pos.clone(), dir: d.clone(), fighter: f.id, seg, segs: list, by, intensity: I, mid: mid !== null });
+    this.sim.events.push({ type: 'sever', pos: pos.clone(), dir: d.clone(), fighter: f.id, seg, segs: list, by, intensity: I, mid: mid !== null, plane });
     const names: Record<string, string> = { upperArm: 'руку', foreArm: 'предплечье', hand: 'кисть', thigh: 'ногу', shin: 'голень', foot: 'стопу' };
     const base = seg.replace(/[LR]$/, '');
     f.lastEvent = `${f.name} потерял ${names[base] ?? 'часть тела'}`;

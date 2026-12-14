@@ -1,6 +1,7 @@
 import { BufferGeometry, Color, Float32BufferAttribute, Vector3 } from 'three';
 
 export interface Wound {
+  deep?: boolean;
   center: Vector3;
   normal: Vector3;
   tangent: Vector3;
