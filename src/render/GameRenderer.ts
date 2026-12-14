@@ -132,6 +132,7 @@ export class GameRenderer {
 
   /** Привязать к новому миру: пересоздать представления. */
   attach(sim: Simulation): void {
+    this.rig.camera.up.set(0, 1, 0);
     this.detach();
     this.sim = sim;
     this.syncViews();
@@ -291,6 +292,9 @@ export class GameRenderer {
               const anchor = fv.segs.get(e.seg)?.group;
               if (this.hitMarks && !e.armored && local && anchor) {
                 const volume = deep ? 0.42 + e.mark.depth * 0.56 : 0.08 + e.mark.depth;
+                if (deep && e.dmg === 'cut' && e.seg === 'head' && e.mark.ln.z > 0.45) {
+                  this.wounds.fragments.burst(e.pos, e.pass, 1, true, false, true);
+                }
                 if (deep && e.dmg === 'cut' && e.seg !== 'head') {
                   if (e.heavy) this.wounds.fragments.burst(e.pos, e.pass, e.intensity,
                     e.seg === 'chest' || fv.exposed(e.seg), e.seg === 'lumbar');
@@ -324,8 +328,17 @@ export class GameRenderer {
           break;
         }
         case 'sever': {
-          if (this.hitMarks) {
-            const fv = this.fighters.get(e.fighter);
+          const fv = this.fighters.get(e.fighter);
+          if (fv && e.crown) {
+            const loose = e.intensity >= 1.12;
+            fv.separateCrown(e.crown, e.dir, loose);
+            if (this.hitMarks) {
+              const anchor = fv.segs.get('head')!.group;
+              this.wounds.fragments.burst(e.pos, e.dir, e.intensity, true, loose, true);
+              this.wounds.spray(anchor, new THREE.Vector3(0, e.crown.height, 0), e.crown.normal, e.dir, 1.1, true, e.fighter);
+              this.transfer(e.by, 1);
+            }
+          } else if (this.hitMarks) {
             if (e.plane) fv?.cutAngle(e.seg, e.plane);
             const seg = fv?.fighter.rag.seg[e.seg];
             const id = e.mid ? e.seg : seg?.def.parent;

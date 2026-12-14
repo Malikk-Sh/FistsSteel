@@ -533,7 +533,7 @@ describe('Реальным контактом: отделение, кулаки,
     let free = false;
     // Строго в профиль первый сильный контакт с головой теперь роняет цель.
     // Проверяем также три четверти поворота, где свободная рука ближе к дуге.
-    for (const angle of [Math.PI / 2, Math.PI * 3 / 8]) for (const dist of [1.7, 1.9, 2.1, 1.5]) {
+    for (const angle of [Math.PI * 0.18, Math.PI / 2, Math.PI * 3 / 8]) for (const dist of [1.6, 1.7, 1.9, 2.1, 1.5]) {
       for (const dir of ['center', 'high', 'right', 'left'] as const) {
         if (free) break;
         const sim = newSim(3);
@@ -546,7 +546,7 @@ describe('Реальным контактом: отделение, кулаки,
         for (let k = 0; k < 3 && !free; k++) {
           attack(hero, dir);
           run(sim, 1);
-          free = ['upperArmL', 'foreArmL', 'handL'].some((x) => !foe.rag.seg[x as SegId].attached) && foe.hands.R !== null;
+          free = foe.status === 'active' && ['upperArmL', 'foreArmL', 'handL'].some((x) => !foe.rag.seg[x as SegId].attached) && foe.hands.R !== null;
         }
         sim.dispose();
       }

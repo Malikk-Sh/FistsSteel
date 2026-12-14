@@ -11,6 +11,8 @@ await initPhysics();
 const tries = Number(process.argv[2] ?? 3);
 const weapon = (process.argv[3] ?? 'long_sword') as ItemKind;
 const LIMIT = Number(process.env.LIMIT ?? 240);
+// Считаем подтверждённые атаки, а не число задетых одним взмахом звеньев.
+const stats = { fights: 0, completed: 0, firstAttack: 0, firstHead: 0, crown: 0, neck: 0, timeouts: 0 };
 for (const m of MISSIONS) {
   const res: string[] = [];
   let wins = 0;
@@ -23,17 +25,39 @@ for (const m of MISSIONS) {
     brain.startDelay = 0.5;
     const t0 = performance.now();
     let ticks = 0;
+    stats.fights++;
+    const attacks = new Set<string>();
+    let headFinish = false;
     while (!enc.outcomeReady && sim.time < LIMIT) {
       brain.update(DT, sim.time);
       enc.preTick(DT);
       sim.tick();
+      const ongoing = !enc.outcome;
       enc.postTick(DT);
+      if (ongoing) for (const e of sim.events) {
+        if (e.type === 'hit' && e.by >= 0 && (e.attackKey || e.source !== 'weapon')) {
+          attacks.add(e.by + '/' + (e.attackKey ?? ticks));
+        }
+        if (e.type === 'sever' && e.seg === 'head') {
+          headFinish = true;
+          if ('crown' in e && e.crown) stats.crown++;
+          else stats.neck++;
+        }
+      }
       ticks++;
     }
     const ms = (performance.now() - t0) / ticks;
+    if (enc.outcome) {
+      stats.completed++;
+      if (attacks.size === 1) {
+        stats.firstAttack++;
+        if (headFinish) stats.firstHead++;
+      }
+    } else stats.timeouts++;
     if (enc.outcome === 'victory') wins++;
     res.push(`${enc.outcome ?? 'timeout'}${enc.objectiveDone ? '(цель)' : ''}@${sim.time.toFixed(0)}s(${ms.toFixed(2)}ms/tick)`);
     sim.dispose();
   }
   console.log(`Бой ${String(m.id).padStart(2, '0')} ${m.title.padEnd(16)} побед ${wins}/${tries}: ${res.join(' ')}`);
 }
+console.log(JSON.stringify(stats));

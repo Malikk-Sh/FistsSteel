@@ -1,10 +1,10 @@
 import { MathUtils, Vector3 } from 'three';
 import type { Battle } from '../app/Battle';
-import type { CameraRig } from '../render/CameraRig';
+import type { GameRenderer } from '../render/GameRenderer';
 import { SEG_IDS, SEG_NAMES_RU, type SegId } from '../sim/body/skeleton';
 import { button, h } from './dom';
 
-type Action = 'mark' | 'deep' | 'sever';
+type Action = 'mark' | 'deep' | 'sever' | 'crown';
 type Subject = 'opponent' | 'hero';
 
 export class Anatomy {
@@ -21,20 +21,26 @@ export class Anatomy {
   private overview = true;
   private blade = false;
   private end: 'parent' | 'self' | null = null;
+  private separate = button('Отделить', 'separate', () => {});
+  private top = button('Макушка', 'separate', () => {});
   private detail = button('Крупно', '', () => {
     const side = this.end === 'parent' ? 'self' : 'parent';
     this.view(false);
-    if (this.fighter.rag.seg[this.part].cutHere) {
+    if (this.part === 'head' && this.fighter.headOutcome === 'crown') {
       this.end = side;
-      this.distance = this.part === 'lumbar' ? 0.80 : 0.69;
+      this.distance = 0.54;
+      this.info.textContent = side === 'parent' ? 'Голова · срез' : 'Отдельная крышка';
+    } else if (this.fighter.rag.seg[this.part].cutHere) {
+      this.end = side;
+      this.distance = this.part === 'head' ? 0.48 : this.part === 'lumbar' ? 0.80 : 0.69;
       this.info.textContent = side === 'parent' ? 'Срез у тела' : 'Срез на отделённой части';
       this.resetCenter = true;
-    } else if (this.part === 'lumbar' || this.part === 'chest') {
+    } else if (this.part === 'head' || this.part === 'lumbar' || this.part === 'chest') {
       // Взгляд на переднюю сторону выбранного звена после падения, в том числе на паузе.
       const front = new Vector3(0, 0, 1).applyQuaternion(this.fighter.rag.seg[this.part].cache.rot);
       this.yaw = Math.atan2(front.x, front.z) + 0.11;
       this.elevation = MathUtils.clamp(Math.asin(MathUtils.clamp(front.y, -1, 1)) + 0.15, -0.36, 1.48);
-      this.distance = this.part === 'lumbar' ? 0.82 : 0.96;
+      this.distance = this.part === 'head' ? 0.59 : this.part === 'lumbar' ? 0.82 : 0.96;
     }
   });
   private resetCenter = true;
@@ -57,13 +63,13 @@ export class Anatomy {
       setLayer(0);
       const f = this.fighter;
       const seg = this.part;
-      if (!f.rag.seg[seg].attached) {
+      if ((seg === 'head' && f.headOutcome) || !f.rag.seg[seg].attached) {
         this.info.textContent = 'Участок уже отделён';
         return;
       }
       const plate = f.armor.get(seg);
       const chest = f.armor.get('chest');
-      if (kind === 'sever' && ((plate && !plate.broken) ||
+      if ((kind === 'sever' || kind === 'crown') && ((plate && !plate.broken) ||
           ((seg === 'lumbar' || seg === 'pelvis') && chest && !chest.broken))) {
         this.info.textContent = 'Зона защищена бронёй';
         return;
@@ -73,9 +79,11 @@ export class Anatomy {
         pause.textContent = 'Стоп';
       }
       this.b.sim.queueBench(f, { kind, seg, anatomy: true });
-      this.info.textContent = SEG_NAMES_RU[seg] + ' · ' + (kind === 'sever' ? 'отделение' : plate && !plate.broken ? 'броня' : kind === 'mark' ? 'порез' : 'глубокий проруб');
+      this.info.textContent = SEG_NAMES_RU[seg] + ' · ' + (kind === 'crown' ? 'срез макушки' : kind === 'sever' ? 'отделение' : plate && !plate.broken ? 'броня' : kind === 'mark' ? 'порез' : 'глубокий проруб');
       this.blade = false;
     };
+    this.separate.onclick = () => submit('sever');
+    this.top.onclick = () => submit('crown');
     const walk = button('Идти', '', () => {});
     walk.onpointerdown = e => {
       walk.setPointerCapture(e.pointerId);
@@ -90,7 +98,7 @@ export class Anatomy {
     const setLayer = (n: number) => {
       this.layer = n;
       layer.textContent = ['Кости', 'Органы', 'Закрыть'][n];
-      this.info.textContent = ['Внешний вид', 'Скелет · целые звенья', 'Органы · грудь и живот'][n];
+      this.info.textContent = ['Внешний вид', 'Скелет · целые звенья', 'Органы и мозг'][n];
     };
     const layer = button('Кости', '', () => setLayer((this.layer + 1) % 3));
     this.root.append(this.pad,
@@ -107,7 +115,7 @@ export class Anatomy {
         h('div', { class: 'anatomy-title' }, 'Анатомия', layer),
         this.target, this.zone,
         h('div', { class: 'anatomy-pair' }, button('Порезать', '', () => submit('mark')), button('Вскрыть', '', () => submit('deep'))),
-        button('Отделить', 'separate', () => submit('sever')),
+        h('div', { class: 'anatomy-pair' }, this.separate, this.top),
         h('div', { class: 'anatomy-pair' }, this.detail, button('Обзор', '', () => this.view(true))),
         h('div', { class: 'anatomy-pair' }, button('Клинок', '', () => this.view(false, true)), walk),
         this.info),
@@ -130,7 +138,7 @@ export class Anatomy {
     const side = this.part.endsWith('L') ? 0.65 : this.part.endsWith('R') ? -0.65 : 0.18;
     this.yaw = this.fighter.motor.heading + (blade ? 1.32 : overview ? 0.77 : side);
     this.elevation = overview ? 0.22 : 0.12;
-    this.distance = overview ? 3.65 : blade ? 2.78 : this.part === 'chest' ? 1.11 : 1.08;
+    this.distance = overview ? 3.65 : blade ? 2.78 : this.part === 'head' ? 0.64 : this.part === 'chest' ? 1.11 : 1.08;
     this.info.textContent = 'Поворот пальцем · Зум двумя';
   }
 
@@ -173,7 +181,8 @@ export class Anatomy {
     }
   }
 
-  frame(rig: CameraRig, dt: number) {
+  frame(renderer: GameRenderer, dt: number) {
+    const rig = renderer.rig;
     const f = this.fighter, cam = rig.camera;
     this.root.classList.toggle('bones', this.layer !== 0);
     const target = this.overview ? f.pelvisPos() : f.rag.seg[this.part].cache.pos;
@@ -181,8 +190,21 @@ export class Anatomy {
     const point = rig.focusPoint.copy(target);
     const seg = f.rag.seg[this.part];
     const parent = seg.def.parent;
-    this.detail.textContent = seg.cutHere ? this.end === 'parent' ? 'На части' : 'У тела' : 'Крупно';
-    if (this.end && parent) {
+    const head = this.part === 'head';
+    const lid = head && renderer.fighterView(f.id)?.crown?.lid;
+    this.top.style.display = head ? '' : 'none';
+    this.separate.style.gridColumn = head ? '' : '1 / -1';
+    this.separate.textContent = head ? 'Шея' : 'Отделить';
+    this.detail.textContent = lid ? this.end === 'parent' ? 'Крышка' : 'Срез' : seg.cutHere ? this.end === 'parent' ? 'На части' : 'У тела' : 'Крупно';
+    if (lid && this.end) {
+      const top = this.end === 'self';
+      if (top) point.copy(lid.position);
+      if (this.resetCenter) {
+        const d = new Vector3(0, top ? -1 : 1, 0).applyQuaternion(top ? lid.quaternion : seg.cache.rot);
+        this.yaw = Math.atan2(d.x, d.z) + 0.24;
+        this.elevation = MathUtils.clamp(Math.asin(MathUtils.clamp(d.y, -1, 1)) + 0.14, -1.32, 1.42);
+      }
+    } else if (this.end && parent) {
       const near = this.end === 'parent';
       const c = near ? f.rag.seg[parent].cache : seg.cache;
       const anchor = near ? seg.anchorParent : seg.anchorSelf;
@@ -203,9 +225,24 @@ export class Anatomy {
     const d = this.distance, y = this.elevation;
     cam.position.set(Math.sin(this.yaw) * Math.cos(y), Math.sin(y), Math.cos(this.yaw) * Math.cos(y)).multiplyScalar(d).add(this.center);
     if (!this.end) cam.position.y = Math.max(0.08, cam.position.y);
+    cam.up.set(0, 1, 0);
+    if (head && !this.end && !this.blade && !this.overview) {
+      const up = new Vector3(0, 1, 0).applyQuaternion(seg.cache.rot);
+      if (Math.abs(up.dot(cam.position.clone().sub(this.center).normalize())) < 0.9) cam.up.copy(up);
+    }
     cam.lookAt(this.center);
     // Центрируем объект в свободной части экрана слева от панели.
     cam.translateX(d * Math.tan(cam.fov * Math.PI / 360) * cam.aspect * MathUtils.clamp(210 / window.innerWidth, 0.19, 0.37));
     cam.updateMatrixWorld();
+    // В режиме осмотра рука, закрывшая срез при падении, не мешает рассмотреть его.
+    for (const actor of this.b.sim.fighters) {
+      const fv = renderer.fighterView(actor.id);
+      if (!fv) continue;
+      const inspect = actor === f && head && this.end && !this.overview;
+      for (const [id, part] of fv.segs) {
+        if (/^(upperArm|foreArm|hand)/.test(id)) part.group.visible = !inspect;
+        if (id === 'chest') part.group.visible = !(inspect && (lid || this.end === 'self'));
+      }
+    }
   }
 }

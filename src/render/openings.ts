@@ -3,6 +3,7 @@ import { isCore, type SegId } from '../sim/body/skeleton';
 import type { Wound } from './wounds';
 import { Tissue, fat, marrow, red } from './tissue';
 import { limbInterior } from './limbs';
+import { skull } from './head';
 import { trunkInterior } from './torso';
 
 export interface Opening {
@@ -13,7 +14,6 @@ export interface Opening {
 /** Состояние только для представления. Пересекающиеся разрезы берут одну общую полость. */
 export function openings(id: SegId, wounds: Wound[]) {
   const list: Opening[] = [];
-  if (id === 'head') return list;
   for (const w of wounds) {
     if (!w.deep) continue;
     const n = w.normal, u = w.tangent, v = n.clone().cross(u).normalize();
@@ -25,6 +25,10 @@ export function openings(id: SegId, wounds: Wound[]) {
     if (prev) {
       if (!prev.repeat) { prev.width *= 1.24; prev.half *= 1.06; }
       prev.repeat = true;
+      continue;
+    }
+    if (id === 'head') {
+      list.push({ id, w, u, v, n, half: 0.092, width: 0.088, repeat: false });
       continue;
     }
     if (isCore(id)) {
@@ -64,7 +68,7 @@ class Surface {
 function planes(o: Opening) {
   const { u, v, n, half, width, w } = o;
   const side = (axis: V, r: number) => ({ axis, d: axis.dot(w.center) + r });
-  const list = [side(n.clone().negate(), isCore(o.id) ? 0.135 : Math.min(0.061, width * 1.6))];
+  const list = [side(n.clone().negate(), o.id === 'head' ? 0.106 : isCore(o.id) ? 0.135 : Math.min(0.061, width * 1.6))];
   for (let i = 0; i < 12; i++) {
     const a = i * Math.PI / 6;
     const axis = u.clone().multiplyScalar(Math.cos(a) / half).addScaledVector(v, Math.sin(a) / width);
@@ -142,6 +146,9 @@ export function excise(src: BufferGeometry, list: Opening[], visible = true) {
     walls(lining, o, edges);
     if (!isCore(o.id)) limbInterior(lining, o);
   }
-  if (visible && list.length && isCore(list[0].id)) trunkInterior(lining, list);
+  if (visible && list.length && isCore(list[0].id)) {
+    if (list[0].id === 'head') skull(lining, true);
+    else trunkInterior(lining, list);
+  }
   return { shell, cover: cover.build(), lining: lining.build() };
 }

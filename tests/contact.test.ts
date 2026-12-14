@@ -54,7 +54,7 @@ describe('Три результата контакта кромки: прави�
     expect(classifyEdgeContact(edge({ armored: true })).cut).toBe('deep');
   });
 
-  it('корпус и голова не разделяются ни при какой скорости', () => {
+  it('одной скорости без данных о контакте с головой или поясницей недостаточно для отделения', () => {
     const r = classifyEdgeContact(edge({ limb: false, I: 1.5 }));
     expect(r.cut).toBe('deep');
     expect(r.sever).toBeNull();
@@ -186,7 +186,7 @@ describe('Три результата контакта: реальный кон�
     // Центральный шаблонный удар молотом идёт перед соперником по диагонали и при спокойной стойке героя попадает
     // в корпус не с каждого места (кулаки соперника закрывают грудь; раньше героя подтаскивала к сопернику петля
     // молота при появлении): серии идут с нескольких мест, попадания по корпусу суммируются.
-    const places: Record<string, [number, number][]> = { hammer: [[0, 1.6], [-0.3, 1.5], [-0.3, 1.6], [0.3, 1.5]], long_sword: [[0, 1.6]] };
+    const places: Record<string, [number, number][]> = { hammer: [[0, 1.6], [-0.3, 1.5], [-0.3, 1.6], [0.3, 1.5]], long_sword: [[0, 1.55]] };
     for (const w of ['hammer', 'long_sword'] as const) {
       let core = 0;
       for (const [lat, dist] of places[w]) {
@@ -194,13 +194,13 @@ describe('Три результата контакта: реальный кон�
         for (let k = 0; k < 10; k++) {
           attack(hero, 'center');
           run(sim, 0.85, (evs) => {
-            for (const e of evs) if (e.type === 'hit' && e.fighter === foe.id && isCore(e.seg)) core++;
+            for (const e of evs) if (e.type === 'hit' && e.fighter === foe.id && isCore(e.seg) && (w === 'hammer' || (e.seg !== 'head' && e.cut === 'deep'))) core++;
           });
         }
         expect(foe.status).toBe('active');
         sim.dispose();
       }
-      expect(core).toBeGreaterThan(0);
+      expect(core).toBeGreaterThan(w === 'long_sword' ? 1 : 0);
     }
   });
 
