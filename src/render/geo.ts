@@ -87,12 +87,16 @@ export function shade(c: number, k: number): number {
   return col.getHex();
 }
 
-/**
- * Разрезать геометрию плоскостью y = cut (система звена): треугольники, пересекающие плоскость,
- * обрезаются с интерполяцией всех атрибутов. Возвращает части выше и ниже плоскости и радиус сечения
- * (наибольшее удаление новых вершин на плоскости от оси Y) — для заглушки среза.
- */
-export function splitByPlaneY(src: THREE.BufferGeometry, cut: number): { above: THREE.BufferGeometry; below: THREE.BufferGeometry; radius: number } {
+export function splitByPlaneY(src: THREE.BufferGeometry, cut: number) {
+  return splitByPlane(src, new THREE.Plane(new THREE.Vector3(0, 1, 0), -cut));
+}
+
+/** Положительная и отрицательная полуплоскости сохраняют все вершинные атрибуты.
+ * Радиус считается относительно проекции локального начала на плоскость. */
+export function splitByPlane(src: THREE.BufferGeometry, plane: THREE.Plane) {
+  if (!plane.normal.lengthSq()) throw new RangeError('Требуется ненулевая нормаль');
+  const { normal: n, constant } = plane.clone().normalize();
+  const dist = (p: number[]) => p[0] * n.x + p[1] * n.y + p[2] * n.z + constant;
   const g = src.index ? src.toNonIndexed() : src;
   const names = Object.keys(g.attributes);
   const attrs = names.map((n) => g.getAttribute(n) as THREE.BufferAttribute);
@@ -115,15 +119,15 @@ export function splitByPlaneY(src: THREE.BufferGeometry, cut: number): { above: 
     const res: number[][][] = [];
     for (let i = 0; i < 3; i++) {
       const p = tri[i], q = tri[(i + 1) % 3];
-      const dp = p[pi][1] - cut, dq = q[pi][1] - cut;
+      const dp = dist(p[pi]), dq = dist(q[pi]);
       const inP = keepAbove ? dp >= 0 : dp < 0;
       const inQ = keepAbove ? dq >= 0 : dq < 0;
       if (inP) res.push(p);
       if (inP !== inQ) {
         const t = dp / (dp - dq);
         const x = lerpV(p, q, t);
-        x[pi][1] = cut;
-        radius = Math.max(radius, Math.hypot(x[pi][0], x[pi][2]));
+        const v = x[pi];
+        radius = Math.max(radius, Math.hypot(v[0] + constant * n.x, v[1] + constant * n.y, v[2] + constant * n.z));
         res.push(x);
       }
     }
@@ -131,7 +135,7 @@ export function splitByPlaneY(src: THREE.BufferGeometry, cut: number): { above: 
   };
   for (let i = 0; i < pos.count; i += 3) {
     const tri = [vert(i), vert(i + 1), vert(i + 2)];
-    const ys = tri.map((v) => v[pi][1] - cut);
+    const ys = tri.map((v) => dist(v[pi]));
     if (ys.every((y) => y >= 0)) pushTri(outA, tri[0], tri[1], tri[2]);
     else if (ys.every((y) => y < 0)) pushTri(outB, tri[0], tri[1], tri[2]);
     else {

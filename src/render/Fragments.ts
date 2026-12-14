@@ -17,20 +17,20 @@ export class Fragments {
     this.mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
   }
 
-  burst(p: T.Vector3, dir: T.Vector3, power: number, bone: boolean, viscera = false) {
+  burst(p: T.Vector3, dir: T.Vector3, power: number, bone: boolean, viscera = false, cranial = false) {
     const count = Math.min(4, Math.max(1, Math.round(power * 3)));
     for (let i = 0; i < count; i++) {
       const index = this.cursor++ % STUMP.fragments;
       const f = this.parts[index];
       f.p.copy(p);
       f.organ = viscera && i === count - 1;
-      f.chip = !f.organ && bone && i % 2 === 0;
+      f.chip = !f.organ && bone && (cranial || i % 2 === 0);
       f.v.set(Math.random() - 0.5, 0.22 + Math.random(), Math.random() - 0.5)
         .addScaledVector(dir, 0.72).normalize().multiplyScalar(1.2 + Math.random() * 1.55);
       f.tilt = Math.random() * 6;
-      f.size = f.organ ? 0.041 : f.chip ? 0.009 : 0.014 + Math.random() * 0.012;
+      f.size = cranial ? (f.organ ? 0.026 : 0.007) : f.organ ? 0.041 : f.chip ? 0.009 : 0.014 + Math.random() * 0.012;
       f.moving = true;
-      this.mesh.setColorAt(index, new T.Color(f.organ ? 0x791632 : f.chip ? 0xffecbf : i % 2 ? 0xaa152c : 0x650d24));
+      this.mesh.setColorAt(index, new T.Color(f.organ ? (cranial ? 0xed747e : 0x791632) : f.chip ? 0xffecbf : i % 2 ? 0xaa152c : 0x650d24));
     }
     this.mesh.count = Math.min(STUMP.fragments, this.cursor);
     this.mesh.instanceColor!.needsUpdate = true;

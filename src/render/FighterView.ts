@@ -5,7 +5,8 @@ import { ARM_CHAIN, SEG_IDS, SegId, sideSign } from '../sim/body/skeleton';
 import { PALETTES } from '../sim/fighter/profiles';
 import { CUT_RULES } from '../sim/combat/Combat';
 import { buildArmorGeometry, buildCapGeometry, buildSegmentGeometry, lookFor } from './characterModels';
-import { splitByPlaneY } from './geo';
+import { Crown, headLayer, neckEnd } from './head';
+import { splitByPlane, splitByPlaneY } from './geo';
 import { carveSurface, Wound } from './wounds';
 import { excise, openings } from './openings';
 import { trunkLayer, waistSection } from './torso';
@@ -69,6 +70,32 @@ export class FighterView {
   private readonly facing?: THREE.Mesh;
   private hitMarks = true;
   private gripBlend = 0;
+  private neck: THREE.Mesh;
+  crown?: Crown;
+
+  separateCrown(cut: { normal: THREE.Vector3; height: number }, dir: THREE.Vector3, loose: boolean) {
+    if (this.crown) return;
+    const sv = this.segs.get('head')!;
+    const mesh = sv.mesh;
+    const base = this.originals.get(mesh) ?? mesh.geometry;
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(cut.normal, new THREE.Vector3(0, cut.height, 0));
+    const { above, below } = splitByPlane(base, plane);
+    this.crown = new Crown(cut, plane, loose, sv.group, new THREE.Mesh(above, sv.mat), dir, this.hitMarks);
+    this.root.add(this.crown.lid);
+    sv.group.add(this.crown.lower);
+    // Сохраняем прежние раны на оставшейся части лица при смене режима отображения.
+    this.probes.delete(base);
+    this.originals.delete(mesh);
+    if (mesh.geometry !== base) mesh.geometry.dispose();
+    base.dispose();
+    mesh.geometry = below;
+    mesh.visible = true;
+    sv.mat.side = THREE.DoubleSide;
+    this.rebuild(mesh);
+    this.inspectBones(false);
+    const stain = this.stains.get('head');
+    if (stain) stain.visible = false;
+  }
   /** Бюджет следов на бойца (параметр правил контакта); старые поверхностные следы уходят первыми. */
   markBudget = CUT_RULES.marksPerFighter;
   readonly marks: MarkView[] = [];
@@ -82,13 +109,14 @@ export class FighterView {
   inspectBones(on: boolean, soft = false) {
     for (const [id, sv] of this.segs) {
       const seg = this.fighter.rag.seg[id];
-      if (id === 'head') continue;
+      const cropped = id === 'head' && !!this.crown;
+      if (id === 'chest') this.neck.visible = !(on && this.hitMarks) && !this.fighter.rag.seg.head.cutHere;
       const limb = /[LR]$/.test(id);
       const tissue = soft && !limb;
-      const show = on && this.hitMarks && seg.attached && seg.cutY === null && !sv.armor?.visible;
+      const show = !cropped && on && this.hitMarks && seg.attached && seg.cutY === null && !sv.armor?.visible;
       let bone = this.skeleton.get(id);
       if (show && !bone && !tissue) {
-        bone = new THREE.Mesh(limb ? limbBones(id, seg.def.boneLen, seg.def.hitR) : trunkLayer(id, false),
+        bone = new THREE.Mesh(id === 'head' ? headLayer(false) : limb ? limbBones(id, seg.def.boneLen, seg.def.hitR) : trunkLayer(id, false),
           new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.53 }));
         this.skeleton.set(id, bone);
         sv.group.add(bone);
@@ -96,7 +124,7 @@ export class FighterView {
       if (bone) bone.visible = show && !tissue;
       let organic = this.organs.get(id);
       if (show && tissue && !organic) {
-        organic = new THREE.Mesh(trunkLayer(id, true),
+        organic = new THREE.Mesh(id === 'head' ? headLayer(true) : trunkLayer(id, true),
           new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.28 }));
         this.organs.set(id, organic);
         sv.group.add(organic);
@@ -104,7 +132,7 @@ export class FighterView {
       if (organic) organic.visible = show && tissue;
       sv.mesh.visible = !show;
       const stain = this.stains.get(id);
-      if (stain) stain.visible = !show && this.hitMarks;
+      if (stain) stain.visible = !cropped && !show && this.hitMarks;
     }
   }
 
@@ -134,7 +162,7 @@ export class FighterView {
       const d = f.sk.defs[id];
       if (d.parent) {
         // заглушки стыка на обеих сторонах
-        const r = Math.max(0.035, d.hitR * 0.85);
+        const r = id === 'head' ? 0.055 : Math.max(0.035, d.hitR * 0.85);
         const key = Math.round(r * 1000);
         let cg = capGeoCache.get(key);
         if (!cg) {
@@ -162,12 +190,16 @@ export class FighterView {
       this.root.add(group);
       this.segs.set(id, sv);
     }
+    this.neck = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.058, 0.12, 10),
+      new THREE.MeshStandardMaterial({ color: palette.skin, roughness: 0.82 }));
+    this.neck.position.y = 0.2 * f.sk.build.height;
+    this.segs.get('chest')!.group.add(this.neck);
     // заглушки у родителя: добавляем в группу родителя
     for (const id of SEG_IDS) {
       const d = f.sk.defs[id];
       if (!d.parent) continue;
       const pv = this.segs.get(d.parent)!;
-      const r = Math.max(0.035, d.hitR * 0.85);
+      const r = id === 'head' ? 0.055 : Math.max(0.035, d.hitR * 0.85);
       const cap = new THREE.Mesh(buildCapGeometry(r), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 }));
       cap.position.copy(f.rag.seg[id].anchorParent);
       cap.visible = false;
@@ -202,7 +234,7 @@ export class FighterView {
   spatter(power: number) {
     for (const id of ['head', 'chest', 'upperArmR', 'upperArmL'] as const) {
       const sv = this.segs.get(id);
-      if (!sv || !this.fighter.rag.seg[id].attached || sv.armor?.visible) continue;
+      if (!sv || (id === 'head' && this.crown) || !this.fighter.rag.seg[id].attached || sv.armor?.visible) continue;
       const prev = this.stains.get(id);
       const points: number[] = [];
       const head = id === 'head', width = head ? 0.075 : id === 'chest' ? 0.17 : 0.041;
@@ -250,6 +282,14 @@ export class FighterView {
   }
 
   private showBreak(cap: THREE.Mesh, id: SegId, r: number, distal: boolean, host = id) {
+    if (id === 'head') {
+      this.neck.visible = false;
+      cap.position.set(0, distal ? -0.112 : 0.189 * this.fighter.sk.build.height, 0);
+      cap.rotation.set(distal ? Math.PI : 0, 0, 0);
+      this.stumps.set(cap, { plain: cap.geometry, open: neckEnd(distal) });
+      this.selectCap(cap);
+      return;
+    }
     if (id === 'lumbar') {
       cap.position.y = distal ? -0.096 : 0.104;
       this.stumps.set(cap, { plain: cap.geometry, open: waistSection(distal) });
@@ -283,7 +323,8 @@ export class FighterView {
     if (on === this.hitMarks) return;
     this.hitMarks = on;
     if (!on) this.inspectBones(false);
-    for (const mesh of this.stains.values()) mesh.visible = on;
+    for (const [id, mesh] of this.stains) mesh.visible = on && !(id === 'head' && this.crown);
+    this.crown?.show(on);
     for (const cap of this.stumps.keys()) this.selectCap(cap);
     for (const mesh of this.originals.keys()) this.rebuild(mesh);
     for (const m of this.marks) this.paintMark(m);
@@ -340,6 +381,13 @@ export class FighterView {
     const skin = light.length ? carveSurface(base, light, this.hitMarks) : base;
     const parts = excise(skin, holes, this.hitMarks);
     if (skin !== base) skin.dispose();
+    if (id === 'head' && this.crown && this.hitMarks) {
+      // Вставка с черепом строится целиком, её тоже ограничивает плоскость среза.
+      const { above, below } = splitByPlane(parts.lining, this.crown.plane);
+      parts.lining.dispose();
+      above.dispose();
+      parts.lining = below;
+    }
     mesh.geometry = parts.shell;
     const lining = new THREE.Mesh(parts.lining, new THREE.MeshStandardMaterial({
       vertexColors: true, roughness: 0.29, side: THREE.DoubleSide,
@@ -500,6 +548,8 @@ export class FighterView {
     const deep = kind === 'deep';
     if (armored && !onArmor) return;
     if (!onArmor) {
+      // Нормаль к маленькой грани носа не задаёт направление всего окна.
+      if (id === 'head' && deep) n0.copy(m.ln).normalize();
       const tangent = m.lt.clone().projectOnPlane(n0);
       if (tangent.lengthSq() < 1e-8) tangent.set(0, 1, 0).cross(n0);
       if (tangent.lengthSq() < 1e-8) tangent.set(1, 0, 0).cross(n0);
@@ -707,6 +757,7 @@ export class FighterView {
       const tone = act === 'off' ? 0.7 : act === 'weak' ? 0.88 : 1;
       sv.mat.color.setScalar(tone);
     }
+    this.crown?.update(dt, f.sim.arena.radius);
     this.syncGrip(alpha, dt);
     // обломки разрезов внутри звеньев
     const pcs = f.rag.pieces;

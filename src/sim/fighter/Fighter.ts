@@ -152,6 +152,7 @@ export class Fighter {
   immobile = false;
   /** Стендовая мишень: устойчивость корпуса не расходуется, части не отделяются. */
   invulnerable = false;
+  headOutcome: 'neck' | 'crown' | null = null;
   /** Ручное управление игрока, включая клавиатуру. У ИИ остаётся его собственный курс. */
   followNearest = false;
 
@@ -340,6 +341,7 @@ export class Fighter {
     this.rag.tuning.reducedInertia = m === 'getup' || m === 'down' || (m === 'fallen' && !this.arms.kickActive) || this.status !== 'active';
     this.rag.tuning.recovery = m === 'getup' || (m === 'fallen' && !this.arms.kickActive);
     this.rag.tuning.damping = this.rag.tuning.recovery ? 10 : undefined;
+    if (this.headOutcome) for (const id of SEG_IDS) this.rag.seg[id].muscleScale = 0;
     this.rag.applyMuscles(dt);
     for (const s of ['L', 'R'] as LimbSide[]) {
       const it = this.hands[s];

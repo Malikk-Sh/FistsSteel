@@ -61,6 +61,7 @@ export class Encounter {
     // альбомная композиция: герой слева, соперник справа, лицом друг к другу
     this.hero = this.sim.addFighter(this.setup.hero, new Vector3(-1.4, 0, 0.3), Math.PI / 2, 0, true);
     this.spawnWave(0, true);
+    this.lastAliveSnapshot.enemies = this.enemies.length;
     this.ensureSpareBlade();
   }
 
@@ -142,7 +143,7 @@ export class Encounter {
       for (const e of this.sim.events) {
         if (e.type !== 'disarm' || e.by !== this.hero.id) continue;
         const foe = this.enemies.find((f) => f.id === e.fighter);
-        if (!foe) continue;
+        if (!foe || foe.headOutcome) continue;
         this.objectiveDone = true;
         this.finish('victory', `${foe.name} обезоружен`);
         return;
@@ -150,7 +151,7 @@ export class Encounter {
     }
     if (this.setup.arcadeFinish && !this.setup.objective) this.resolveFinish();
     const heroAlive = this.hero.status === 'active';
-    const enemiesAlive = this.enemies.filter((e) => e.status === 'active').length;
+    let enemiesAlive = this.enemies.filter((e) => e.status === 'active').length;
     const lastWave = this.waveIndex >= this.setup.waves.length - 1;
     // одновременный исход: итоги после всех контактов тика
     if (!heroAlive && enemiesAlive === 0 && lastWave && this.lastAliveSnapshot.enemies > 0) {
@@ -171,6 +172,7 @@ export class Encounter {
       else if (t - this.waveClearedAt > 1.2) {
         this.waveClearedAt = -1;
         this.spawnWave(this.waveIndex + 1, false);
+        enemiesAlive = this.enemies.length;
       }
     }
     this.checkStalemate(dt);

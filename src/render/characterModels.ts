@@ -85,7 +85,7 @@ export function buildSegmentGeometry(id: SegId, sk: Skeleton, look: CharacterLoo
       for (const sx of [1, -1]) pb.add(G.sphere(0.078 * b), look.bareArms ? P.jacketDark : P.jacket, [sx * (sk.shoulderX - 0.012), sy, 0]);
       // ворот
       pb.add(G.torus(0.075, 0.026, 6, 16), P.jacketDark, [0, 0.165 * s, 0.0], [Math.PI / 2, 0, 0]);
-      pb.add(G.cyl(0.052, 0.058, 0.12, 10), P.skin, [0, 0.2 * s, 0.0]);
+      // Шея крепится к воротнику отдельной сеткой в FighterView.
       // запах куртки
       pb.add(G.box(0.014, 0.3 * s, 0.012, 0.005), P.jacketDark, [0.035 * w, -0.01, 0.123 * b], [0, 0, -0.12]);
       if (dummy) break;

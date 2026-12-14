@@ -38,7 +38,7 @@ export type SimEvent =
     mark?: { lp: Vector3; ln: Vector3; lt: Vector3; len: number; depth: number };
   }
   /** Отделение: по стыку звена seg или (mid) по сечению внутри него — тогда seg остаётся культёй. */
-  | { type: 'sever'; pos: Vector3; dir: Vector3; fighter: number; seg: SegId; segs: SegId[]; by: number; intensity: number; mid?: boolean; plane?: Vector3 }
+  | { type: 'sever'; pos: Vector3; dir: Vector3; fighter: number; seg: SegId; segs: SegId[]; by: number; intensity: number; mid?: boolean; plane?: Vector3; crown?: { normal: Vector3; height: number } }
   | { type: 'disarm'; fighter: number; item: number; pos: Vector3; dir: Vector3; by: number }
   | { type: 'disable'; fighter: number; seg: SegId }
   | { type: 'armorBreak'; fighter: number; seg: SegId; pos: Vector3 }
@@ -56,7 +56,7 @@ export type SimEvent =
 
 export type BenchAction =
   | { kind: 'disarm'; hand: LimbSide }
-  | { kind: 'mark' | 'deep' | 'sever'; seg: SegId; anatomy?: boolean };
+  | { kind: 'mark' | 'deep' | 'sever' | 'crown'; seg: SegId; anatomy?: boolean };
 
 export interface SimOptions {
   arena: ArenaGeom;
@@ -219,7 +219,9 @@ export class Simulation implements SimContext {
       if (action.kind === 'disarm') this.combat.forceDisarm(fighter, action.hand);
       else {
         const actor = action.anatomy ? this.fighters.find(f => f.team !== fighter.team && f.status === 'active') : undefined;
-        if (action.kind === 'sever') this.combat.forceSever(fighter, action.seg, actor?.id);
+        if (action.kind === 'crown') {
+          if (action.seg === 'head') this.combat.benchCrown(fighter, actor?.id);
+        } else if (action.kind === 'sever') this.combat.forceSever(fighter, action.seg, actor?.id);
         else this.combat.benchCut(fighter, action.seg, action.kind, actor);
       }
     }
