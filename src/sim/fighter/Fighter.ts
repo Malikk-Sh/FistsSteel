@@ -154,6 +154,28 @@ export class Fighter {
 
   /** Бой окончен: новые атаки и отбивы не принимаются. */
   combatOver = false;
+  private relaxedFor = 0;
+  private readonly restIntent = makeIntent();
+
+  endCombat(): void {
+    this.combatOver = true;
+    this.arms.clearBuffer();
+    this.arms.reachItem = null;
+    this.arms.aimPoint = null;
+    this.focus = this.softAimTarget = this.motor.lookAt = null;
+    this.followNearest = false;
+    this.motor.noGetup = true;
+    this.motor.crouchTarget = 0;
+    if (this.motor.mode === 'getup') this.motor.setMode('fallen');
+    this.clearControl();
+  }
+
+  private clearControl(): void {
+    // Keep the fighter's own mutable direction vector, including during replay.
+    const dir = this.intent.dir;
+    Object.assign(this.intent, this.restIntent);
+    this.intent.dir = dir.set(0, 0, 0);
+  }
   /** Стендовое обездвиживание (кнопка события): передвижение недоступно. */
   immobile = false;
   /** Стендовая мишень: устойчивость корпуса не расходуется, части не отделяются. */
@@ -329,10 +351,23 @@ export class Fighter {
 
   /** Обновление перед физическим шагом. */
   prePhysics(dt: number, t: number): void {
-    if (this.combatOver) {
-      this.intent.attack = null;
-      this.intent.parry = false;
-      this.intent.pickup = false;
+    if (this.combatOver) this.clearControl();
+    const resting = this.status !== 'active' || (this.combatOver && this.motor.mode !== 'stand');
+    this.relaxedFor = resting ? this.relaxedFor + dt : 0;
+    if (this.relaxedFor >= 1.2 && this.relaxedFor - dt < 1.2) {
+      this.motor.pelvis.body.setAdditionalSolverIterations(6);
+      for (const id of SEG_IDS) {
+        const s = this.rag.seg[id];
+        if (!s.attached) continue;
+        s.cache.body.setAngularDamping(8);
+        s.cache.body.setLinearDamping(1.6);
+      }
+    }
+    if (this.relaxedFor >= 1.2) {
+      // No zero impulses or posture servo waking the island. Links still protect the joints.
+      for (const id of SEG_IDS) this.rag.seg[id].muscleScale = 0;
+      this.rag.applyLimits(dt);
+      return;
     }
     this.motor.update(dt, t);
     this.arms.update(dt, t);
@@ -346,8 +381,11 @@ export class Fighter {
     const m = this.motor.mode;
     this.rag.tuning.reducedInertia = m === 'getup' || m === 'down' || (m === 'fallen' && !this.arms.kickActive) || this.status !== 'active';
     this.rag.tuning.recovery = m === 'getup' || (m === 'fallen' && !this.arms.kickActive);
-    this.rag.tuning.damping = this.rag.tuning.recovery ? 10 : undefined;
-    if (this.headOutcome) for (const id of SEG_IDS) this.rag.seg[id].muscleScale = 0;
+    this.rag.tuning.damping = this.rag.tuning.recovery ? 10 : this.motor.idle.active ? 36 : undefined;
+    if (resting || this.headOutcome) {
+      const fade = this.headOutcome ? 0 : Math.min(1, (1.2 - this.relaxedFor) / 0.9);
+      for (const id of SEG_IDS) this.rag.seg[id].muscleScale *= fade;
+    }
     if (this.partial && (this.partial.until <= t || m !== 'stand' || this.status !== 'active'
         || !this.rag.seg[this.partial.seg].attached)) this.partial = null;
     this.rag.applyMuscles(dt, this.partial?.seg);

@@ -103,7 +103,7 @@ export class Battle {
 
   constructor(
     cfg: BattleConfig,
-    private renderer: GameRenderer,
+    readonly renderer: GameRenderer,
     private audio: AudioSys,
     private input: TouchControls,
     hudParent: HTMLElement,
@@ -215,7 +215,7 @@ export class Battle {
 
   private heroIntent(): void {
     const it = this.enc.hero.intent;
-    if (this.replay) {
+    if (this.replay && !this.enc.outcome) {
       frameToIntent(this.replay[this.replayIndex], it);
       this.replayIndex++;
       return;

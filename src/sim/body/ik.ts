@@ -7,6 +7,31 @@ const _x = new Vector3();
 const _y = new Vector3();
 const _z = new Vector3();
 
+// Only scratch vectors are shared. Each chain owns its previous bend and reach direction.
+const transported = new Vector3();
+const turn = new Quaternion();
+const cross = new Vector3();
+export class BendHistory {
+  readonly bend = new Vector3();
+  readonly direction = new Vector3();
+  valid = false;
+
+  stabilize(direction: Vector3, pole: Vector3, singular: boolean, dt: number): void {
+    if (this.valid) {
+      // Parallel transport the previous plane to the new arm/leg direction.
+      if (this.direction.dot(direction) < -0.999) transported.copy(this.bend);
+      else transported.copy(this.bend).applyQuaternion(turn.setFromUnitVectors(this.direction, direction));
+      transported.addScaledVector(direction, -direction.dot(transported)).normalize();
+      const arc = Math.atan2(cross.crossVectors(transported, pole).dot(direction), transported.dot(pole));
+      const limit = (singular ? 9 : 32) * dt;
+      if (Math.abs(arc) > limit) pole.copy(transported).applyAxisAngle(direction, Math.sign(arc) * limit);
+    }
+    this.direction.copy(direction);
+    this.bend.copy(pole);
+    this.valid = true;
+  }
+}
+
 export interface TwoBoneResult {
   upper: Quaternion;
   lower: Quaternion;
@@ -28,14 +53,16 @@ export function solveTwoBone(
   bendDir: Vector3,
   flexSign: number,
   out: TwoBoneResult,
+  history?: BendHistory, dt = 1 / 60,
 ): TwoBoneResult {
   _d.subVectors(target, root);
   let dist = _d.length();
   const maxReach = (l1 + l2) * 0.9995;
   const minReach = Math.abs(l1 - l2) + 0.02;
-  out.reached = dist <= maxReach;
+  out.reached = dist >= minReach && dist <= maxReach;
   if (dist < 1e-6) {
-    _d.set(0, -1, 0);
+    if (history?.valid) _d.copy(history.direction);
+    else _d.set(0, -1, 0);
     dist = minReach;
   } else {
     _d.multiplyScalar(1 / dist);
@@ -44,12 +71,17 @@ export function solveTwoBone(
   const a = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist);
   const h = Math.sqrt(Math.max(0, l1 * l1 - a * a));
   _bend.copy(bendDir).addScaledVector(_d, -bendDir.dot(_d));
+  const singular = _bend.lengthSq() < 0.015 || h < 0.05 * (l1 + l2);
+  if (history?.valid && _bend.lengthSq() < 1e-6) {
+    _bend.copy(history.bend).addScaledVector(_d, -history.bend.dot(_d));
+  }
   if (_bend.lengthSq() < 1e-8) {
     // запасное направление
     _bend.set(0, 0, 1).addScaledVector(_d, -_d.z);
     if (_bend.lengthSq() < 1e-8) _bend.set(1, 0, 0).addScaledVector(_d, -_d.x);
   }
   _bend.normalize();
+  history?.stabilize(_d, _bend, singular, dt);
   out.mid.copy(root).addScaledVector(_d, a).addScaledVector(_bend, h);
   out.end.copy(root).addScaledVector(_d, dist);
 
@@ -80,7 +112,8 @@ const gripPole = new Vector3();
 export function solveGripArm(
   shoulder: Vector3, palm: Vector3, chest: Quaternion, side: number,
   upper: number, lower: number, handOffset: number, out: TwoBoneResult,
+  history?: BendHistory, dt = 1 / 60,
 ): TwoBoneResult {
   gripPole.set(side * 0.72, -1, -0.22).applyQuaternion(chest);
-  return solveTwoBone(shoulder, palm, upper, lower + handOffset, gripPole, -1, out);
+  return solveTwoBone(shoulder, palm, upper, lower + handOffset, gripPole, -1, out, history, dt);
 }

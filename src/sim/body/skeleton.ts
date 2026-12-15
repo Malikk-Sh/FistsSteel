@@ -76,7 +76,6 @@ export interface SegDef {
   hitR: number;
   mass: number;
   jointType: 'ball' | 'hinge';
-  hingeLimits?: [number, number];
   strength: number;
   freq: number;
   /** Длина кости от стыка до дочернего стыка (для конечностей). */
@@ -200,7 +199,7 @@ export function buildSkeleton(bp: BuildParams): Skeleton {
         id: fa, parent: ua, side, joint: el.clone(), center: c,
         shape: { kind: 'capsule', a: v(0, half, 0), b: v(0, -half, 0), r: 0.05 * b },
         hitA: v(0, half, 0), hitB: v(0, -half, 0), hitR: 0.052 * b,
-        mass: 1.5 * ms, jointType: 'hinge', hingeLimits: [-2.6, 0.05], strength: 170 * st, freq: 22,
+        mass: 1.5 * ms, jointType: 'hinge', strength: 170 * st, freq: 22,
         boneLen: elbowY - wristY,
       });
     }
@@ -234,7 +233,7 @@ export function buildSkeleton(bp: BuildParams): Skeleton {
         id: sn, parent: th, side, joint: kn.clone(), center: c,
         shape: { kind: 'capsule', a: v(0, half, 0), b: v(0, -half, 0), r: 0.06 * b },
         hitA: v(0, half, 0), hitB: v(0, -half, 0), hitR: 0.062 * b,
-        mass: 3.8 * ms, jointType: 'hinge', hingeLimits: [-0.05, 2.5], strength: 380 * st, freq: 22,
+        mass: 3.8 * ms, jointType: 'hinge', strength: 380 * st, freq: 22,
         boneLen: kneeY - ankleY,
       });
     }

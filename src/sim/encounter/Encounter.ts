@@ -107,14 +107,7 @@ export class Encounter {
   /** Перед физическим шагом: ИИ и координация группы. */
   preTick(dt: number): void {
     const t = this.sim.time;
-    if (this.outcome) {
-      for (const f of this.sim.fighters) {
-        f.intent.active = false;
-        f.intent.mag = 0;
-        f.intent.armed = false;
-      }
-      return;
-    }
+    if (this.outcome) return;
     // не более N одновременно подготовленных атак: разрешаем ближайшим
     const active = this.enemies.filter((e) => e.status === 'active');
     active.sort((a, b) => a.distTo(this.hero) - b.distTo(this.hero));
@@ -266,10 +259,7 @@ export class Encounter {
     this.outcomeAt = this.sim.time;
     this.decisive = line;
     // фаза завершения: боевые намерения выключены, упавшие больше не тянутся в стойку
-    for (const f of this.sim.fighters) {
-      f.combatOver = true;
-      if (f.motor.mode !== 'stand') f.motor.noGetup = true;
-    }
+    this.sim.finishCombat();
   }
 
   remainingWaves(): number {

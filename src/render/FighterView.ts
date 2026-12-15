@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import { IdleMotion } from './IdleMotion';
+import { JOINTS, limitTarget } from '../sim/body/JointLimits';
 import { Fighter } from '../sim/fighter/Fighter';
-import { makeTwoBoneResult, solveGripArm } from '../sim/body/ik';
+import { BendHistory, makeTwoBoneResult, solveGripArm } from '../sim/body/ik';
 import { ARM_CHAIN, SEG_IDS, SegId, sideSign } from '../sim/body/skeleton';
 import { PALETTES } from '../sim/fighter/profiles';
 import { CUT_RULES } from '../sim/combat/Combat';
@@ -64,6 +66,7 @@ export interface MarkData {
 
 export class FighterView {
   readonly fighter: Fighter;
+  private readonly idleMotion: IdleMotion;
   readonly root = new THREE.Group();
   readonly segs = new Map<SegId, SegView>();
   readonly shadowBlob: THREE.Mesh;
@@ -186,6 +189,7 @@ export class FighterView {
 
   constructor(f: Fighter, blobTex: THREE.Texture) {
     this.fighter = f;
+    this.idleMotion = new IdleMotion(f);
     const palette = PALETTES[f.info.palette];
     const look = this.look = lookFor(f.spec.behavior, palette, f.spec.resilience);
     const capGeoCache = new Map<number, THREE.BufferGeometry>();
@@ -696,6 +700,9 @@ export class FighterView {
   private breath = 0;
   private brace = 0;
 
+  private readonly bends = { L: new BendHistory(), R: new BendHistory() };
+  private readonly gripRot = { L: new THREE.Quaternion(), R: new THREE.Quaternion() };
+
   /** Накладываем реакцию на заново интерполированную позу. Кэши Rapier не меняются. */
   private react(dt: number) {
     const f = this.fighter, mode = f.motor.mode;
@@ -727,7 +734,7 @@ export class FighterView {
     }
     if (!this.fine || mode === 'getup' || mode === 'crawl' || mode === 'down') return;
     const guard = standing ? Math.min(1,t*12)*Math.exp(-t*2.7)*this.recoil : 0;
-    const amount = Math.max(guard, this.brace) * 0.62;
+    let amount = Math.max(guard, this.brace) * 0.62;
     if (amount < 0.015 || (!fall && !standing)) return;
     const first = this.hitZone.endsWith('L') ? 'R' : 'L';
     const free = (s: 'L'|'R') => !f.hands[s] && f.arms.supportHand()!==s && f.armOk(s)
@@ -744,8 +751,9 @@ export class FighterView {
         .add(f.rag.seg[this.hitZone].attached ? injured.position : chest.position);
     }
     palm.sub(shoulder).clampLength(0.16,sk.armLen+sk.handOffset-0.01).add(shoulder);
-    solveGripArm(shoulder,palm,chest.quaternion,sideSign(side),sk.upperArmLen,sk.foreArmLen,sk.handOffset,gripIK);
+    solveGripArm(shoulder,palm,chest.quaternion,sideSign(side),sk.upperArmLen,sk.foreArmLen,sk.handOffset,gripIK,this.bends[side],dt);
     const arm = this.segs.get(ua)!.group, fore = this.segs.get(fa)!.group, hand = this.segs.get(hd)!.group;
+    amount = Math.min(amount, 0.08 / Math.max(0.001, hand.position.distanceTo(gripIK.end)));
     arm.position.lerp(_a.lerpVectors(shoulder,gripIK.mid,0.5),amount);
     arm.quaternion.slerp(gripIK.upper,amount);
     fore.position.lerp(_a.lerpVectors(gripIK.mid,gripIK.end,0.43),amount);
@@ -790,8 +798,8 @@ export class FighterView {
       const sk = f.sk;
       const excess = shoulder.distanceTo(palm) - sk.armLen - sk.handOffset + 0.003;
       if (excess > 0) shoulder.addScaledVector(_d.subVectors(palm, shoulder).normalize(), Math.min(0.08, excess));
-      solveGripArm(shoulder, palm, chest.quaternion, sideSign(side), sk.upperArmLen, sk.foreArmLen, sk.handOffset, gripIK);
-      const blend = this.gripBlend;
+      solveGripArm(shoulder, palm, chest.quaternion, sideSign(side), sk.upperArmLen, sk.foreArmLen, sk.handOffset, gripIK, this.bends[side], dt);
+      const blend = Math.min(this.gripBlend, 0.135 / Math.max(0.001, hand.position.distanceTo(gripIK.end)));
       upper.position.lerp(_a.lerpVectors(shoulder, gripIK.mid, 0.5), blend);
       upper.quaternion.slerp(gripIK.upper, blend);
       lower.position.lerp(_a.lerpVectors(gripIK.mid, gripIK.end, sk.foreArmLen * 0.5 / (sk.foreArmLen + sk.handOffset)), blend);
@@ -800,8 +808,13 @@ export class FighterView {
       // Пальцы обхватывают рукоять. Вращение вокруг предплечья сохраняет прямую линию запястья.
       fingerAxis.copy(hiltAxis).applyQuaternion(palmRotation.copy(gripIK.lower).invert());
       const turn = Math.atan2(fingerAxis.x, fingerAxis.z);
-      palmRotation.setFromAxisAngle(_a.set(0, 1, 0), turn).premultiply(gripIK.lower);
-      hand.quaternion.slerp(palmRotation, blend);
+      palmRotation.setFromAxisAngle(_a.set(0, 1, 0), turn);
+      limitTarget(side === 'L' ? JOINTS.handL : JOINTS.handR, palmRotation);
+      palmRotation.premultiply(gripIK.lower);
+      const rotation = this.gripRot[side];
+      if (this.gripBlend <= dt * 10) rotation.copy(hand.quaternion);
+      rotation.rotateTowards(palmRotation, dt * 28);
+      hand.quaternion.slerp(rotation, blend);
     }
   }
 
@@ -885,6 +898,7 @@ export class FighterView {
     }
     this.crown?.update(dt, f.sim.arena.radius);
     this.react(dt);
+    this.idleMotion.update(this.segs, dt);
     this.syncGrip(alpha, dt);
     this.partialBridge();
     // обломки разрезов внутри звеньев
