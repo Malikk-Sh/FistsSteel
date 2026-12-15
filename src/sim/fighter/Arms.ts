@@ -2,7 +2,7 @@ import { Quaternion, Vector2, Vector3 } from 'three';
 import { STRIKE_HEIGHTS, BLADE_GROUND_DEPTH, DT } from '../constants';
 import { clamp, easeInOut, lerp, quatFromBasis, quatFromYaw, smoothstep, wrapAngle, yawOf } from '../math';
 import { ARM_CHAIN, LEG_CHAIN, LimbSide, SegId, otherSide, sideSign } from '../body/skeleton';
-import { makeTwoBoneResult, solveGripArm, solveTwoBone } from '../body/ik';
+import { BendHistory, makeTwoBoneResult, solveGripArm, solveTwoBone } from '../body/ik';
 import { GRIP_FRAME, GRIP_FRAME_INV, Item } from '../items/Item';
 import { isFirstStickReplay, type AttackDir } from './Intent';
 import type { Fighter } from './Fighter';
@@ -151,6 +151,7 @@ const PICKUP_RAISE = 0.7;
 const ASSIST_SEGS: SegId[] = ['head', 'chest', 'lumbar', 'pelvis', 'upperArmL', 'upperArmR', 'foreArmL', 'foreArmR', 'handL', 'handR', 'thighL', 'thighR', 'shinL', 'shinR'];
 
 export class Arms {
+  private readonly bend = { L: new BendHistory(), R: new BendHistory() };
   readonly f: Fighter;
   wState: WState = 'guard';
   wT = 0;
@@ -633,6 +634,15 @@ export class Arms {
       this.manualCut = this.inEpisode = false;
       this.sweepMix = 0;
       this.stickTailUntil = -10;
+    }
+    if (f.combatOver) {
+      this.interrupt();
+      this.kickActive = false;
+      this.manualCut = this.inEpisode = false;
+      this.wState = 'guard';
+      this.limpArms(0.12);
+      if (mode === 'stand' && f.status === 'active') this.carryWeapon();
+      return;
     }
     // команда атаки: принять, отложить в буфер или отбросить
     if (it.attack) this.command(it.attack, t);
@@ -1260,9 +1270,9 @@ export class Arms {
           const level = y * smoothstep(0.02, 0.48, Math.abs(y));
           const lift = 0.56 * (1 - Math.cos(angle)) * (1 - smoothstep(0.25, 0.83, Math.abs(y)));
           this.to.fwd = lerp(this.to.fwd, fore, mix);
-          this.to.up = lerp(this.to.up, 1.23 + 0.36 * level + f.motor.crouch * 0.6, mix);
+          this.to.up = lerp(this.to.up, 1.23 + (level > 0 ? 0.45 : 0.36) * level + f.motor.crouch * 0.6, mix);
           this.to.yaw = lerp(this.to.yaw, angle, mix);
-          this.to.pitch = lerp(this.to.pitch, Math.max(floorPitch, 0.025 + lift + level * (y > 0 ? 1.25 : 1.03)), mix);
+          this.to.pitch = lerp(this.to.pitch, Math.max(floorPitch, 0.025 + lift + level * (y > 0 ? 1.27 : 1.03)), mix);
         }
         if (t - this.weakMoveAt > MANUAL.intentWindow) {
           const clearance = Math.asin(clamp((tipFloor - wristY) / reach, -1, 1));
@@ -1919,7 +1929,7 @@ export class Arms {
   /** У меча один владелец и один набор контактов. Вторая ладонь освобождается для щита, подбора и опоры. */
   supportHand(): LimbSide | null {
     const f = this.f, main = f.caps.weaponHand;
-    if (!main || f.status !== 'active' || f.motor.mode !== 'stand' || this.reachItem) return null;
+    if (!main || f.combatOver || f.status !== 'active' || f.motor.mode !== 'stand' || this.reachItem) return null;
     const item = f.hands[main], side = otherSide(main);
     return item?.profile.supportGripY !== undefined && item.gripBlend >= 1 && f.armOk(main) && f.armOk(side) && !f.hands[side] ? side : null;
   }
@@ -1940,6 +1950,19 @@ export class Arms {
         const main = this.goals[f.caps.weaponHand!];
         // Сопровождающая рука движется вместе с ведущей. Столкновение ограничивает упреждение.
         const lead = _v6.set(0, 0, blade.profile.supportGripY!).applyQuaternion(main.rot).add(main.pos).sub(socket);
+        const hand = f.rag.seg[ARM_CHAIN[h][2]].cache;
+        const lag = _v8.subVectors(socket, hand.pos);
+        const gap = lag.length();
+        if (f.intent.swordStick && f.intent.aimActive && !f.intent.active && gap > 0.06 && !f.partial?.seg.endsWith(h)) {
+          // A unilateral spring only when the supporting hand lags. Never drive the item twice.
+          lag.multiplyScalar(1 / gap);
+          const closing = _v9.copy(hand.lin).sub(blade.cache.velocityAt(socket, _v11)).dot(lag);
+          const dv = Math.max(0, (gap - 0.06) * 40 - closing) * smoothstep(0.06, 0.105, gap);
+          if (dv > 1e-4) {
+            hand.body.applyImpulse(lag.multiplyScalar(Math.min(210 * DT, hand.mass * dv * 0.8)), true);
+            f.rag.seg[ARM_CHAIN[h][0]].cache.body.applyImpulse(lag.negate(), true);
+          }
+        }
         g.pos.copy(socket).add(lead.multiplyScalar(f.intent.swordStick ? 0.65 : 0.55).clampLength(0, 0.075));
         g.strength = 1;
         g.set = true;
@@ -2006,7 +2029,9 @@ export class Arms {
       const wristLed = this.drivesWrist(h);
       const led = !wristLed && !!f.hands[h] && rag.extraDriven[hd];
       const handC = rag.seg[hd].cache;
-      const goalPos = led ? handC.pos : g.pos;
+      // After combat the grip can turn freely. Keeping the last physical palm
+      // as its own target can leave the held item pinned under a falling body.
+      const goalPos = led && !f.combatOver ? handC.pos : g.pos;
       const goalRot = led ? handC.rot : g.rot;
       // цель запястья = центр кисти + смещение вдоль +Y кисти
       const wrist = _v2.set(0, sk.handOffset, 0).applyQuaternion(goalRot).add(goalPos);
@@ -2017,18 +2042,29 @@ export class Arms {
         .applyQuaternion(R);
       const blade = f.hands[h];
       const manualGrip = blade?.profile.supportGripY !== undefined && f.caps.weaponHand === h &&
-        f.intent.swordStick && !f.intent.legacyStickMode && f.motor.mode === 'stand';
+        (f.combatOver || (f.intent.swordStick && !f.intent.legacyStickMode)) && f.motor.mode === 'stand';
       const supporting = h === support;
       if (supporting || manualGrip) {
-        solveGripArm(shoulder, goalPos, chest.rot, s, sk.upperArmLen, sk.foreArmLen, sk.handOffset, _ik);
+        solveGripArm(shoulder, goalPos, chest.rot, s, sk.upperArmLen, sk.foreArmLen, sk.handOffset, _ik, this.bend[h]);
         if (supporting) g.rot.copy(_ik.lower);
         if (manualGrip) {
           const target = _qw.copy(_ik.lower).invert().multiply(g.rot).multiply(GRIP_FRAME);
           blade.turnInHand(target, DT);
         }
       } else {
-        if (blade?.profile.supportGripY !== undefined) blade.turnInHand(GRIP_FRAME, DT);
-        solveTwoBone(shoulder, wrist, sk.upperArmLen, sk.foreArmLen, pole, -1, _ik);
+        solveTwoBone(shoulder, wrist, sk.upperArmLen, sk.foreArmLen, pole, -1, _ik, this.bend[h]);
+      }
+      if (!manualGrip && blade && f.caps.weaponHand === h) {
+        // Share extreme reach and roll with the moving grip instead of driving
+        // a rigid hand through its stop. Angular rate remains bounded by turnInHand.
+        if (led) {
+          const delta = _qw.copy(_ik.lower).invert().multiply(g.rot);
+          const angle = 2 * Math.acos(Math.min(1, Math.abs(delta.w)));
+          // Reserve more wrist travel for inertia during a swing and with a top-heavy item.
+          const wristArc = blade.profile.kind === 'hammer' ? 1.075 : this.isPreparing() || this.isAttacking() ? 1.58 : 1.658;
+          if (angle > 1e-5) delta.slerp(_q3.identity(), Math.min(1, wristArc / angle));
+          blade.turnInHand(delta.multiply(GRIP_FRAME), DT);
+        } else blade.turnInHand(GRIP_FRAME, DT);
       }
       rag.seg[ua].relTarget.copy(chestInv).multiply(_ik.upper);
       rag.seg[fa].relTarget.copy(_ik.upper).invert().multiply(_ik.lower);
@@ -2053,7 +2089,8 @@ export class Arms {
     const R = quatFromYaw(yaw, _q1);
     _v2.set(sideSign(h) * 0.12, 0, 0.12).applyQuaternion(R);
     g.pos.set(sh.x + _v2.x, Math.max(0.15, sh.y - 0.45), sh.z + _v2.z);
-    _d.set(0, 0.15, 1).normalize().applyQuaternion(R);
+    // Keep a resting hand low but clear of bodies settling onto the floor.
+    _d.set(0, f.combatOver ? 0.55 : 0.15, 1).normalize().applyQuaternion(R);
     _n.set(1, 0, 0).applyQuaternion(R);
     _e.crossVectors(_n, _d).normalize();
     quatFromBasis(_n, _d, _e, _qw);

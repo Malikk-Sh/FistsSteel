@@ -128,6 +128,8 @@ export interface IntentFrame {
   x: number;
   z: number;
   m: number;
+  /** Направление после нормализации в момент ввода. Прежние записи округляли его. */
+  unit?: 1;
   /** Атака (код направления) или пусто. */
   k?: AttackDir;
   p?: 1;
@@ -154,10 +156,10 @@ export interface IntentFrame {
 
 export function intentToFrame(i: Intent): IntentFrame {
   const fr: IntentFrame = {
-    x: Math.round(i.dir.x * 1000) / 1000,
-    z: Math.round(i.dir.z * 1000) / 1000,
-    m: i.active ? Math.round(i.mag * 1000) / 1000 : 0,
+    x: i.dir.x, z: i.dir.z, m: i.active ? i.mag : 0,
   };
+  // Rounding either stick before replay can change the first contact by a tick.
+  if (fr.m > 0) fr.unit = 1;
   if (i.attack) fr.k = i.attack;
   if (i.parry) fr.p = 1;
   if (i.armed) fr.r = 1;
@@ -173,20 +175,20 @@ export function intentToFrame(i: Intent): IntentFrame {
   if (i.legacyStickMode === 'planted') fr.ls = 1;
   if (i.guidedSword) fr.gs = 1;
   if (i.aimActive) {
-    fr.ax = Math.round(i.aimX * 1000) / 1000;
-    fr.ay = Math.round(i.aimY * 1000) / 1000;
-    if (Math.abs(i.aimRX - 1) > 1e-3 || Math.abs(i.aimRZ) > 1e-3) {
-      fr.rx = Math.round(i.aimRX * 1000) / 1000;
-      fr.rz = Math.round(i.aimRZ * 1000) / 1000;
+    fr.ax = i.aimX;
+    fr.ay = i.aimY;
+    if (i.aimRX !== 1 || i.aimRZ !== 0) {
+      fr.rx = i.aimRX;
+      fr.rz = i.aimRZ;
     }
-    if (i.aimSpeed > 0) fr.sp = Math.round(i.aimSpeed * 1000) / 1000;
-    if (i.aimCam) fr.c = [Math.round(i.aimCX * 1000) / 1000, Math.round(i.aimCY * 1000) / 1000, Math.round(i.aimCZ * 1000) / 1000];
+    if (i.aimSpeed > 0) fr.sp = i.aimSpeed;
+    if (i.aimCam) fr.c = [i.aimCX, i.aimCY, i.aimCZ];
   }
   // последний ход может прийти в тике отпускания: палец его уже провёл
   if (i.aimDX !== 0 || i.aimDY !== 0) {
-    fr.dx = Math.round(i.aimDX * 1e5) / 1e5;
-    fr.dy = Math.round(i.aimDY * 1e5) / 1e5;
-    fr.sn = Math.round(i.aimSpan * 1e4) / 1e4;
+    fr.dx = i.aimDX;
+    fr.dy = i.aimDY;
+    fr.sn = i.aimSpan;
   }
   if (i.aimSeq) fr.q = i.aimSeq;
   if (i.pickup) fr.u = 1;
@@ -214,7 +216,10 @@ export function frameToIntent(fr: IntentFrame | undefined, i: Intent): Intent {
   }
   i.active = fr.m > 0;
   i.mag = fr.m;
-  if (fr.m > 0) i.dir.set(fr.x, 0, fr.z).normalize();
+  if (fr.m > 0) {
+    i.dir.set(fr.x, 0, fr.z);
+    if (!fr.unit || Math.abs(i.dir.lengthSq() - 1) > 1e-12) i.dir.normalize();
+  }
   i.attack = fr.k ?? null;
   i.parry = fr.p === 1;
   i.armed = fr.r === 1;

@@ -79,6 +79,13 @@ export class Simulation implements SimContext {
   readonly friendlyFire: boolean;
   time = 0;
   partialCuts = false;
+  phase: 'Combat' | 'PostCombat' = 'Combat';
+
+  finishCombat(): void {
+    this.phase = 'PostCombat';
+    this.benchQueue.length = 0;
+    for (const f of this.fighters) f.endCombat();
+  }
   tickCount = 0;
   events: SimEvent[] = [];
   private readonly benchQueue: { fighter: Fighter; action: BenchAction }[] = [];
@@ -86,7 +93,7 @@ export class Simulation implements SimContext {
   /** Кнопки поступают между кадрами. Выполняем команды в следующем тике
    * после очистки событий, в том числе при пошаговом воспроизведении. */
   queueBench(fighter: Fighter, action: BenchAction): void {
-    if (!this.disposed && this.fighters.includes(fighter)) this.benchQueue.push({ fighter, action });
+    if (!this.disposed && this.phase === 'Combat' && this.fighters.includes(fighter)) this.benchQueue.push({ fighter, action });
   }
   /** Обработчики, вызываемые после каждого тика (например, логика встречи). */
   private nextFighterId = 1;
@@ -229,10 +236,10 @@ export class Simulation implements SimContext {
       }
     }
     this.benchQueue.length = 0;
-    this.updateFocus();
+    if (this.phase === 'Combat') this.updateFocus();
     // Подбор и бросок по намерению.
     for (const f of this.fighters) {
-      if (f.status !== 'active') continue;
+      if (f.combatOver || f.status !== 'active') continue;
       if (f.intent.pickup && !f.arms.reachItem) {
         // команда «Взять» принимается, пока кнопка видна (до PICKUP_HOLD): тянущийся боец делает шаг к предмету
         const r = reachableItem(this, f, PICKUP_HOLD);
@@ -264,7 +271,7 @@ export class Simulation implements SimContext {
     this.time += dt;
     this.tickCount++;
     // 4–9. Контакты, последствия, пересчёт функций.
-    this.combat.process(dt, this.time);
+    if (this.phase === 'Combat') this.combat.process(dt, this.time);
     // Сброс одноразовых команд: каждая потребляется ровно в одном тике.
     for (const f of this.fighters) clearOneShots(f.intent);
   }

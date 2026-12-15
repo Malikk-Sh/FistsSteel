@@ -6,6 +6,7 @@ import { SaveStore } from '../save/Save';
 import { Battle, BattleConfig } from './Battle';
 import { MISSIONS, missionById } from '../sim/encounter/missions';
 import { ARENA_THEMES, ArenaId } from '../render/arenas';
+import { PhysicsDebug } from '../ui/PhysicsDebug';
 import { Anatomy } from '../ui/Anatomy';
 import { button, h } from '../ui/dom';
 import { ITEM_PROFILES, ItemKind } from '../sim/items/profiles';
@@ -54,6 +55,7 @@ export class App {
     behavior: 'swordsman', resilience: 0, left: '', right: 'long_sword', armorChest: false, armorPauldronL: false,
     armorPauldronR: false, dominant: 'right', heroDominant: 'right', passive: false, arena: 'yard', empty: false,
   };
+  private physics?: PhysicsDebug;
   private benchEl: HTMLElement | null = null;
   /** Неудачи подряд по боям в текущей сессии. */
   private readonly failStreak = new Map<number, number>();
@@ -210,6 +212,7 @@ export class App {
     if (this.battle) {
       if (document.hidden && !this.manual) return;
       this.battle.frame(dt);
+      this.physics?.draw();
       if (this.perfEl) {
         const st = this.battle.frameStats();
         const bodies = this.battle.sim.pw.world.bodies.len();
@@ -579,6 +582,8 @@ export class App {
   }
 
   private endBattle(): void {
+    this.physics?.root.remove();
+    this.physics = undefined;
     this.benchEl?.remove();
     this.benchEl = null;
     if (this.battle) {
@@ -721,6 +726,17 @@ export class App {
       el.classList.toggle('collapsed');
       toggle.textContent = el.classList.contains('collapsed') ? 'Стенд ▸' : 'Стенд ▾';
     });
+    const debug = () => {
+      if (this.physics) {
+        this.physics.root.remove();
+        this.physics = undefined;
+      } else {
+        this.physics = new PhysicsDebug(b, debug);
+        this.ui.append(this.physics.root);
+        el.classList.add('collapsed');
+        toggle.textContent = 'Стенд ▸';
+      }
+    };
     const stepBtn = button('Шаг: выкл', '', () => {
       b.stepMode = !b.stepMode;
       stepBtn.textContent = b.stepMode ? 'Шаг: вкл' : 'Шаг: выкл';
@@ -753,6 +769,7 @@ export class App {
         b.restart();
         this.input.enabled = true;
       }),
+      button('Physics Debug', '', debug),
       stepBtn,
       button('+1 тик', '', () => b.requestStep()),
       recBtn,
@@ -783,5 +800,6 @@ export class App {
     );
     this.benchEl = el;
     this.ui.append(el);
+    if (new URLSearchParams(location.search).has('physics')) debug();
   }
 }

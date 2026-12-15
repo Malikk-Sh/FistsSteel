@@ -41,6 +41,7 @@ async function duel(browser, level) {
       rr.render=draw;
       return [rec.stick.active,rec.aim.active];
     };
+    b.recording=[];
     go(14);
     return {x:rec.fixedAimX,y:rec.fixedAimY};
   });
@@ -72,6 +73,39 @@ async function duel(browser, level) {
   });
   assert.equal(result.outcome,'victory');
   assert(result.contacts.some(e=>e[1]==='hit'));
+  // A real finish can pin the opponent against the held item. Let the fall
+  // finish under the results screen, then replay the same two fingers.
+  const post=await page.evaluate(()=>{
+    const b=window.__app.battle, sim=b.sim, f=b.hero;
+    const frames=JSON.parse(JSON.stringify(b.recording));
+    b.recording=null;
+    const start=f.pelvisPos().clone(), last=start.clone(), t=sim.tickCount;
+    const tick=sim.tick.bind(sim);
+    let max=0, path=0, steps=0;
+    sim.tick=()=>{
+      tick();
+      const p=f.pelvisPos();
+      max=Math.max(max,Math.hypot(p.x-start.x,p.z-start.z)*100);
+      path+=Math.hypot(p.x-last.x,p.z-last.z)*100;
+      last.copy(p);
+      steps+=sim.events.filter(e=>e.type==='step' && e.fighter===f.id).length;
+    };
+    go(1800);
+    const settled={ticks:sim.tickCount-t,steps,max,path,idle:f.motor.idle.active,
+      sleeping:Object.values(b.enc.enemies[0].rag.seg).filter(s=>s.cache.body.isSleeping()).length};
+    b.restart();
+    b.replay=frames;
+    window.contacts=[];
+    go(240,true);
+    return {settled,outcome:b.enc.outcome,contacts};
+  });
+  assert.equal(post.outcome,result.outcome);
+  assert.deepEqual(post.contacts,result.contacts);
+  assert.equal(post.settled.ticks,1800);
+  assert.equal(post.settled.steps,0);
+  assert(post.settled.idle && post.settled.max<2 && post.settled.path<40);
+  assert.equal(post.settled.sleeping,16);
+  console.log(level,post.settled);
   assert.deepEqual(errors,[]);
   await page.close();
   return result;

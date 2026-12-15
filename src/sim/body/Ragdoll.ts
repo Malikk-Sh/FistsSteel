@@ -4,6 +4,7 @@ import { BodyCache, PhysicsWorld } from '../physics';
 import { DEBRIS_GROUPS, fighterGroups } from '../constants';
 import { Sym3, rotVecFromQuat, quatFromYaw } from '../math';
 import { SEG_IDS, SegDef, SegId, Skeleton, subtreeOf } from './skeleton';
+import { ConeStop, JOINTS, installStops, limitTarget } from './JointLimits';
 
 export type ActuatorState = 'ok' | 'weak' | 'off';
 
@@ -14,6 +15,8 @@ export class Segment {
   collider: RAPIER.Collider;
   /** Разрез внутри звена: плоскость y = cutY в системе звена (звено укорочено до неё), иначе null. */
   cutY: number | null = null;
+  pieceParent?: BodyCache;
+  readonly stop = new ConeStop();
   joint: RAPIER.ImpulseJoint | null = null;
   /** Связан ли сегмент с тазом своего бойца. */
   attached = true;
@@ -171,9 +174,7 @@ export class Ragdoll {
       }
       const j = world.createImpulseJoint(jd, seg[d.parent].cache.body, s.cache.body, true);
       j.setContactsEnabled(false);
-      if (d.jointType === 'hinge' && d.hingeLimits) {
-        (j as RAPIER.RevoluteImpulseJoint).setLimits(d.hingeLimits[0], d.hingeLimits[1]);
-      }
+      if (id !== 'pelvis') installStops(world, j, JOINTS[id]);
       s.joint = j;
       s.relTarget.identity();
     }
@@ -219,7 +220,7 @@ export class Ragdoll {
     const s = this.seg[id];
     const p = this.sk.defs[id].parent;
     if (!p) return out.copy(s.cache.com);
-    return this.seg[p].cache.localToWorld(s.anchorParent, out);
+    return (s.pieceParent ?? this.seg[p].cache).localToWorld(s.anchorParent, out);
   }
 
   /** Мировая точка в локальных координатах сегмента. */
@@ -241,7 +242,21 @@ export class Ragdoll {
       if (s.actuator === 'weak') k *= 0.3;
       const strength = d.strength * k;
       if (strength <= 0.01) continue;
+      if (id !== 'pelvis') limitTarget(JOINTS[id], s.relTarget);
       this.driveJoint(s, p, strength, d.freq, dt);
+    }
+    this.applyLimits(dt);
+  }
+
+  applyLimits(dt: number): void {
+    // Limits belong to the surviving physical link, independent of muscles and root membership.
+    for (const id of SEG_IDS) {
+      const s = this.seg[id];
+      if (id === 'pelvis' || !s.joint || !s.def.parent) continue;
+      const parent = s.pieceParent ?? this.seg[s.def.parent].cache;
+      const passive = this.tuning.recovery || !!this.tuning.reaction || !s.attached ||
+        s.actuator === 'off' || s.muscleScale < 0.01;
+      s.stop.update(this.pw.world, s.joint, JOINTS[id], parent, s.cache, dt, passive);
     }
   }
 
@@ -475,10 +490,15 @@ export class Ragdoll {
     for (const c of kids) {
       const cs = this.seg[c];
       world.removeImpulseJoint(cs.joint!, true);
-      cs.joint = null;
-      const jd = RAPIER.JointData.spherical(cs.anchorParent.clone().sub(cp), cs.anchorSelf);
+      cs.pieceParent = pc;
+      cs.anchorParent.sub(cp);
+      const jd = cs.def.jointType === 'hinge'
+        ? RAPIER.JointData.revolute(cs.anchorParent, cs.anchorSelf, cs.hingeAxis)
+        : RAPIER.JointData.spherical(cs.anchorParent, cs.anchorSelf);
       const j = world.createImpulseJoint(jd, pb, cs.cache.body, true);
       j.setContactsEnabled(false);
+      cs.joint = j;
+      if (c !== 'pelvis') installStops(world, j, JOINTS[c]);
       for (const x of subtreeOf(this.sk, c).filter((y) => this.seg[y].attached)) {
         const sx = this.seg[x];
         sx.attached = false;
