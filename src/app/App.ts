@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { GameRenderer } from '../render/GameRenderer';
+import { SoundLab } from '../ui/SoundLab';
+import { presets, channelIds, channels, type Preset } from '../audio/AudioManifest';
 import { AudioSys } from '../audio/AudioSys';
 import { TouchControls } from '../input/TouchControls';
 import { SaveStore } from '../save/Save';
@@ -39,6 +41,7 @@ export class App {
   readonly surface: HTMLElement;
   readonly ui: HTMLElement;
   readonly renderer: GameRenderer;
+  private lab?: SoundLab;
   readonly audio = new AudioSys();
   readonly input: TouchControls;
   private rotateEl: HTMLElement | null = null;
@@ -99,6 +102,10 @@ export class App {
       fsTried = true;
     };
     window.addEventListener('pointerdown', unlock, { capture: true });
+    window.addEventListener('keydown', unlock, { capture: true });
+    window.addEventListener('click', e => {
+      if (!this.battle && !this.lab && (e.target as Element)?.closest?.('button')) this.audio.play('ui');
+    }, {capture:true});
     if (this.params.has('perf')) {
       this.perfEl = h('div', { class: 'perf' });
       document.body.append(this.perfEl);
@@ -176,8 +183,7 @@ export class App {
 
   applySettings(): void {
     const s = this.save.data.settings;
-    this.audio.enabled = s.sound;
-    this.audio.setVolume(s.volume);
+    this.audio.configure(s);
     this.battle?.syncEffects();
     this.input.sensitivity = s.sensitivity;
     this.input.swipeThreshold = s.swipe;
@@ -268,6 +274,8 @@ export class App {
 
   // ---------- экраны ----------
   private setScreen(s: Screen, el: HTMLElement | null): void {
+    this.lab?.dispose();
+    this.lab = undefined;
     this.screen = s;
     this.screenEl?.remove();
     this.screenEl = el;
@@ -390,6 +398,14 @@ export class App {
       i.addEventListener('pointerdown', (e) => e.stopPropagation());
       return h('label', { class: 'toggle' }, label, i);
     };
+    const preset = h('select',{'aria-label':'Режим звука'});
+    for (const [id,name] of Object.entries(presets)) preset.append(h('option',{value:id},name));
+    preset.value=s.preset;
+    preset.onchange=()=>{
+      s.preset=preset.value as Preset;
+      this.applySettings();
+      this.save.save();
+    };
     const levels = h('select',{'aria-label':'Жестокость'});
     ['Выключено','Умеренно','Жестоко','Экстремально'].forEach((label,i)=>{
       levels.append(h('option',{value:String(i)},label));
@@ -438,6 +454,11 @@ export class App {
       rng('Чувствительность кисти', 0.5, 1.8, 0.05, () => s.bladeSens, (v) => (s.bladeSens = v)),
       rng('Порог свайпа', 20, 28, 1, () => s.swipe, (v) => (s.swipe = v)),
       h('div', { class: 'toggle' }, 'Качество', q),
+      h('section',{class:'gore-settings audio-settings'},
+        h('label',{class:'toggle'},h('b',{},'Режим звука'),preset),
+        chk('Записи вместо синтеза',()=>s.recordings,v=>s.recordings=v),
+        ...channelIds.map(id=>rng(channels[id],0,1,.05,()=>s.mix[id],v=>s.mix[id]=v)),
+        h('small',{},h('a',{href:'./AUDIO_CREDITS.md',target:'_blank',rel:'noopener'},'Авторы и лицензии аудиозаписей'))),
       h('section',{class:'gore-settings'},
         h('label',{class:'toggle'},h('b',{},'Жестокость'),levels),
         chk('Кровь на экране',()=>s.screenBlood,v=>s.screenBlood=v),
@@ -506,6 +527,11 @@ export class App {
         button('Начать', 'btn accent', () => this.startTraining()),
         button('Анатомия', 'btn', () => this.startTraining(true)),
         button('Движение', 'btn', () => this.startTraining(false,true)),
+        button('Звук', 'btn', () => {
+          const lab = new SoundLab(this.audio,()=>this.showTraining());
+          this.setScreen('training',lab.root);
+          this.lab=lab;
+        }),
         button('Назад', 'btn secondary', () => this.showMenu()),
 
       ),
@@ -615,6 +641,7 @@ export class App {
       const movie = h('div',{class:'moment'},canvas,
         button('Закрыть повтор','btn',()=>{ b.moment.stop(); movie.remove(); }));
       this.overlayEl.append(movie);
+      this.audio.stopEffects();
       b.moment.play(canvas);
     });
   }

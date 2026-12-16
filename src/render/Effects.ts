@@ -532,6 +532,8 @@ export class WoundFX {
   }
 
   /** На кадр передаём самый сильный из одновременных импульсов с двух торцов. */
+  readonly dripPos = new THREE.Vector3();
+  readonly pulsePos = new THREE.Vector3();
   dripSound = false;
   pulsePower = 0;
   wet = (p: THREE.Vector3) => this.floor?.wet(p) ?? false;
@@ -540,7 +542,10 @@ export class WoundFX {
     this.direction.copy(s.normal).transformDirection(s.anchor.matrixWorld);
     const first = s.pulses === 0;
     const k = s.detached ? Math.max(0, 1 - s.age / BLOOD.pulseSeconds) : first ? 1 : 0.44;
-    if (s.detached && s.pulses >= 2) this.pulsePower = Math.max(this.pulsePower, k * s.power);
+    if (s.detached && s.pulses >= 2 && k*s.power > this.pulsePower) {
+      this.pulsePower = k*s.power;
+      this.pulsePos.copy(this.origin);
+    }
     const n = Math.ceil((this.low ? 0.65 : 1) * (first ? 3 + 22 * s.power : 1 + 6 * k * s.power));
     if (s.power * k > 0.56 && s.pulses !== 1) s.jet = 0;
     if (first) {
@@ -649,7 +654,7 @@ export class WoundFX {
       d.pos.addScaledVector(d.vel, dt);
       if (this.level>1 && this.floor && this.hitWall(d.pos, d.vel, d.r, dt)) { d.life = 0; continue; }
       if (d.pos.y <= 0.01) {
-        if (!d.secondary && d.r >= 0.009 && d.vel.y < -1.6) this.dripSound = true;
+        if (!d.secondary && d.r >= 0.009 && d.vel.y < -1.6) { this.dripSound = true; this.dripPos.copy(d.pos); }
         this.floor?.drop(d.pos, d.vel, d.r);
         d.life = 0;
         if (!d.secondary && d.r >= 0.011 && d.vel.y < -2.7) this.splash(d.pos, d.clot ? 0.27 : 0.13);

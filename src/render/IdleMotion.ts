@@ -9,7 +9,9 @@ export class IdleMotion {
   private phase: number;
   private readonly rate: number;
   private weight = 0;
-  private exertion = 0;
+  exertion = 0;
+  exhale = false;
+  breathState: 'Calm'|'Active'|'Heavy'|'Recovering' = 'Calm';
 
   constructor(private readonly f: Fighter) {
     this.phase = f.id * 2.4 + f.slot * 0.53;
@@ -18,20 +20,29 @@ export class IdleMotion {
 
   update(pose: Pose, dt: number): void {
     const f = this.f, chest = pose.get('chest')!.group;
+    this.exhale = false;
     chest.scale.setScalar(1);
     if (f.status !== 'active' || !f.rag.seg.chest.attached || f.headOutcome) {
       this.weight = 0;
       return;
     }
     const calm = f.motor.idle.active && !f.intent.aimActive && !f.arms.isAttacking() && !f.arms.isPreparing();
-    const moving = f.motor.moveVel.lengthSq() > 0.5 || f.arms.isAttacking();
-    this.exertion += (Number(moving) - this.exertion) * (1 - Math.exp(-dt * (moving ? 0.7 : 0.24)));
-    this.phase += dt * this.rate * (1 + this.exertion * 0.58);
+    const mode = f.motor.mode;
+    const work = mode==='fallen' || mode==='getup' || f.arms.isAttacking() ? 1 :
+      Math.min(1,f.motor.moveVel.length()/2.9);
+    this.exertion += (work-this.exertion) * (1-Math.exp(-dt*(work>this.exertion ? .67 : .32)));
+    this.breathState = work<.15 ? (this.exertion>.11?'Recovering':'Calm') :
+      this.exertion>.68 ? 'Heavy' : 'Active';
+    const before = this.phase;
+    this.phase += dt*this.rate*(1+this.exertion*.85);
+    // Expiration starts just as the ribcage reaches its widest point.
+    this.exhale = Math.floor((this.phase-Math.PI/2)/(2*Math.PI)) !== Math.floor((before-Math.PI/2)/(2*Math.PI));
+    const chestBreath = Math.sin(this.phase)*(1+.58*this.exertion)*f.motor.style.breath;
+    chest.scale.set(1+chestBreath*.006,1+chestBreath*.003,1+chestBreath*.012);
     this.weight += (Number(calm) - this.weight) * (1 - Math.exp(-dt * (calm ? 4 : 14)));
     if (this.weight < 0.001 || f.motor.mode !== 'stand') return;
     const k = this.weight * (1 + 0.58 * this.exertion);
     const breath = Math.sin(this.phase) * k * f.motor.style.breath;
-    chest.scale.set(1 + breath * 0.006, 1 + breath * 0.003, 1 + breath * 0.012);
     const head = pose.get('head')!.group;
     if (f.rag.seg.head.attached) {
       head.position.y += breath * 0.0012;
