@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { courtyardLook } from '../presentation';
 import { G, PartBuilder, shade } from './geo';
 
 export type ArenaId = 'yard' | 'foundry' | 'terrace';
@@ -24,9 +25,15 @@ export interface ArenaTheme {
 
 export const ARENA_THEMES: Record<ArenaId, ArenaTheme> = {
   yard: {
-    id: 'yard', name: 'Учебный двор', background: 0xe9dfca, fog: [0xe9dfca, 16, 42],
+    id: 'yard', name: 'Учебный двор', ...courtyardLook ? {
+      background: 0x9ca6a1, fog: [0x9ca6a1, 16, 42],
+      hemiSky: 0xf2f9f3, hemiGround: 0x798778, hemiIntensity: 1.25, sun: 0xfaf0d7, sunIntensity: 2.4,
+      sunDir: [-0.45, 1, 0.55], floor: 0xa79e84, floorOuter: 0x8c8672, line: 0xbeb397, rim: 0x514638, pool: 0,
+    } : {
+    background: 0xe9dfca, fog: [0xe9dfca, 16, 42],
     hemiSky: 0xfff6e8, hemiGround: 0xa89b84, hemiIntensity: 1.25, sun: 0xfff1d6, sunIntensity: 2.4,
     sunDir: [-0.45, 1, 0.55], floor: 0xd8c8a2, floorOuter: 0xc4b089, line: 0xf7f2e6, rim: 0x8a6a46, pool: 0,
+    },
   },
   foundry: {
     id: 'foundry', name: 'Литейный зал', background: 0x1f1c1b, fog: [0x1f1c1b, 12, 30],
@@ -153,33 +160,53 @@ export function buildArena(id: ArenaId, radius: number): THREE.Group {
   const deco = new PartBuilder();
   const rnd = mulberry(id === 'yard' ? 5 : id === 'foundry' ? 9 : 13);
   if (id === 'yard') {
-    // каменная стена на заднем плане
+    const stone = courtyardLook ? 0x827d6a : 0xcdbb98;
+    const wood = courtyardLook ? 0x514638 : 0x7a5532;
+    const straw = courtyardLook ? 0xab9868 : 0xd9bf7a;
+    // Каменная стена на заднем плане. Под ворота оставлены два пролёта.
     for (let i = 0; i < 26; i++) {
       const a = Math.PI + (i / 25 - 0.5) * 2.4;
       const rr = R + 4.8;
-      deco.add(G.box(1.35, 1.6 + rnd() * 0.3, 0.6, 0.05), shade(0xcdbb98, 0.9 + rnd() * 0.15), [Math.sin(a) * rr, 0.8, Math.cos(a) * rr], [0, a, 0]);
+      const h = 1.6 + rnd() * 0.3;
+      const tint = shade(stone, 0.9 + rnd() * 0.15);
+      if (courtyardLook && (i === 12 || i === 13)) continue;
+      deco.add(G.box(1.35, h, 0.6, 0.05), tint, [Math.sin(a) * rr, 0.8, Math.cos(a) * rr], [0, a, 0]);
     }
-    // соломенные манекены
+    if (courtyardLook) {
+      const z = -(R + 3.9);
+      for (const x of [-1.12, 1.12]) {
+        deco.add(G.box(0.46, 2.7, 0.74, 0.028), 0x726856, [x, 1.35, z]);
+        deco.add(G.box(0.57, 0.16, 0.79, 0.026), 0x968874, [x, 2.52, z]);
+        deco.add(G.box(0.6, 0.15, 0.83, 0.028), 0x5d5547, [x, 0.075, z]);
+      }
+      deco.add(G.box(2.84, 0.32, 0.82, 0.025), 0x5f5647, [0, 2.82, z]);
+      deco.add(G.box(2.94, 0.09, 0.91, 0.018), 0xb2a28a, [0, 3.015, z]);
+      deco.add(G.box(1.81, 2.46, 0.17, 0.03), 0x4c4940, [0, 1.23, z - 0.22]);
+      for (let i = -3; i <= 3; i++) {
+        deco.add(G.box(0.032, 2.37, 0.05, 0.01), 0x635a49, [i * 0.22, 1.19, z - 0.11]);
+      }
+    }
+    // Соломенные манекены.
     for (const [a, rr] of [[2.6, R + 1.6], [3.5, R + 2.0], [-2.3, R + 1.8]] as [number, number][]) {
       const x = Math.sin(a) * rr, z = Math.cos(a) * rr;
-      deco.add(G.cyl(0.05, 0.05, 1.5, 6), 0x7a5532, [x, 0.75, z]);
-      deco.add(G.capsule(0.2, 0.45, 8), 0xd9bf7a, [x, 1.2, z]);
-      deco.add(G.sphere(0.14, 8, 6), 0xd9bf7a, [x, 1.72, z]);
-      deco.add(G.box(0.7, 0.08, 0.08, 0.02), 0x7a5532, [x, 1.4, z], [0, a, 0]);
+      deco.add(G.cyl(0.05, 0.05, 1.5, 6), wood, [x, 0.75, z]);
+      deco.add(G.capsule(0.2, 0.45, 8), straw, [x, 1.2, z]);
+      deco.add(G.sphere(0.14, 8, 6), straw, [x, 1.72, z]);
+      deco.add(G.box(0.7, 0.08, 0.08, 0.02), wood, [x, 1.4, z], [0, a, 0]);
     }
     // ящики и бочки
     for (const [a, rr] of [[1.9, R + 1.3], [2.1, R + 1.5], [-1.7, R + 1.4], [-3.0, R + 2.4]] as [number, number][]) {
-      deco.add(G.box(0.6, 0.55, 0.6, 0.04), 0xa87b4c, [Math.sin(a) * rr, 0.275, Math.cos(a) * rr], [0, a * 1.3, 0]);
+      deco.add(G.box(0.6, 0.55, 0.6, 0.04), courtyardLook ? 0x635749 : 0xa87b4c, [Math.sin(a) * rr, 0.275, Math.cos(a) * rr], [0, a * 1.3, 0]);
     }
     for (const [a, rr] of [[2.35, R + 1.2], [-2.0, R + 1.1]] as [number, number][]) {
-      deco.add(G.cyl(0.28, 0.25, 0.8, 12), 0x8a5a32, [Math.sin(a) * rr, 0.4, Math.cos(a) * rr]);
+      deco.add(G.cyl(0.28, 0.25, 0.8, 12), courtyardLook ? 0x5d5547 : 0x8a5a32, [Math.sin(a) * rr, 0.4, Math.cos(a) * rr]);
     }
     // деревья
     for (const [a, rr] of [[2.9, R + 6.5], [-2.9, R + 6.8], [2.2, R + 7.2], [-2.4, R + 7.5], [3.14, R + 8.5]] as [number, number][]) {
       const x = Math.sin(a) * rr, z = Math.cos(a) * rr;
-      deco.add(G.cyl(0.14, 0.2, 1.6, 8), 0x6b4a2e, [x, 0.8, z]);
-      deco.add(G.sphere(1.0, 10, 8), shade(0x8aa05a, 0.9 + rnd() * 0.2), [x, 2.3, z], [0, 0, 0], [1, 0.85, 1]);
-      deco.add(G.sphere(0.7, 10, 8), shade(0x9bb065, 0.9 + rnd() * 0.2), [x + 0.4, 2.9, z], [0, 0, 0], [1, 0.9, 1]);
+      deco.add(G.cyl(0.14, 0.2, 1.6, 8), courtyardLook ? 0x51473b : 0x6b4a2e, [x, 0.8, z]);
+      deco.add(G.sphere(1.0, 10, 8), shade(courtyardLook ? 0x606956 : 0x8aa05a, 0.9 + rnd() * 0.2), [x, 2.3, z], [0, 0, 0], [1, 0.85, 1]);
+      deco.add(G.sphere(0.7, 10, 8), shade(courtyardLook ? 0x757b5e : 0x9bb065, 0.9 + rnd() * 0.2), [x + 0.4, 2.9, z], [0, 0, 0], [1, 0.9, 1]);
     }
   } else if (id === 'foundry') {
     // колонны и печи
