@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { courtyardLook } from '../presentation';
 import { IdleMotion } from './IdleMotion';
 import { JOINTS, limitTarget } from '../sim/body/JointLimits';
 import { Fighter } from '../sim/fighter/Fighter';
@@ -190,7 +191,9 @@ export class FighterView {
   constructor(f: Fighter, blobTex: THREE.Texture) {
     this.fighter = f;
     this.idleMotion = new IdleMotion(f);
-    const palette = PALETTES[f.info.palette];
+    const palette = courtyardLook && f.info.palette === 'hero'
+      ? { ...PALETTES.hero, jacket: 0x3e565c, jacketDark: 0x293d43, belt: 0xd9bb7a, accent: 0xd9bb7a, pants: 0x2b3134 }
+      : PALETTES[f.info.palette];
     const look = this.look = lookFor(f.spec.behavior, palette, f.spec.resilience);
     const capGeoCache = new Map<number, THREE.BufferGeometry>();
     for (const id of SEG_IDS) {

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { courtyardLook } from '../presentation';
 import { clamp } from '../sim/math';
 
 const _r = new THREE.Vector3();
@@ -61,6 +62,16 @@ export class CameraRig {
   update(dt: number, hero: THREE.Vector3, threats: THREE.Vector3[], instant = false): void {
     if (this.menuMode) {
       const cam = this.camera;
+      if (courtyardLook) {
+        const distance = 4.2;
+        const yaw = 0.55;
+        const offset = distance * cam.aspect * 0.105;
+        const x = hero.x - Math.cos(yaw) * offset;
+        const z = hero.z + Math.sin(yaw) * offset;
+        cam.position.set(x + Math.sin(yaw) * distance, 1.58, z + Math.cos(yaw) * distance);
+        cam.lookAt(x, 1.18, z);
+        return;
+      }
       this.menuAngle += dt * 0.1;
       const t = this.tmp.set(hero.x, 1.1, hero.z);
       const r = 6.4;

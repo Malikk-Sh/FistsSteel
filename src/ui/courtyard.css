@@ -1,0 +1,198 @@
+@font-face {
+  font-family: "FistsSteel Display";
+  src: url('./assets/barlow-title.woff') format('woff');
+  font-weight: 700;
+  font-display: swap;
+}
+
+/* FistsSteel, пробное оформление. Классы и размеры боевых кнопок совпадают с PR #21. */
+html[data-look="yard"] {
+  --coal: #1d2323;
+  --slate: #272e2e;
+  --slate-light: #333c3b;
+  --ivory: #f3ebdc;
+  --muted: #c1c6bd;
+  --brass: #e4b979;
+  --line-ui: #5a6460;
+  --ink: var(--ivory);
+  --ink-2: var(--muted);
+  --teal: var(--brass);
+  --teal-2: #f1ce96;
+  --terra: #a94e37;
+  --ochre: var(--brass);
+  --paper: var(--coal);
+  --shadow: none;
+  color-scheme: dark;
+}
+[data-look="yard"] body { color: var(--ivory); background: var(--coal); font-family: system-ui, sans-serif; }
+[data-look="yard"] button:focus-visible, [data-look="yard"] select:focus-visible, [data-look="yard"] input:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 3px;
+}
+[data-look="yard"] .screen.menu {
+  --menu-width: 45%;
+  align-items: flex-start;
+  justify-content: center;
+  flex-direction: column;
+  gap: clamp(14px, 4vh, 30px);
+  padding: max(14px, var(--safe-t)) clamp(20px, 5vw, 82px);
+  padding-left: max(clamp(20px, 5vw, 82px), calc(var(--safe-l) + 10px));
+  background: linear-gradient(90deg, var(--coal) 0%, var(--coal) var(--menu-width), transparent var(--menu-width));
+}
+[data-look="yard"] .menu .brand {
+  align-self: flex-start;
+  padding: 0;
+  margin: 0;
+  background: none;
+  border-radius: 0;
+  backdrop-filter: none;
+}
+[data-look="yard"] .menu .title {
+  font: 700 clamp(46px, 8.7vw, 134px)/.87 "FistsSteel Display", "Arial Narrow", sans-serif;
+  letter-spacing: -.025em;
+  color: var(--ivory);
+  text-shadow: none;
+  text-transform: uppercase;
+}
+[data-look="yard"] .menu .subtitle { display: none; }
+[data-look="yard"] .menu .menu-buttons {
+  border-top: 1px solid var(--line-ui);
+  padding-top: 11px;
+  width: min(320px, 34vw);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 6px;
+}
+[data-look="yard"] .btn {
+  border-radius: 2px;
+  box-shadow: none;
+  padding: 8px 14px;
+  min-height: 44px;
+  letter-spacing: 0;
+  font-size: 15px;
+  font-weight: 650;
+  background: var(--slate-light);
+  color: var(--ivory);
+  border: 1px solid var(--line-ui);
+}
+[data-look="yard"] .btn.accent { border-color: var(--brass); background: var(--brass); color: var(--coal); }
+[data-look="yard"] .btn.secondary { background: transparent; color: var(--ivory); }
+[data-look="yard"] .btn.warn { background: #803526; color: var(--ivory); }
+[data-look="yard"] .btn:hover { border-color: var(--brass); }
+[data-look="yard"] .menu .btn:first-child { grid-column: 1 / -1; margin-bottom: 5px; justify-content: flex-start; }
+[data-look="yard"] .menu .btn.secondary { justify-content: flex-start; border-color: transparent; padding-left: 1px; }
+[data-look="yard"] .menu .btn.secondary:hover { text-decoration: underline; text-underline-offset: 4px; }
+[data-look="yard"] .screen.dim { background: rgba(15,18,18,.64); backdrop-filter: none; }
+[data-look="yard"] .panel {
+  background: var(--coal);
+  border: 1px solid var(--line-ui);
+  border-top: 2px solid var(--brass);
+  border-radius: 3px;
+  box-shadow: none;
+}
+[data-look="yard"] .panel h2 { font-size: clamp(22px, 3.9vw, 32px); line-height: 1.1; }
+[data-look="yard"] .panel h3 { opacity: 1; color: var(--muted); }
+[data-look="yard"] .panel > .small { margin-block: 0 11px; }
+[data-look="yard"] .panel .small { opacity: 1; color: var(--muted); }
+[data-look="yard"] .mcard, [data-look="yard"] .wcard, [data-look="yard"] .keys, [data-look="yard"] .seg {
+  border-radius: 2px; background: var(--slate); box-shadow: none; color: var(--ivory);
+}
+[data-look="yard"] .panel .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--line-ui); }
+[data-look="yard"] .mcard { text-align: left; min-height: 60px; padding: 6px 9px; gap: 2px; }
+[data-look="yard"] .mcard .num { font-variant-numeric: tabular-nums; color: var(--brass); font-size: 12px; }
+[data-look="yard"] .mcard .nm { opacity: 1; font-size: 13px; }
+[data-look="yard"] .mcard .ar { opacity: 1; color: var(--muted); font-size: 10px; text-transform: none; }
+[data-look="yard"] .mcard.done { background: #39443a; }
+[data-look="yard"] .mcard.locked { opacity: 1; background: #242a2a; }
+[data-look="yard"] .mcard.locked .num, [data-look="yard"] .mcard.locked .nm { color: #b7bfba; }
+[data-look="yard"] .mcard.locked .num::after { content: " / Закрыто"; }
+[data-look="yard"] select, [data-look="yard"] .seg button { border-radius: 2px; background: var(--slate-light); color: var(--ivory); border-color: var(--line-ui); }
+[data-look="yard"] .seg button.on { background: var(--brass); color: var(--coal); }
+[data-look="yard"] .toggle { border-bottom: 1px solid #444d49; }
+[data-look="yard"] .screen.result { background: linear-gradient(180deg,rgba(18,23,23,.82),transparent 38%,transparent 65%,rgba(18,23,23,.83)); }
+[data-look="yard"] .result-title { text-shadow: none; }
+[data-look="yard"] .result-line { color: var(--ivory); background: var(--coal); border-radius: 2px; }
+[data-look="yard"] #hud .top { gap: 0; align-items: stretch; }
+[data-look="yard"] #hud .top > * {
+  padding: 6px 9px;
+  margin-left: 0;
+  color: var(--ivory);
+  background: rgba(28,34,34,.97);
+  box-shadow: none;
+  border: none;
+  border-radius: 1px;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0;
+}
+[data-look="yard"] #hud .top .goal {
+  border-left: 1px solid #626b64;
+  color: #f5ce94;
+}
+[data-look="yard"] #hud .top .goal.done { background: #4a5441; color: #f1f0dc; }
+[data-look="yard"] #hud .hint { border-radius: 2px; color: var(--ivory); background: var(--coal); box-shadow: none; }
+[data-look="yard"] #hud .pause, [data-look="yard"] #hud .reset,
+[data-look="yard"] #hud .pickup, [data-look="yard"] .bench button {
+  border: 1px solid #aeb8af; border-radius: 2px; box-shadow: none;
+  color: var(--ivory); background: var(--coal);
+}
+[data-look="yard"] #hud .pause i { background: var(--ivory); }
+[data-look="yard"] #hud .pickup:not(.drop) { color: var(--coal); background: var(--brass); border-color: var(--brass); }
+[data-look="yard"] #hud .pickup .fill { background: #654624; }
+[data-look="yard"] #hud .parry {
+  color: var(--ivory); background: #252e2e; border: 2px solid #d5cea9;
+  box-shadow: none; letter-spacing: 0;
+}
+[data-look="yard"] #hud .parry .shield-ico { width: 21px; height: 24px; background: var(--brass); }
+[data-look="yard"] #hud .parry.pressed { border-color: var(--brass); color: var(--coal); background: var(--brass); }
+[data-look="yard"] #hud .parry.pressed .shield-ico { background: var(--coal); }
+[data-look="yard"] #hud .parry.pulse::after { animation: none; border-width: 2px; border-color: var(--brass); }
+[data-look="yard"] #stick .base, [data-look="yard"] #aimstick .base, [data-look="yard"] #atkzone .ring {
+  box-shadow: none; border-width: 2px; border-color: #edf2e8; background: rgba(29,35,35,.18);
+}
+[data-look="yard"] #aimstick .base { border-style: dashed; }
+[data-look="yard"] #aimstick.near .base { border-color: var(--brass); }
+[data-look="yard"] #aimstick .base::before, [data-look="yard"] #aimstick .base::after { display: none; }
+[data-look="yard"] #aimstick.level .base::before { display: block; height: 1px; background: var(--brass); }
+[data-look="yard"] #stick .knob, [data-look="yard"] #aimstick .knob { background: var(--ivory); box-shadow: none; }
+[data-look="yard"] #aimstick .knob { border: 2px solid #343838; background: #dcc69f; }
+[data-look="yard"] #aimstick .dir { height: 3px; margin-top: -1.5px; background: var(--brass); }
+[data-look="yard"] #aimstick .cap, [data-look="yard"] #atkzone .cap { text-shadow: 0 1px 3px #000; color: white; }
+[data-look="yard"] .anatomy-panel, [data-look="yard"] .anatomy-top, [data-look="yard"] .anatomy-zoom {
+  border-color: var(--line-ui); border-radius: 2px; color: var(--ivory);
+}
+[data-look="yard"] .anatomy-panel button, [data-look="yard"] .anatomy-top button,
+[data-look="yard"] .anatomy-zoom button, [data-look="yard"] .anatomy-panel select {
+  border-radius: 2px; background: var(--slate-light); color: var(--ivory);
+}
+[data-look="yard"] .anatomy.bones .anatomy-title button, [data-look="yard"] .anatomy-top button:first-child,
+[data-look="yard"] .anatomy-panel > select + .anatomy-pair button {
+  background: var(--brass); color: var(--coal);
+}
+[data-look="yard"] .anatomy-panel .separate { background: #803526; color: var(--ivory); }
+[data-look="yard"] .anatomy-info { color: var(--muted); }
+[data-look="yard"] .loading, [data-look="yard"] .rotate { background: var(--coal); }
+#look-toggle {
+  position: absolute;
+  right: max(12px, var(--safe-r));
+  bottom: max(10px, var(--safe-b));
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid #aab4ae;
+  border-radius: 2px;
+  background: #1d2323;
+  color: #f3ebdc;
+  font-size: 12px;
+  font-weight: 650;
+}
+html[data-look="original"] #look-toggle { right: auto; left: max(12px, var(--safe-l)); }
+@media (max-width: 690px) {
+  [data-look="yard"] .screen.menu { --menu-width: 53%; }
+  [data-look="yard"] .menu .menu-buttons { width: 41vw; }
+  [data-look="yard"] .menu .title { font-size: clamp(41px, 8vw, 58px); }
+  [data-look="yard"] .menu .btn { font-size: 13px; }
+}
+@media (max-height: 340px) {
+  [data-look="yard"] .screen.menu { gap: 11px; }
+  [data-look="yard"] .menu .title { font-size: clamp(41px, 7vw, 64px); }
+}

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { courtyardLook } from '../presentation';
 import { GameRenderer } from '../render/GameRenderer';
 import { AudioSys } from '../audio/AudioSys';
 import { TouchControls } from '../input/TouchControls';
@@ -295,7 +296,7 @@ export class App {
     const el = h('div', { class: 'screen menu' },
       h('div', { class: 'brand' },
         h('div', { class: 'title' }, 'FistsSteel'),
-        h('div', { class: 'subtitle' }, `${d.settings.mirrorHud ? 'Правый' : 'Левый'} стик — ходьба. ${instruction} «Отбив» — защита.`),
+        courtyardLook ? null : h('div', { class: 'subtitle' }, `${d.settings.mirrorHud ? 'Правый' : 'Левый'} стик — ходьба. ${instruction} «Отбив» — защита.`),
       ),
       h('div', { class: 'menu-buttons' },
         button(started ? `Продолжить · бой ${String(next).padStart(2, '0')}` : 'Начать', 'btn accent', () => this.startMission(next)),
@@ -305,6 +306,16 @@ export class App {
         button('Настройки', 'btn secondary', () => this.showSettings('menu')),
       ),
     );
+    if (this.params.has('compareLook')) {
+      const compare = button(courtyardLook ? 'Вид PR #21' : 'Новый вид', '', () => {
+        const url = new URL(window.location.href);
+        if (courtyardLook) url.searchParams.set('look', 'original');
+        else url.searchParams.delete('look');
+        window.location.href = url.href;
+      });
+      compare.id = 'look-toggle';
+      el.append(compare);
+    }
     this.setScreen('menu', el);
   }
 
