@@ -498,7 +498,8 @@ export class WoundFX {
     for (const [a, state] of this.contacts) if (state.id === id) this.contacts.delete(a);
     this.viscera.forget(id);
     this.drag.delete(id);
-    this.wetSteps.delete(id);
+    this.wetSteps.delete(id * 2);
+    this.wetSteps.delete(id * 2 + 1);
     this.wounded.delete(id);
   }
 

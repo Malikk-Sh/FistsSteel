@@ -358,3 +358,29 @@ select { font: inherit; font-weight: 700; padding: 6px 8px; border-radius: 10px;
 .physics-key { display: flex; justify-content: space-around; font-size: 11px; color: #33ecff; }
 .physics-key span:nth-child(2) { color: #ffe078; }
 .physics-key span:last-child { color: #ff8291; }
+
+/* Motion lab keeps controls away from the contact patch in landscape. */
+.motion-lab, .motion-debug .physics-readout {
+  position: fixed; top: calc(12px + var(--safe-t)); padding: 10px;
+  max-height: calc(100vh - 26px - var(--safe-t)); overflow: auto;
+  border-radius: 14px; color: #fffaf1; background: #10232fed;
+  box-shadow: 0 3px 12px #17242c24; pointer-events: auto;
+}
+.motion-lab { z-index: 8; right: var(--pad-r); width: min(226px, 30vw); display: grid; gap: 7px; }
+.motion-row { display: flex; gap: 4px; align-items: center; justify-content: space-between; }
+.motion-row strong { margin-left: 4px; font-size: 15px; }
+.motion-lab button, .motion-lab select {
+  color: #172936; background: #fffaf1; font-weight: 680; font-size: 12px; min-height: 34px;
+  border: none; padding: 4px 7px; min-width: 0; border-radius: 8px; flex: 1;
+}
+.motion-lab > select { font-size: 14px; width: 100%; }
+.motion-row strong + button { color: #94ead7; flex: none; background: transparent; }
+.motion-lab [aria-pressed=true] { color: #062b2c; background: #75e3c9; }
+.motion-debug .physics-readout { max-width: 31vw; }
+.motion-debug .physics-readout select { max-width: 9vw; padding: 2px 3px; }
+.motion-debug .physics-readout select:nth-child(2) { max-width: 16vw; }
+.motion-debug .physics-readout pre { margin: 8px 2px; font-size: clamp(10px,1.42vw,13px); line-height: 1.4; }
+@media (max-width: 720px) {
+  .motion-lab, .motion-debug .physics-readout { padding: 6px; }
+  .motion-lab button, .motion-lab select { font-size: 10px; padding: 3px; }
+}

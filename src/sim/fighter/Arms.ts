@@ -614,8 +614,19 @@ export class Arms {
     this.recoverUntil = t;
   }
 
+  private previousX = 0;
+  private previousY = 0;
+  private gripCatch = 0;
   update(dt: number, t: number): void {
     const f = this.f;
+    const input = f.intent;
+    // Keep fine tracking compliant. A quick change in the held stick loads the second arm.
+    const continuous = input.aimActive && input.swordStick && !input.legacyStickMode && !input.active;
+    const delta = Math.hypot(input.aimX - this.previousX, input.aimY - this.previousY);
+    this.gripCatch = !continuous ? 0 : delta > .32 && this.previousX ** 2 + this.previousY ** 2 > .16
+      ? .24 : Math.max(0, this.gripCatch - dt);
+    this.previousX = continuous ? input.aimX : 0;
+    this.previousY = continuous ? input.aimY : 0;
     this.updateFrame(dt);
     this.goals.L.set = false;
     this.goals.R.set = false;
@@ -631,6 +642,12 @@ export class Arms {
     // Без управления в падении и после потери предмета нельзя сохранить
     // активную поверхность от предыдущего тика.
     if (!f.caps.weaponHand || f.status !== 'active' || (mode !== 'stand' && mode !== 'crawl')) {
+      // A ground pickup is a standing/crawling task. A fall releases its target
+      // so the hand can brace and the AI can reassess reach after recovery.
+      if (mode !== 'stand' && mode !== 'crawl' && this.reachItem) {
+        this.reachItem = null;
+        f.motor.crouchTarget = 0;
+      }
       this.manualCut = this.inEpisode = false;
       this.sweepMix = 0;
       this.stickTailUntil = -10;
@@ -1957,9 +1974,11 @@ export class Arms {
           // A unilateral spring only when the supporting hand lags. Never drive the item twice.
           lag.multiplyScalar(1 / gap);
           const closing = _v9.copy(hand.lin).sub(blade.cache.velocityAt(socket, _v11)).dot(lag);
-          const dv = Math.max(0, (gap - 0.06) * 40 - closing) * smoothstep(0.06, 0.105, gap);
+          const dv = this.gripCatch > 0
+            ? Math.max(0, (gap - .04) * 55 - closing) * smoothstep(.06, .095, gap + Math.max(0, -closing) * DT)
+            : Math.max(0, (gap - .06) * 40 - closing) * smoothstep(.06, .105, gap);
           if (dv > 1e-4) {
-            hand.body.applyImpulse(lag.multiplyScalar(Math.min(210 * DT, hand.mass * dv * 0.8)), true);
+            hand.body.applyImpulse(lag.multiplyScalar(Math.min((this.gripCatch ? 275 : 210) * DT, hand.mass * dv * (this.gripCatch ? .96 : .8))), true);
             f.rag.seg[ARM_CHAIN[h][0]].cache.body.applyImpulse(lag.negate(), true);
           }
         }
@@ -1989,7 +2008,8 @@ export class Arms {
         // оружие во второй руке (не основное)
         p = mk(s * 0.3, 1.0, 0.2);
       } else {
-        p = mk(s * 0.17, 1.28, 0.24);
+        const swing = f.motor.mode === 'stand' ? f.motor.balance.stride : 0;
+        p = mk(s * (.17 + .045 * Math.abs(swing)), 1.28 - .065 * Math.abs(swing), .24 - s * swing * .16);
       }
       _v1.set(p.lat, 0, p.fwd).applyQuaternion(R);
       g.pos.set(this.frameOrigin.x + _v1.x, p.up - (f.motor.mode === 'stand' ? f.motor.crouch * 0.6 : 0), this.frameOrigin.z + _v1.z);

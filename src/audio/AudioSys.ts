@@ -344,10 +344,11 @@ export class AudioSys {
     this.noiseBurst(t, heavy ? 0.3 : 0.2, 'bandpass', heavy ? 380 : 650, 1.4, (heavy ? 0.28 : 0.22) * k, heavy ? 900 : 1800, this.air!);
   }
 
-  step(): void {
+  step(intensity = 0.5, surface: import('../sim/physics').Surface = 'sand'): void {
     if (!this.ok('step', 0.07)) return;
     const t = this.ctx!.currentTime;
-    this.noiseBurst(t, 0.05, 'lowpass', 320, 0.7, 0.12);
+    const freq = surface === 'sand' ? 320 : surface === 'stone' ? 540 : 790;
+    this.noiseBurst(t, 0.04 + intensity * 0.035, 'lowpass', freq, 0.7, 0.055 + intensity * 0.135);
   }
 
   fall(): void {

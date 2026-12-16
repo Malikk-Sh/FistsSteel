@@ -73,6 +73,7 @@ export interface MuscleTuning {
   /** Доля реактивного момента, передаваемая родителю (1 — полностью внутренняя мышца). */
   reaction: number;
   recovery?: boolean;
+  predictFall?: number;
   /** Приведённая инерция для стыков с реакцией (пассивное лежание, подъём): гасит раскачку лёгкого таза. */
   reducedInertia?: boolean;
   /** Отдельная доля реакции для ног (если задана). */
@@ -256,7 +257,7 @@ export class Ragdoll {
       const parent = s.pieceParent ?? this.seg[s.def.parent].cache;
       const passive = this.tuning.recovery || !!this.tuning.reaction || !s.attached ||
         s.actuator === 'off' || s.muscleScale < 0.01;
-      s.stop.update(this.pw.world, s.joint, JOINTS[id], parent, s.cache, dt, passive);
+      s.stop.update(this.pw.world, s.joint, JOINTS[id], parent, s.cache, dt, passive, s.attached ? this.tuning.predictFall ?? 0 : 0);
     }
   }
 
