@@ -119,6 +119,7 @@ async function check(canvas) {
     assert(crowd[0]===3 && crowd[1]===2 && crowd[2]<=144);
     await shot('crowd');
     await page.evaluate(()=>app.openPause());
+    await tap("Настройки");
     await page.getByLabel('Жестокость').selectOption('1');
     await page.getByLabel('Жестокость').evaluate(e=>e.scrollIntoView({block:'start'}));
     await shot('settings');

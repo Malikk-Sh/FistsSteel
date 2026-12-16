@@ -25,7 +25,6 @@ export interface BattleConfig {
   setup: EncounterSetup;
   missionId?: number;
   training?: boolean;
-  tutorial?: 'm1' | 'm3' | 'm5' | null;
 }
 
 export interface BattleHooks {
@@ -36,14 +35,6 @@ export interface BattleHooks {
 
 const ARENA_RADIUS = 6.5;
 const _v = new THREE.Vector3();
-const ATTACK_HINTS = {
-  analog: ['Веди меч туда и обратно, не отрывая палец', 'Подними стик и проведи вниз для удара сверху'],
-  stick: ['Веди кисть пальцем. Медленно — прицел, быстро — удар', 'Не отрывая палец, веди обратно — новый удар'],
-  sword: ['Свайп вниз — рубящий удар', 'Свайп влево или вправо — боковой удар'],
-  gesture: ['Тап в зоне удара — удар', 'Свайп вверх / вниз — высокий / низкий удар'],
-};
-
-
 /**
  * Игровая сессия одного боя: фиксированный шаг 60 Гц с накопителем и интерполяцией,
  * не более четырёх догоняющих шагов, сброс накопителя после фонового перерыва.
@@ -94,9 +85,6 @@ export class Battle {
     if (this.settings.hitMarks) this.renderer.fighterView(f.id)?.spatter(power);
   }
   get goreSettings() { return this.settings; }
-  private tutorialStage = 0;
-  private tutorialT = 0;
-  private parrySeen = false;
   private readonly tmp = new THREE.Vector3();
   private readonly cmdBuf: InputCommand[] = [];
   /** Объединение остановок в одном обмене: уже применённый уровень и время. */
@@ -147,7 +135,6 @@ export class Battle {
     this.updateCamera(0, true);
     this.hud.setLevel(this.cfg.label);
     this.hud.setWaves(this.enc.totalWaves, 0);
-    this.hud.setGoal(this.cfg.setup.objective === 'disarm' ? 'Цель: обезоружить мечника' : '');
     this.hud.setVisible(true);
     this.moment.clear();
     this.clock.reset();
@@ -159,8 +146,6 @@ export class Battle {
     this.hitstopLog.length = 0;
     this.exchange = { at: -10, level: 0 };
     this.outcomeNotified = false;
-    this.tutorialStage = 0;
-    this.tutorialT = 0;
   }
 
   get hero(): Fighter {
@@ -375,7 +360,6 @@ export class Battle {
         case 'clash': {
           const mine = e.attacker === heroId || e.defender === heroId;
           if (e.kind === 'parry') {
-            if (e.defender === heroId) this.parrySeen = true;
             if (mine) this.vibrate(28);
           } else if (e.kind === 'block') {
             if (mine) this.vibrate(14);
@@ -576,7 +560,6 @@ export class Battle {
     if (!this.anatomy && !this.movement) {
       this.updateHud();
       this.lens.draw(this.clock.now);
-      this.updateTutorial(this.paused ? 0 : realDt);
     }
     if (this.enc.outcomeReady && !this.outcomeNotified) {
       this.outcomeNotified = true;
@@ -592,14 +575,7 @@ export class Battle {
 
   private updateHud(): void {
     const hero = this.enc.hero;
-    const enemy = this.enc.enemies.filter((e) => e.status === 'active').sort((a, b) => a.distTo(hero) - b.distTo(hero))[0] ?? null;
     this.hud.setWaves(this.enc.totalWaves, this.enc.waveIndex);
-    if (this.enc.objectiveDone) this.hud.setGoal('Мечник обезоружен', true);
-    else if (this.cfg.setup.objective === 'disarm') {
-      const hand = enemy?.caps.weaponHand;
-      const loose = hand && enemy.grip[hand] < 0.5 * enemy.gripMax;
-      this.hud.setGoal(loose ? 'Хват ослаб · выбей меч' : 'Цель — обезоружить мечника', !!loose);
-    }
     // контекстное действие: «Взять» при доступной рукояти, «Бросить» — удержанием
     let mode: 'take' | 'drop' | null = null;
     if (hero.status === 'active' && !this.enc.outcome) {
@@ -626,53 +602,7 @@ export class Battle {
         edges.push({ x: ex * W, y: ey * Hh, ang: Math.atan2(dy, dx) + Math.PI / 2 });
       }
     }
-    this.hud.update(this.sim.time, this.input.state, this.input.rec, hero, enemy, edges);
-  }
-
-  /** Обучение: короткие подсказки по очереди, исчезают при действии. */
-  private updateTutorial(dt: number): void {
-    const tut = this.cfg.tutorial;
-    const hero = this.enc.hero;
-    if (!tut || this.enc.outcome) {
-      this.hud.showHint('');
-      return;
-    }
-    this.tutorialT += dt;
-    if (tut === 'm1') {
-      if (this.tutorialStage === 0) {
-        const analog = this.input.rec.rightMode === 'analog';
-        const walk = this.settings.mirrorHud ? 'Правый палец — ходьба' : 'Левый палец — ходьба';
-        this.hud.showHint(analog ? 'Для бокового удара коснись края круга меча' : walk);
-        if (analog ? this.input.rec.aim.active : hero.motor.distance > 1.0) {
-          this.tutorialStage = 1;
-          this.tutorialT = 0;
-        }
-      } else if (this.tutorialStage === 1) {
-        this.hud.showHint(ATTACK_HINTS[this.input.rec.rightMode][0]);
-        if (hero.arms.arcsStarted > 0) {
-          this.tutorialStage = 2;
-          this.tutorialT = 0;
-        }
-      } else if (this.tutorialStage === 2) {
-        this.hud.showHint(ATTACK_HINTS[this.input.rec.rightMode][1]);
-        if (this.tutorialT > 6 || hero.arms.arcsStarted > 1) {
-          this.tutorialStage = 3;
-          this.tutorialT = 0;
-        }
-      } else if (this.tutorialStage === 3 && this.cfg.setup.objective === 'disarm' && hero.caps.weaponHand) {
-        // учебная цель: бить по руке и мечу соперника
-        this.hud.showHint(this.tutorialT < 5 ? 'Бей по руке и мечу мечника — выбей меч' : '');
-      } else {
-        this.hud.showHint('');
-      }
-    } else if (tut === 'm3') {
-      const foe = this.enc.enemies[0];
-      const show = foe && foe.status === 'active' && (foe.arms.isPreparing() || foe.arms.isAttacking()) && !this.parrySeen;
-      this.hud.showHint(show ? 'Жми «Отбив» перед встречей клинков' : '');
-      this.hud.highlightParry(!!show);
-    } else if (tut === 'm5') {
-      this.hud.showHint(this.tutorialT < 5 ? 'Попробуй боковой удар в обход щита' : '');
-    }
+    this.hud.update(this.sim.time, this.input.state, this.input.rec, hero, edges);
   }
 
   frameStats(): { p50: number; p95: number } {

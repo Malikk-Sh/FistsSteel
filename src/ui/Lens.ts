@@ -18,7 +18,7 @@ export class Lens {
     this.canvas.hidden = true;
     this.canvas.setAttribute('aria-hidden', 'true');
     parent.prepend(this.canvas);
-    this.controls = Array.from(parent.querySelectorAll('#hud button, .top, .injury, .hint, .base, .knob, #atkzone .ring, .cap'));
+    this.controls = Array.from(parent.querySelectorAll('#hud button, .top, .injury, .base, .knob, #atkzone .ring'));
     const opts = { capture: true, passive: true, signal: this.abort.signal };
     const track = (e: PointerEvent) => {
       if (e.type === 'pointerdown' || this.fingers.has(e.pointerId)) {
