@@ -7,6 +7,7 @@ import { Battle, BattleConfig } from './Battle';
 import { MISSIONS, missionById } from '../sim/encounter/missions';
 import { ARENA_THEMES, ArenaId } from '../render/arenas';
 import { PhysicsDebug } from '../ui/PhysicsDebug';
+import { Movement } from '../ui/Movement';
 import { Anatomy } from '../ui/Anatomy';
 import { button, h } from '../ui/dom';
 import { ITEM_PROFILES, ItemKind } from '../sim/items/profiles';
@@ -116,7 +117,7 @@ export class App {
       const foeW = this.params.get('foe');
       if (foeW !== null) c.right = foeW === 'long_sword' || foeW === 'round_shield' ? foeW : '';
       c.heroDominant = this.urlHeroHand();
-      this.startTraining(tr === 'anatomy');
+      this.startTraining(tr === 'anatomy', tr === 'movement');
     } else this.showMenu();
     this.checkOrientation();
     requestAnimationFrame((t) => this.loop(t));
@@ -504,6 +505,7 @@ export class App {
       h('div', { class: 'row', style: 'margin-top:12px' },
         button('Начать', 'btn accent', () => this.startTraining()),
         button('Анатомия', 'btn', () => this.startTraining(true)),
+        button('Движение', 'btn', () => this.startTraining(false,true)),
         button('Назад', 'btn secondary', () => this.showMenu()),
 
       ),
@@ -523,7 +525,7 @@ export class App {
     };
   }
 
-  startTraining(anatomy = false): void {
+  startTraining(anatomy = false, movement = false): void {
     this.disposeMenuScene();
     const c = this.trainingCfg;
     const specimen = this.trainingSpec();
@@ -537,13 +539,20 @@ export class App {
     const cfg: BattleConfig = {
       arena: c.arena, label: 'Тренировка', training: true,
       setup: {
-        hero, waves: [{ enemies: c.empty && !anatomy ? [] : [specimen] }], maxAttackers: 1, seed: 7,
-        passiveEnemies: anatomy || c.passive, practice: anatomy || c.empty,
+        hero, waves: [{ enemies: movement || (c.empty && !anatomy) ? [] : [specimen] }], maxAttackers: 1, seed: 7,
+        passiveEnemies: movement || anatomy || c.passive, practice: movement || anatomy || c.empty,
       },
     };
     this.beginBattle(cfg);
     const b = this.battle;
-    if (anatomy && b) {
+    if (movement && b) {
+      this.input.enabled = false;
+      const exit = () => { this.endBattle(); this.showTraining(); };
+      b.movement = new Movement(b, specimen, exit);
+      this.physics = new PhysicsDebug(b, exit);
+      this.benchEl = b.movement.root;
+      this.ui.append(this.physics.root, this.benchEl);
+    } else if (anatomy && b) {
       this.input.enabled = false;
       b.hud.setVisible(false);
       b.anatomy = new Anatomy(b, () => { this.endBattle(); this.showTraining(); });

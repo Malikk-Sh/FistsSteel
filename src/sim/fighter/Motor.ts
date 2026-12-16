@@ -10,23 +10,14 @@ import { BodyCache } from '../physics';
 import { LEG_CHAIN, LimbSide, SegId, sideSign } from '../body/skeleton';
 import { BendHistory, makeTwoBoneResult, solveTwoBone } from '../body/ik';
 import type { Fighter } from './Fighter';
+import { movementStyle } from './MovementStyle';
+import { Recovery } from './Recovery';
+import { BalanceController } from './BalanceController';
+import { FootCycle, type Gait } from './FootCycle';
 import { IdleStance } from './IdleStance';
 import { isFirstStickReplay } from './Intent';
 
 export type MotorMode = 'stand' | 'fallen' | 'getup' | 'crawl' | 'down';
-
-interface Foot {
-  side: LimbSide;
-  plant: Vector3;
-  swing: boolean;
-  from: Vector3;
-  to: Vector3;
-  t: number;
-  dur: number;
-  target: Vector3;
-  grounded: boolean;
-  /** Ступня отдыхает (поднята, нога недоступна). */
-}
 
 /** Подбор: дальше этого (по полу от таза, м) рука не достаёт лежащий предмет — шаг к нему. */
 const REACH_STEP = 0.75;
@@ -39,6 +30,7 @@ const _q1 = new Quaternion();
 const _q2 = new Quaternion();
 const _q3 = new Quaternion();
 const _qLean = new Quaternion();
+const _side = new Vector3();
 const _X = new Vector3(1, 0, 0);
 const _Y = new Vector3(0, 1, 0);
 const _ik = makeTwoBoneResult();
@@ -47,6 +39,9 @@ export class Motor {
   private readonly bend = { L: new BendHistory(), R: new BendHistory() };
   readonly f: Fighter;
   readonly idle = new IdleStance();
+  readonly balance = new BalanceController();
+  readonly style: ReturnType<typeof movementStyle>;
+  readonly recovery = new Recovery();
   mode: MotorMode = 'stand';
   heading: number;
   readonly moveVel = new Vector3();
@@ -61,7 +56,13 @@ export class Motor {
   fallCount = 0;
   /** Ослабление баланса после сильного удара. */
   staggerUntil = 0;
-  readonly feet: Record<LimbSide, Foot>;
+  readonly feet: Record<LimbSide, FootCycle>;
+  gait: Gait = 'idle';
+  // Amount of forward free running. Aiming, sidesteps and turning need a shorter plant.
+  sprint = 0;
+  private travelTime = 0;
+  get traveling() { return this.travelTime > 0; }
+  private accel = 0;
   /** Направление для взгляда и мягкого наведения. */
   lookAt: Vector3 | null = null;
   /** Последний «желаемый» вектор движения (для ИИ/анимаций). */
@@ -98,18 +99,22 @@ export class Motor {
   readonly sepVel = new Vector3();
   /** Угловая скорость курса, отдельно от вращения оружия в руках. */
   turnRate = 0;
+  facing: number | null = null;
+  private gazeLead = 0;
+  private shoulderLead = 0;
+  private hipLag = 0;
+  private pivot = 0;
+  private braced = false;
   private readonly lastPelvis = new Vector3();
 
   constructor(f: Fighter, yaw: number) {
     this.f = f;
+    this.style = movementStyle(f);
     this.heading = yaw;
-    const mk = (side: LimbSide): Foot => {
+    const mk = (side: LimbSide): FootCycle => {
       const ank = f.rag.jointWorld(LEG_CHAIN[side][2], new Vector3());
       ank.y = 0;
-      return {
-        side, plant: ank.clone(), swing: false, from: ank.clone(), to: ank.clone(), t: 0, dur: 0.25,
-        target: ank.clone(), grounded: true,
-      };
+      return new FootCycle(side, ank, yaw);
     };
     this.feet = { L: mk('L'), R: mk('R') };
     this.lastPelvis.copy(f.rag.seg.pelvis.cache.pos);
@@ -123,7 +128,13 @@ export class Motor {
     if (this.mode === m) return;
     this.idle.leave();
     const prev = this.mode;
+    this.braced = false;
     this.mode = m;
+    this.gazeLead = this.shoulderLead = this.hipLag = this.pivot = 0;
+    this.travelTime = this.sprint = 0;
+    this.gait = 'idle';
+    this.feet.L.reset(this.heading);
+    this.feet.R.reset(this.heading);
     const recovering = m === 'fallen' || m === 'getup';
     if (recovering !== (prev === 'fallen' || prev === 'getup')) {
       for (const b of this.f.coreBodies()) b.body.setAngularDamping(recovering ? 7 : 0.6);
@@ -137,6 +148,7 @@ export class Motor {
       this.crouchTarget = 0;
     }
     if (m === 'getup') {
+      this.recovery.begin(this);
       this.getupPlanned = false;
       this.getupStable = 0;
     }
@@ -176,6 +188,8 @@ export class Motor {
   update(dt: number, t: number): void {
     const f = this.f;
     this.turnRate = 0;
+    this.balance.measure(this, dt);
+    this.balance.recover(this, dt);
     this.modeT += dt;
     const p = this.pelvis.pos;
     this.distance += Math.hypot(p.x - this.lastPelvis.x, p.z - this.lastPelvis.z);
@@ -407,6 +421,11 @@ export class Motor {
     // Не совмещать первый разворот и толчок со сменой позы рук на выходе из подъёма.
     const balance = smoothstep(0, 0.28, t - this.stoodAt);
     const loc = this.computeLocomotion(dt, hop ? 0.42 : 1);
+    if (this.facing !== null && !f.combatOver) loc.desiredHeading = this.facing;
+    if (!hop && this.balance.catchStep.lengthSq() > 0) {
+      this.wantVel.addScaledVector(this.balance.catchStep, 1.8 * this.style.recovery);
+      this.travelTime = .25;
+    }
     if (balance < 1) this.wantVel.multiplyScalar(balance);
     if (this.knockVel.lengthSq() > 1e-4) {
       this.wantVel.add(this.knockVel);
@@ -419,7 +438,9 @@ export class Motor {
     const speeding = this.wantVel.lengthSq() > this.moveVel.lengthSq();
     const maxDv = (speeding ? accel : brake) * dt;
     if (_v1.length() > maxDv) _v1.setLength(maxDv);
+    const was = this.moveVel.length();
     this.moveVel.add(_v1);
+    this.accel += ((this.moveVel.length() - was) / dt - this.accel) * .28;
     if (f.arms.slowFactor < 1) this.moveVel.multiplyScalar(1 - (1 - f.arms.slowFactor) * 0.15);
     this.idle.update(this, loc.desiredHeading, dt);
     const holdStance = f.intent.swordStick && !isFirstStickReplay(f.intent) && f.intent.aimActive && this.wantVel.lengthSq() < 1e-4;
@@ -445,8 +466,29 @@ export class Motor {
     const lastHeading = this.heading;
     const stickTurn = f.intent.legacyStickMode === 'walk' && f.intent.aimActive;
     this.heading = approachAngle(this.heading, loc.desiredHeading, (stickTurn ? 8 : 13) * balance * dt);
-    this.turnRate = wrapAngle(this.heading - lastHeading) / dt;
+    const delta = wrapAngle(this.heading - lastHeading);
+    this.turnRate = delta / dt;
+    const turn = wrapAngle(loc.desiredHeading - lastHeading);
+    const pivoting = !hop && !f.combatOver && !f.arms.reachItem && !f.arms.kickActive &&
+      (Math.abs(turn) > .52 || this.facing !== null && Math.abs(turn) > .04);
+    this.pivot = pivoting ? .33 : Math.max(0, this.pivot - dt);
+    // Limited muscle co-contraction until angular momentum subsides.
+    const brace = this.pivot > 0 && !this.idle.active;
+    if (brace !== this.braced) {
+      this.braced = brace;
+      if (!this.idle.active) for (const body of f.coreBodies()) body.body.setAngularDamping(brace ? 6 : .6);
+    }
+    if (this.pivot || this.travelTime) {
+      this.gazeLead = approach(this.gazeLead, clamp(turn, -.65, .65), dt * 10);
+      this.shoulderLead = approach(this.shoulderLead, this.gazeLead * .36, dt * 3);
+      this.hipLag = approach(clamp(this.hipLag + delta, -.43, .43), 0, dt * (this.pivot ? 7 : 10));
+    } else this.gazeLead = this.shoulderLead = this.hipLag = 0;
 
+    if (hop || f.arms.kickActive || f.arms.reachItem) this.travelTime = 0;
+    else if (f.intent.active && f.intent.mag > 0) this.travelTime = .45;
+    else if (this.pivot) this.travelTime = .32;
+    else this.travelTime = Math.max(0, this.travelTime - dt);
+    if (!this.travelTime || this.idle.active) this.gait = 'idle';
     // Опора: хотя бы одна рабочая стопа у земли.
     let grounded = 0;
     for (const s of ['L', 'R'] as LimbSide[]) {
@@ -456,14 +498,14 @@ export class Motor {
         continue;
       }
       const ank = f.rag.jointWorld(LEG_CHAIN[s][2], _v1);
-      ft.grounded = ank.y < 0.24;
-      if (ft.grounded) grounded++;
+      if (ank.y < 0.24) grounded++;
     }
     if (hop) {
       this.updateHop(dt, t, grounded > 0);
     } else {
       this.airborne = false;
-      const st = grounded > 0 ? 1 : 0;
+      const st = grounded > 0 && (!this.travelTime || this.balance.unsupported < .09) ? 1 : 0;
+      this.airborne = this.travelTime > 0 && this.balance.unsupported > .065 && this.modeT > .08;
       this.support = approach(this.support, st, dt * 6);
       if (this.idle.active) {
         this.moveVel.set(0, 0, 0);
@@ -471,13 +513,36 @@ export class Motor {
         this.solveLegs(dirFromYaw(this.heading, _fwd));
       } else this.updateFeetWalk(dt, holdStance);
     }
+    this.sprint = (this.gait === 'fast' || this.gait === 'run') && !f.intent.aimActive && !f.arms.isAttacking()
+      ? smoothstep(.75 * MOVE_SPEED, .95 * MOVE_SPEED, this.wantVel.length()) *
+        smoothstep(2.15, 3.2, this.moveVel.length())
+      : 0;
+    this.balance.coordinate(this, dt, this.accel);
     const speed = Math.hypot(this.moveVel.x, this.moveVel.z);
-    this.lean = approach(this.lean, clamp(speed * 0.045, 0, 0.16) + this.f.arms.leanExtra + this.f.arms.chestLean * 0.35, dt * 2.5);
-    const crouch = Math.max(this.crouchTarget, f.arms.crouchWant);
-    this.crouch = approach(this.crouch, hop ? Math.min(0.10, crouch) : crouch, dt * (hop ? 4 : 1.6));
+    this.lean = approach(this.lean, clamp(speed * 0.045 * (this.travelTime ? this.style.lean : 1) + this.balance.lean, -.055, .185) + this.f.arms.leanExtra + this.f.arms.chestLean * 0.35, dt * 2.5);
+    const crouch = Math.max(this.crouchTarget, f.arms.crouchWant, this.balance.flex + (this.gait === 'brake' ? clamp(-this.accel * .0025,0,.045) : 0));
+    // Let the knees absorb the descent after a deep reach. Demanding full
+    // extension while the pelvis is still dropping can unload both soles.
+    const compressing = this.crouch > .2 && crouch < this.crouch && this.pelvis.lin.y < -.35;
+    this.crouch = approach(this.crouch, hop ? Math.min(.10, crouch) : crouch, dt * (hop ? 4 : compressing ? .8 : 1.6));
     // в прыжке корпус сохраняет позу собственными мышцами, опоры нет
-    this.applyRoot(dt, t, this.support, hop && this.airborne ? 0.55 : this.support);
+    this.applyRoot(dt, t, this.support, this.airborne ? 0.55 : this.support);
     this.applySpine();
+  }
+
+  confirmSteps(dt: number): void {
+    this.feet.L.confirm(this, dt);
+    this.feet.R.confirm(this, dt);
+  }
+
+  loadFeet(dt: number): void {
+    if (this.gait === 'idle' || this.mode !== 'stand' || this.f.arms.kickActive || this.f.caps.move !== 'walk') return;
+    const { L, R } = this.feet;
+    const shift = this.balance.transfer * .42;
+    // An unloaded heel can pivot. Full traction here torques the knee during a reversal.
+    const grip = this.pivot ? .45 : 1;
+    L.support(this, dt, grip * (R.grounded ? .5 + shift : 1));
+    R.support(this, dt, grip * (L.grounded ? .5 - shift : 1));
   }
 
   /** Шаговый планировщик для двух ног. */
@@ -487,25 +552,22 @@ export class Motor {
     const speed = Math.hypot(this.moveVel.x, this.moveVel.z);
     const fwd = dirFromYaw(this.heading, _fwd);
     const left = _v2.set(fwd.z, 0, -fwd.x); // +X локально при heading=0
-    const width = f.sk.hipX * 1.25;
-    if (f.arms.freeSword && f.intent.active && f.intent.mag > 0 && speed > 0.1) {
-      // При резком развороте таз ещё смотрит по старому курсу. Доворачиваем
-      // опору постепенно, иначе стопы перекрещиваются и опрокидывают героя.
-      const pelvisDir = _v3.set(0, 0, 1).applyQuaternion(this.pelvis.rot);
-      const shift = Math.abs(wrapAngle(yawOf(pelvisDir.x, pelvisDir.z) - this.heading));
-      const catchup = smoothstep(0.55, 1.5, shift) * (1 - Math.exp(-dt * 12));
-      if (catchup > 0) {
-        for (const side of ['L', 'R'] as const) {
-          const ft = this.feet[side];
-          if (!ft.swing) ft.plant.lerp(_v1.set(p.x, 0, p.z).addScaledVector(left, sideSign(side) * width), catchup);
-        }
-      }
-    }
+    const width = f.sk.hipX * 1.25 * (this.travelTime ? this.style.width : 1);
+    const actual = Math.hypot(this.pelvis.lin.x, this.pelvis.lin.z);
+    const pace = .7 * speed + .3 * Math.min(actual, 4);
+    const along = this.moveVel.dot(fwd) / Math.max(.01, speed);
+    const back = smoothstep(.3, .92, -along);
+    const lateral = smoothstep(.6, .95, Math.abs(this.moveVel.dot(left)) / Math.max(.01, speed));
+    if (this.travelTime > 0) this.gait = !f.intent.active || this.accel < -6 ? 'brake' :
+      lateral > .7 ? 'side' : back > .65 ? 'back' : Math.abs(along) < .89 ? 'diagonal' :
+      pace < 1 ? 'slow' : pace < 2 ? 'walk' : pace < 2.85 ? 'fast' : 'run';
+    if (this.pivot && this.travelTime) this.gait = 'turn';
+    if (this.balance.catchStep.lengthSq() > 0) this.gait = 'catch';
     const stanceBack = speed < 0.4 ? 0.1 : 0.03;
     // На бегу быстрее переносим ногу и ставим её ближе к тазу. Далёкая
     // цель предыдущего шага при реверсе резко разгибала колено и подбрасывала героя.
-    const running = f.arms.freeSword && f.intent.active ? smoothstep(0.65, 1, f.intent.mag) : 0;
-    const lead = 0.16 - running * 0.10;
+    const running = smoothstep(1.7, 3.2, pace);
+    const lead = !this.travelTime ? .16 : this.style.stride * (.16 - running * .065 - .027 * lateral - .018 * back);
     const ideal = (s: LimbSide, out: Vector3) => {
       const sx = sideSign(s);
       // ведущая рука — та же сторона ноги чуть сзади (боевая стойка)
@@ -514,7 +576,8 @@ export class Motor {
         .set(p.x, 0, p.z)
         .addScaledVector(left, sx * width)
         .addScaledVector(fwd, z)
-        .addScaledVector(this.moveVel, lead);
+        .addScaledVector(this.moveVel, lead)
+        .add(this.balance.catchStep);
     };
     const kicking = f.arms.kickActive;
     const swinging = this.feet.L.swing || this.feet.R.swing;
@@ -526,12 +589,13 @@ export class Motor {
       && Math.hypot(p.x - midX, p.z - midZ) < 0.22
       && span.dot(left) > 0 && span.lengthSq() < f.sk.legLen ** 2;
     if (!swinging && !kicking && !balanced) {
-      let best: Foot | null = null;
+      let best: FootCycle | null = null;
       let bestErr = 0;
       for (const s of ['L', 'R'] as LimbSide[]) {
         if (!f.legOk(s)) continue;
         const ft = this.feet[s];
-        const err = ideal(s, _v1).distanceTo(ft.plant);
+        const yawError = Math.abs(wrapAngle(this.heading + sideSign(s) * .12 - ft.yaw));
+        const err = ideal(s, _v1).distanceTo(ft.plant) + (this.pivot ? .24 * yawError : 0);
         if (err > bestErr) {
           bestErr = err;
           best = ft;
@@ -539,16 +603,11 @@ export class Motor {
       }
       const thr = holdStance && speed < 0.3 ? 0.28 : speed > 0.3 ? 0.11 : 0.14;
       if (best && bestErr > thr) {
-        const dur = clamp(0.3 - speed * 0.04, 0.16, 0.3) - running * 0.025;
-        best.swing = true;
-        best.t = 0;
-        best.dur = dur;
-        best.from.copy(best.plant);
+        const dur = this.pivot ? .15 : !this.travelTime ? clamp(.3 - speed * .04, .16, .3) : clamp(this.style.period * (.37 - pace * .066 - .018 * lateral - .012 * back - .001 * Math.abs(this.accel)), .158, .36);
+        const lift = !this.travelTime ? clamp(.07 + speed * .03, .07, .15) : clamp(this.style.lift * (.066 + .04 * pace + .012 * lateral + .001 * Math.abs(this.accel)), .065, .195);
+        best.begin(this, dur, lift, this.travelTime ? .012 + .042 * lateral : 0);
         ideal(best.side, best.to).addScaledVector(this.moveVel, dur * 0.55);
-        // не ставим ступню за границу арены
-        const R = f.sim.arena.radius - 0.35;
-        const r = Math.hypot(best.to.x, best.to.z);
-        if (r > R) best.to.multiplyScalar(R / r);
+        best.bound(f.sim.arena.radius - .3);
       }
     }
     for (const s of ['L', 'R'] as LimbSide[]) {
@@ -561,21 +620,20 @@ export class Motor {
         continue;
       }
       if (ft.swing) {
-        ft.t += dt / ft.dur;
+        ft.t += dt / (this.pivot ? Math.min(ft.dur, .17) : ft.dur);
         // цель приземления обновляем, пока шаг в первой половине
         if (ft.t < 0.5) {
           ideal(s, _v1).addScaledVector(this.moveVel, ft.dur * (1 - ft.t) * 0.55);
           ft.to.lerp(_v1, 0.25);
         }
-        if (ft.t >= 1) {
-          ft.swing = false;
-          ft.plant.copy(ft.to);
-          ft.t = 1;
-          this.f.sim.emitStep(this.f, ft.plant);
+        if (this.gait === 'brake' && ft.t < .82) {
+          ideal(s,_v1).addScaledVector(this.pelvis.lin,.075).setY(0);
+          ft.to.lerp(_v1, .2);
         }
-        const k = smoothstep(0, 1, ft.t);
-        ft.target.lerpVectors(ft.from, ft.to, k);
-        ft.target.y = Math.sin(Math.PI * ft.t) * clamp(0.07 + speed * 0.03, 0.07, 0.15);
+        ft.bound(f.sim.arena.radius - .3);
+        ft.t = Math.min(1, ft.t);
+        if (!ft.bow) ft.lift = clamp(.07 + speed * .03, .07, .15);
+        ft.travel(this.heading, back);
       } else {
         ft.target.copy(ft.plant);
       }
@@ -680,7 +738,8 @@ export class Motor {
     const pel = this.pelvis;
     const stagger = t < this.staggerUntil ? 0.35 : 1;
     // Поза таза.
-    quatFromYaw(this.heading, _q1);
+    const stride = this.mode === 'stand' ? this.balance.stride : 0;
+    quatFromYaw(this.heading - this.hipLag - stride * .09, _q1);
     _qLean.setFromAxisAngle(_X, this.lean);
     _q1.multiply(_qLean);
     _q2.copy(pel.rot).invert();
@@ -696,9 +755,23 @@ export class Motor {
       // падении или подъёме действует обычная физика равновесия.
       const turn = Math.max(smoothstep(0.16, 0.94, Math.abs(e.y)), smoothstep(2, 7, Math.abs(w.y)));
       const up = _v3.set(0, 1, 0).applyQuaternion(pel.rot);
-      const k = 25;
+      const k = this.pivot ? 28 : 25;
       dw.x += turn * (-up.z * k - w.x) * (1 - Math.exp(-dt * k));
       dw.z += turn * (up.x * k - w.z) * (1 - Math.exp(-dt * k));
+      if (this.pivot) {
+        const chest = rag.seg.chest.cache;
+        up.set(0,1,0).applyQuaternion(chest.rot);
+        const brace = smoothstep(.04, .35, 1-up.y) * .58;
+        dw.x -= brace * (up.z * 12 + chest.ang.x);
+        dw.z += brace * (up.x * 12 - chest.ang.z);
+      }
+    }
+    // At low backward speed the toes can stay loaded well into the swing.
+    // Damp the resulting pitch/roll oscillation without opposing a knock or turn.
+    if (this.gait === 'back' && stagger === 1 && this.knockVel.lengthSq() < .001 && this.balance.contacts) {
+      const damp = (1 - smoothstep(.85,1.25,this.wantVel.length())) * (1 - Math.exp(-dt * 13));
+      dw.x -= damp * w.x;
+      dw.z -= damp * w.z;
     }
     if (maxW < Infinity) {
       // ограничение угловой скорости выравнивания (подъём: без рывка корпуса)
@@ -707,7 +780,7 @@ export class Motor {
     }
     const core = f.coreBodies();
     // поворот вокруг таза: бёдра остаются над стопами
-    rag.rotateGroup(core, pel.com, dw, 2600 * Math.max(S, posture) * stagger * f.sk.build.strength * dt);
+    rag.rotateGroup(core, this.airborne && this.travelTime ? this.balance.com : pel.com, dw, 2600 * Math.max(S, posture) * stagger * f.sk.build.strength * dt);
     if (S <= 0.001) return;
 
     // Вертикаль.
@@ -721,6 +794,9 @@ export class Motor {
     let dvy = ((kpv * (yT - y - dt * vy) - kdv * vy) * dt) / (1 + kpv * dt * dt + kdv * dt);
     const landing = this.mode === 'stand' && f.caps.move === 'hop' && this.hopPhase === 'land';
     dvy = clamp(dvy, -6 * dt, (landing ? 27 : 14) * dt);
+    if (this.travelTime && this.balance.contacts && y < yT - .12 && vy < -.35 && stagger === 1) {
+      dvy += Math.min(20 * dt, (-vy - .35) * .32);
+    }
     if (vy + dvy > maxVy) dvy = Math.max(-6 * dt, maxVy - vy);
     if (this.airborne) dvy = 0;
     const g = this.airborne ? 0 : GRAVITY * dt;
@@ -732,8 +808,27 @@ export class Motor {
       _v3.x -= pel.lin.x;
       _v3.z -= pel.lin.z;
     }
-    const kh = 1 - Math.exp(-(this.idle.active ? 44 : 16) * dt);
+    if (this.balance.state === 'Leaning' && !this.travelTime && !this.idle.active && this.knockVel.lengthSq() < .0001 && this.balance.margin < -.125 && this.balance.velocity.lengthSq() > 1.5 && !f.arms.isAttacking()) {
+      _v3.addScaledVector(this.balance.correction, -.46);
+    }
+    if (this.travelTime) {
+      const sway = this.balance.transfer * .105;
+      _v3.x += Math.cos(this.heading) * sway;
+      _v3.z -= Math.sin(this.heading) * sway;
+    }
+    const kh = 1 - Math.exp(-(this.idle.active ? 44 : this.travelTime ? 26 + 24 * this.sprint : 16) * dt);
     _v3.multiplyScalar(kh);
+    if (this.travelTime && this.accel > 0) _v3.addScaledVector(this.moveVel, Math.min(1, this.accel * dt / Math.max(.05, this.moveVel.length())));
+    if (this.gait === 'brake' && !f.intent.active && this.accel < -1) {
+      _v3.addScaledVector(this.balance.velocity, -Math.min(.115, -this.accel * .007)).setY(0);
+    }
+    // The advancing leg pushes back on the hips. Correct a measured speed
+    // shortfall only under load, within the same root acceleration limit.
+    if (this.sprint && this.balance.contacts) {
+      const speed = this.moveVel.length();
+      const loss = speed - this.balance.velocity.dot(this.moveVel) / speed;
+      _v3.addScaledVector(this.moveVel, this.sprint * clamp(loss, 0, .4) * .4);
+    }
     const aMax = 28 * dt;
     if (_v3.length() > aMax) _v3.setLength(aMax);
     if (this.airborne) _v3.set(0, 0, 0);
@@ -748,7 +843,8 @@ export class Motor {
   applySpine(): void {
     const f = this.f;
     const rag = f.rag;
-    const tw = this.twist;
+    const stride = this.mode === 'stand' ? this.balance.stride : 0;
+    const tw = this.twist + stride * .16 * this.style.shoulders + this.shoulderLead;
     _q1.setFromAxisAngle(_Y, tw * 0.35);
     _q2.setFromAxisAngle(_X, this.lean * 0.4 + this.f.arms.chestLean * 0.4);
     rag.seg.lumbar.relTarget.copy(_q1).multiply(_q2);
@@ -756,8 +852,8 @@ export class Motor {
     _q2.setFromAxisAngle(_X, this.lean * 0.6 + this.f.arms.chestLean * 0.6);
     rag.seg.chest.relTarget.copy(_q1).multiply(_q2);
     // голова смотрит на цель
-    let hy = -tw * 0.6;
-    let hp = -0.08;
+    let hy = -tw * .6 + stride * .03 + this.gazeLead;
+    let hp = -0.08 - (this.mode === 'stand' ? this.balance.lean * .8 : 0);
     if (this.lookAt) {
       const head = rag.seg.head.cache.pos;
       const chest = rag.seg.chest.cache;
@@ -780,6 +876,12 @@ export class Motor {
     const sk = f.sk;
     const pel = rag.seg.pelvis.cache;
     const pelInv = _q3.copy(pel.rot).invert();
+    // The knee follows the femur while the gaze may already face the other way.
+    const facing = _side.set(0,0,1).applyQuaternion(pel.rot);
+    const yaw = yawOf(facing.x,facing.z);
+    const lag = wrapAngle(this.heading - yaw);
+    const turning = this.pivot > 0 && this.mode === 'stand';
+    if (turning) dirFromYaw(yaw + clamp(lag,-.5,.5), fwd);
     for (const s of ['L', 'R'] as LimbSide[]) {
       const [th, sn, ft] = LEG_CHAIN[s];
       if (!rag.seg[th].attached) continue;
@@ -800,22 +902,25 @@ export class Motor {
       const target = _v2.copy(foot.target);
       target.y += sk.ankleY;
       // колено вперёд и немного наружу
-      const bend = _v3.copy(fwd).addScaledVector(_X.clone().applyQuaternion(pel.rot), sideSign(s) * 0.15);
+      const bend = _v3.copy(fwd).addScaledVector(_side.copy(_X).applyQuaternion(pel.rot), sideSign(s) * 0.15);
       solveTwoBone(hip, target, sk.thighLen, sk.shinLen, bend, 1, _ik, this.bend[s]);
       // бедро относительно фактического таза
       rag.seg[th].relTarget.copy(pelInv).multiply(_ik.upper);
       const upInv = _q1.copy(_ik.upper).invert();
       rag.seg[sn].relTarget.copy(upInv).multiply(_ik.lower);
       // стопа: горизонтально, по курсу
-      const footYaw = this.heading + sideSign(s) * 0.12;
+      const walking = this.gait !== 'idle' && this.mode === 'stand';
+      const footYaw = turning ? yaw + clamp(wrapAngle(foot.yaw - yaw),-.65,.65) :
+        walking ? foot.yaw : this.heading + sideSign(s) * .12;
       quatFromYaw(footYaw, _q2);
       if (foot.swing) {
-        _qLean.setFromAxisAngle(_X, -0.25 * Math.sin(Math.PI * foot.t));
+        _qLean.setFromAxisAngle(_X, walking ? foot.roll : -0.25 * Math.sin(Math.PI * foot.t));
         _q2.multiply(_qLean);
       }
       const loInv = _q1.copy(_ik.lower).invert();
       rag.seg[ft].relTarget.copy(loInv).multiply(_q2);
-      for (const id of [th, sn, ft]) rag.seg[id].muscleScale = 1;
+      const tone = turning ? 1 - .55 * smoothstep(.5,1.8,Math.abs(lag)) : 1;
+      for (const id of [th, sn, ft]) rag.seg[id].muscleScale = tone;
     }
   }
 
@@ -920,7 +1025,9 @@ export class Motor {
       const ank = f.rag.jointWorld(LEG_CHAIN[s][2], _v2);
       if (!c && this.modeT > 0.9 && Math.hypot(ank.x - this.getupPlant[s].x, ank.z - this.getupPlant[s].z) > 0.45) this.planGetupFeet([s], hop);
       ft.plant.copy(this.getupPlant[s]);
-      const tk = smoothstep(0, 0.5, this.modeT - this.getupFromT[s]);
+      // Draw a knee under the body first. With one working leg no second plant is awaited.
+      const delay = hop || s === this.recovery.lead ? 0 : this.recovery.pose === 'back' ? .14 : .08;
+      const tk = smoothstep(0, 0.5, this.modeT - this.getupFromT[s] - delay);
       ft.target.lerpVectors(this.getupFrom[s], ft.plant, tk);
       // Небольшой прижим стопы при переносе веса, плавно уходит при выпрямлении.
       ft.target.y = this.getupFrom[s].y * (1 - tk) - tk * 0.055 * (1 - smoothstep(0.5, 0.8, p.y));
@@ -944,6 +1051,10 @@ export class Motor {
     // таз над центром опоры
     _v3.set(this.getupCenter.x - p.x, 0, this.getupCenter.z - p.z).multiplyScalar(2);
     if (_v3.length() > 0.5) _v3.setLength(0.5);
+    if (!hop && contacts === 1 && p.y < .57) {
+      const loaded = this.getupPlant[this.feet.L.grounded ? 'L' : 'R'];
+      _v3.addScaledVector(_v1.subVectors(loaded,this.getupCenter),.8);
+    }
     this.moveVel.copy(_v3);
     this.crouch = (1 - k) * 0.45;
     this.lean = (1 - k) * 0.5;

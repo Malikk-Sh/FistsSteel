@@ -17,7 +17,9 @@ export function initPhysics(): Promise<Rapier> {
   return ready;
 }
 
+export type Surface = 'sand' | 'stone' | 'metal';
 export interface ArenaGeom {
+  surface?: Surface;
   radius: number;
   /** Высота видимого бортика (физическая стенка выше). */
   curbHeight: number;
@@ -30,6 +32,23 @@ export class PhysicsWorld {
   private disposed = false;
   groundCollider!: RAPIER.Collider;
   bladeGroundCollider!: RAPIER.Collider;
+
+  /** Centre of the loaded patch in world space, sampled after the solver. */
+  solePoint(c: RAPIER.Collider, out: Vector3): boolean {
+    let count = 0;
+    out.set(0, 0, 0);
+    this.world.contactPair(this.groundCollider, c, m => {
+      for (let i = 0; i < m.numSolverContacts(); i++) {
+        const p = m.solverContactPoint(i);
+        if (!p) continue;
+        out.x += p.x;
+        out.z += p.z;
+        count++;
+      }
+    });
+    if (count) out.multiplyScalar(1 / count);
+    return count > 0;
+  }
 
   /** Фактический контакт коллайдера с полом (по многообразиям контактов последнего шага). */
   touchesGround(c: RAPIER.Collider): boolean {

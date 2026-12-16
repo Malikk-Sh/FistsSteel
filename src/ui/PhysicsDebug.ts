@@ -4,6 +4,13 @@ import { JOINTS, JointAngles, coneRadius } from '../sim/body/JointLimits';
 import { SEG_IDS, SEG_NAMES_RU, type SegId } from '../sim/body/skeleton';
 import { button, h } from './dom';
 
+const phases = { support:'опора', transfer:'перенос веса', heel:'отрыв пятки', toe:'толчок', swing:'перенос ноги',
+  approach:'снижение', touch:'касание', load:'нагрузка' };
+const gaits = { idle:'Стойка', slow:'Медленно', walk:'Шаг', fast:'Быстро', run:'Бег', back:'Назад', side:'Боком',
+  diagonal:'Диагональ', turn:'Поворот', catch:'Подшаг', brake:'Торможение' };
+const poses = { back:'спина', belly:'живот', left:'левый бок', right:'правый бок', knees:'колени', wall:'бортик' };
+const stages = { brace:'упор', tuck:'группировка', roll:'перекат', seek:'поиск опоры', push:'толчок рукой',
+  knee:'колено', load:'перенос веса', rise:'подъём', settle:'стойка' };
 const DEG = 180 / Math.PI;
 const physical = '#33ecff', visual = '#ffe078', red = '#ff364c', green = '#77ffae';
 const axes = [new Vector3(1,0,0), new Vector3(0,1,0), new Vector3(0,0,1)];
@@ -27,7 +34,8 @@ export class PhysicsDebug {
 
   constructor(private readonly battle: Battle, private readonly close: () => void) {
     for (const id of SEG_IDS) if (id !== 'pelvis') this.joint.append(h('option', { value: id }, SEG_NAMES_RU[id]));
-    this.joint.value = 'head';
+    this.joint.value = battle.movement ? 'footL' : 'head';
+    this.root.classList.toggle('motion-debug', !!battle.movement);
     this.root.addEventListener('pointerdown', e => e.stopPropagation());
   }
 
@@ -57,6 +65,7 @@ export class PhysicsDebug {
     const b = this.battle;
     this.root.hidden = b.moment.playing;
     if (this.root.hidden) return;
+    this.canvas.style.visibility = b.movement?.overlay === false ? 'hidden' : 'visible';
     const c = this.ctx, fighters = b.sim.fighters;
     if (this.who.options.length !== fighters.length) {
       this.who.replaceChildren();
@@ -129,10 +138,27 @@ export class PhysicsDebug {
     const m = f.motor;
     const left = m.footContact('L'), right = m.footContact('R');
     const contacts: Vector3[] = [];
+    if (b.movement) {
+      this.line(m.balance.projected,m.balance.capture,'#e74396',2);
+      this.dot(m.balance.capture,'#e74396',5);
+      for (const side of ['L','R'] as const) {
+        const ft = m.feet[side];
+        if (!ft.swing) continue;
+        ft.path(0,m.heading,prev);
+        for (let j=1; j<=18; j++) {
+          ft.path(j/18,m.heading,next);
+          this.line(prev,next,'#0e5887',2);
+          prev.copy(next);
+        }
+        this.dot(ft.to,'#0e5887',4);
+        this.dot(ft.target,'#ffe078',3);
+      }
+    }
     for (const side of ['L','R'] as const) {
       if (!(side === 'L' ? left : right)) continue;
       const foot = f.rag.seg[side === 'L' ? 'footL' : 'footR'].cache;
-      const spot = foot.com.clone().setY(0);
+      const ft = m.feet[side];
+      const spot = pivot.copy(ft.grounded ? ft.contactPoint : foot.com).setY(0);
       this.dot(spot,green,4);
       if (m.idle.active) this.dot(side === 'L' ? m.idle.left : m.idle.right,visual,2);
       for (const sign of [-1,1]) {
@@ -147,10 +173,25 @@ export class PhysicsDebug {
       c.lineJoin = 'round'; c.lineCap = 'round'; c.lineWidth = 9;
       c.fillStyle = c.strokeStyle = '#42f49855'; c.fill(); c.stroke();
     }
-    com.multiplyScalar(1 / Math.max(mass,0.001));
+    if (b.movement) com.copy(m.balance.com);
+    else com.multiplyScalar(1 / Math.max(mass,0.001));
     this.line(com,next.copy(com).setY(0),'white');
     this.dot(com,'white',4);
     this.line(selected.com,next.copy(selected.com).addScaledVector(selected.lin,0.12),'#d0a4ff',2);
+    if (b.movement) {
+      const slip = Math.max(left && !m.feet.L.swing ? m.feet.L.slip : 0, right && !m.feet.R.swing ? m.feet.R.slip : 0);
+      const support = left && right ? 'обе' : left ? 'левая' : right ? 'правая' : 'нет';
+      this.data.textContent = [
+        (m.mode === 'stand' ? gaits[m.gait] : poses[m.recovery.pose] + ' · ' + stages[m.recovery.stage]) + '  ' + b.sim.time.toFixed(2) + ' с',
+        m.balance.state, 'Опора  ' + support,
+        'Л  ' + phases[m.feet.L.phase] + (left ? ' ●' : ''),
+        'П  ' + phases[m.feet.R.phase] + (right ? ' ●' : ''),
+        'Таз  ' + Math.hypot(m.pelvis.lin.x,m.pelvis.lin.z).toFixed(2) + ' м/с',
+        'Сдвиг  ' + (slip*1000).toFixed(1) + ' мм/тик',
+        '● ЦМ   ● прогноз   ∩ шаг', '',status,
+      ].join('\n');
+      return;
+    }
     this.data.textContent = [
       m.mode + ' · ' + b.sim.phase,
       'IdleStance ' + (m.idle.active ? 'да' : 'нет') + ' · ' + (left ? 'Л' : '–') + (right ? 'П' : '–'),

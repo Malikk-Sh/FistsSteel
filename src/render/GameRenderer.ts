@@ -294,7 +294,7 @@ export class GameRenderer {
     for (const e of events) {
       switch (e.type) {
         case 'step':
-          if (this.hitMarks) this.wounds.step(e.fighter, e.pos, this.fighters.get(e.fighter)?.fighter.motor.heading ?? 0);
+          if (this.hitMarks) this.wounds.step(e.fighter * 2 + +(e.side === 'R'), e.pos, e.yaw);
           break;
         case 'clash': {
           const parry = e.kind === 'parry';
@@ -463,8 +463,8 @@ export class GameRenderer {
           }
           for (const pv of fv.pieceViews) this.wounds.contact(f.id, pv.group, 'part');
           const { footL, footR } = f.rag.seg;
-          if (footL.attached) this.wounds.touchFloor(f.id, footL.cache.pos);
-          if (footR.attached) this.wounds.touchFloor(f.id, footR.cache.pos);
+          if (footL.attached && f.motor.feet.L.grounded) this.wounds.touchFloor(f.id * 2, f.motor.feet.L.contactPoint);
+          if (footR.attached && f.motor.feet.R.grounded) this.wounds.touchFloor(f.id * 2 + 1, f.motor.feet.R.contactPoint);
         }
       }
       for (const iv of this.items.values()) {

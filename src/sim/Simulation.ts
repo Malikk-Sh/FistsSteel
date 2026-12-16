@@ -43,7 +43,7 @@ export type SimEvent =
   | { type: 'disable'; fighter: number; seg: SegId }
   | { type: 'armorBreak'; fighter: number; seg: SegId; pos: Vector3 }
   | { type: 'status'; fighter: number; status: string; reason: string }
-  | { type: 'step'; fighter: number; pos: Vector3 }
+  | { type: 'step'; fighter: number; pos: Vector3; side: LimbSide; speed: number; intensity: number; surface: import('./physics').Surface; yaw: number }
   | { type: 'hop'; fighter: number }
   /** Свист: подтверждённая дуга прошла максимум скорости. */
   | { type: 'swing'; fighter: number; item: number; heavy: boolean; pos: Vector3; speed: number }
@@ -149,8 +149,8 @@ export class Simulation implements SimContext {
   }
 
   // --- SimContext ---
-  emitStep(f: Fighter, pos: Vector3): void {
-    this.events.push({ type: 'step', fighter: f.id, pos: pos.clone() });
+  emitStep(f: Fighter, side: LimbSide, pos: Vector3, intensity: number, speed: number, yaw: number): void {
+    this.events.push({ type: 'step', fighter: f.id, pos: pos.clone(), side, speed, intensity, yaw, surface: this.arena.surface ?? 'sand' });
   }
   emitHop(f: Fighter): void {
     this.events.push({ type: 'hop', fighter: f.id });
@@ -263,7 +263,10 @@ export class Simulation implements SimContext {
       it.prevTip.copy(it.tip);
     }
     this.pw.step();
-    for (const f of this.fighters) f.rag.readAll();
+    for (const f of this.fighters) {
+      f.rag.readAll();
+      f.motor.confirmSteps(dt);
+    }
     for (const it of this.items) {
       it.cache.read();
       it.updateTip();

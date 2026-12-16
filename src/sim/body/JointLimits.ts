@@ -124,15 +124,17 @@ function compliance(b: BodyCache): number {
     + local.z ** 2 / Math.max(b.ip.z, 1e-5);
 }
 
-function resist(p: JointProfile, parent: BodyCache, child: BodyCache, error: number, dt: number): void {
-  if (error <= -p.soft) return;
+function resist(p: JointProfile, parent: BodyCache, child: BodyCache, error: number, dt: number, lookahead: number): void {
   const u = parent.body.angvel(), v = child.body.angvel();
   const speed = axis.x * (v.x - u.x) + axis.y * (v.y - u.y) + axis.z * (v.z - u.z);
-  const ramp = Math.min(1, 1 + error / p.soft);
+  // Predict only motion towards the boundary. Never brake a return.
+  const projected = error + Math.max(0, speed) * lookahead;
+  if (projected <= -p.soft) return;
+  const ramp = Math.min(1, 1 + projected / p.soft);
   // Unilateral brake, with a bounded inward bias beyond the boundary.
   const dv = speed + Math.min(4, Math.max(0, error) * 0.32 / dt);
   if (dv <= 0) return;
-  const gain = 1 - Math.exp(-p.damping * dt * ramp * ramp);
+  const gain = 1 - Math.exp(-p.damping * (dt + lookahead) * ramp * ramp);
   const impulse = Math.min(p.maxTorque * dt, gain * dv / (compliance(parent) + compliance(child)));
   if (impulse < 1e-6) return;
   axis.multiplyScalar(impulse);
@@ -140,17 +142,19 @@ function resist(p: JointProfile, parent: BodyCache, child: BodyCache, error: num
   child.body.applyTorqueImpulse(axis.negate(), false);
 }
 
-function resistLimit(p: JointProfile, parent: BodyCache, child: BodyCache, dt: number): void {
-  if (p.axis === 'Y' && a.swing > a.radius - p.soft) {
+function resistLimit(p: JointProfile, parent: BodyCache, child: BodyCache, dt: number, forecast: number): void {
+  const lookahead = forecast * dt;
+  const warning = p.soft + Math.min(.61, lookahead * (parent.ang.length() + child.ang.length()));
+  if (p.axis === 'Y' && a.swing > a.radius - warning) {
     axis.set(a.x, 0, a.z).applyQuaternion(p.neutral).applyQuaternion(parent.rot);
-    resist(p, parent, child, a.swing - a.radius, dt);
+    resist(p, parent, child, a.swing - a.radius, dt, lookahead);
   }
   const sign = a.twist < 0 ? -1 : 1;
   const error = sign * (a.twist - p.twist[sign < 0 ? 0 : 1]);
-  if (error > -p.soft) {
+  if (error > -warning) {
     if (p.axis === 'X') axis.set(sign, 0, 0).applyQuaternion(parent.rot);
     else axis.set(0, sign, 0).applyQuaternion(child.rot);
-    resist(p, parent, child, error, dt);
+    resist(p, parent, child, error, dt, lookahead);
   }
 }
 
@@ -165,10 +169,10 @@ export class ConeStop {
   private readonly lo = new Float64Array(3);
   private readonly hi = new Float64Array(3);
 
-  update(world: RAPIER.World, j: RAPIER.ImpulseJoint, p: JointProfile, parent: BodyCache, child: BodyCache, dt: number, relaxed: boolean) {
+  update(world: RAPIER.World, j: RAPIER.ImpulseJoint, p: JointProfile, parent: BodyCache, child: BodyCache, dt: number, relaxed: boolean, forecast = 0) {
     if (child.body.isSleeping() && parent.body.isSleeping()) return;
     const r = a.measure(p, parent.rot, child.rot);
-    resistLimit(p, parent, child, dt);
+    resistLimit(p, parent, child, dt, forecast);
     if (p.axis === 'X') return;
     if (r.excess < 0.002) {
       this.duration = 0;
@@ -180,7 +184,7 @@ export class ConeStop {
     }
     this.duration += dt;
     if (!this.active) {
-      if (this.duration < (relaxed ? 0.1 : 0.35)) return;
+      if (this.duration < (forecast ? (forecast > 1.3 ? dt * 2 : dt) : relaxed ? .1 : .35)) return;
       this.lo[0] = p.x[0]; this.lo[1] = p.twist[0]; this.lo[2] = p.z[0];
       this.hi[0] = p.x[1]; this.hi[1] = p.twist[1]; this.hi[2] = p.z[1];
       this.active = true;

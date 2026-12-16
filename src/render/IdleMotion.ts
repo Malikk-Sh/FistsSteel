@@ -30,7 +30,7 @@ export class IdleMotion {
     this.weight += (Number(calm) - this.weight) * (1 - Math.exp(-dt * (calm ? 4 : 14)));
     if (this.weight < 0.001 || f.motor.mode !== 'stand') return;
     const k = this.weight * (1 + 0.58 * this.exertion);
-    const breath = Math.sin(this.phase) * k;
+    const breath = Math.sin(this.phase) * k * f.motor.style.breath;
     chest.scale.set(1 + breath * 0.006, 1 + breath * 0.003, 1 + breath * 0.012);
     const head = pose.get('head')!.group;
     if (f.rag.seg.head.attached) {

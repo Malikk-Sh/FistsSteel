@@ -13,6 +13,7 @@ import { ArenaId } from '../render/arenas';
 import { AudioSys } from '../audio/AudioSys';
 import { TouchControls } from '../input/TouchControls';
 import type { InputCommand } from '../input/TwoThumb';
+import type { Movement } from '../ui/Movement';
 import type { Anatomy } from '../ui/Anatomy';
 import { Hud } from '../ui/Hud';
 import type { Settings } from '../save/Save';
@@ -66,6 +67,7 @@ export class Battle {
   private outcomeNotified = false;
   readonly hud: Hud;
   anatomy?: Anatomy;
+  movement?: Movement;
   /** Запись тиков ввода героя для воспроизведения. */
   recording: IntentFrame[] | null = null;
   replay: IntentFrame[] | null = null;
@@ -125,7 +127,8 @@ export class Battle {
   }
 
   private build(): void {
-    this.sim = new Simulation({ arena: { radius: ARENA_RADIUS, curbHeight: 0.5 }, seed: this.cfg.setup.seed });
+    this.sim = new Simulation({ arena: { radius: ARENA_RADIUS, curbHeight: 0.5,
+      surface: this.cfg.arena === 'yard' ? 'sand' : this.cfg.arena === 'foundry' ? 'metal' : 'stone' }, seed: this.cfg.setup.seed });
     this.sim.partialCuts = this.settings.partialCuts;
     this.enc = new Encounter(this.sim, this.cfg.setup);
     this.enc.start();
@@ -291,6 +294,7 @@ export class Battle {
     this.heroIntent();
     this.enc.preTick(DT);
     this.anatomy?.beforeTick();
+    this.movement?.trial.beforeTick(this.enc);
     this.sim.tick();
     const wave = this.enc.waveIndex;
     this.enc.postTick(DT);
@@ -421,7 +425,7 @@ export class Battle {
           this.audio.whoosh(e.heavy, e.speed);
           break;
         case 'step':
-          if (e.fighter === heroId) this.audio.step();
+          if (e.fighter === heroId) this.audio.step(e.intensity, e.surface);
           break;
         case 'pickup':
           this.audio.pickup();
@@ -557,7 +561,7 @@ export class Battle {
       }
     } else if (!this.paused) {
       this.stepped=false;
-      sceneDt = this.clock.advance(realDt*(this.anatomy?.speed ?? 1), left => {
+      sceneDt = this.clock.advance(realDt*(this.anatomy?.speed ?? this.movement?.speed ?? 1), left => {
         this.ticksLeft = left;
         this.tick();
       });
@@ -571,9 +575,10 @@ export class Battle {
       this.anatomy.frame(this.renderer, realDt);
       for (const f of this.sim.fighters) this.renderer.fighterView(f.id)?.inspectBones(this.anatomy.inspecting(f.id), this.anatomy.soft);
     }
+    else if (this.movement) this.movement.camera();
     else this.updateCamera(this.paused ? 0 : realDt);
     this.renderer.render(alpha, sceneDt, this.sim.time);
-    if (this.settings.momentReplay && !this.anatomy && !this.paused && !this.stepMode && !this.outcomeNotified) {
+    if (this.settings.momentReplay && !this.anatomy && !this.movement && !this.paused && !this.stepMode && !this.outcomeNotified) {
       this.moment.capture(this.renderer.renderer.domElement,realDt,this.renderer.quality==='low');
     }
     const fx = this.renderer.wounds;
@@ -581,7 +586,7 @@ export class Battle {
     if (sceneDt>0 && fx.fragments.landed) this.audio.debris(true);
     if (fx.pulsePower && sceneDt > 0) this.audio.flow(fx.pulsePower);
     fx.pulsePower = 0;
-    if (!this.anatomy) {
+    if (!this.anatomy && !this.movement) {
       this.updateHud();
       this.lens.draw(this.clock.now);
       this.updateTutorial(this.paused ? 0 : realDt);

@@ -799,7 +799,7 @@ export class FighterView {
       const excess = shoulder.distanceTo(palm) - sk.armLen - sk.handOffset + 0.003;
       if (excess > 0) shoulder.addScaledVector(_d.subVectors(palm, shoulder).normalize(), Math.min(0.08, excess));
       solveGripArm(shoulder, palm, chest.quaternion, sideSign(side), sk.upperArmLen, sk.foreArmLen, sk.handOffset, gripIK, this.bends[side], dt);
-      const blend = Math.min(this.gripBlend, 0.135 / Math.max(0.001, hand.position.distanceTo(gripIK.end)));
+      const blend = Math.min(this.gripBlend, 0.112 / Math.max(0.001, hand.position.distanceTo(gripIK.end)));
       upper.position.lerp(_a.lerpVectors(shoulder, gripIK.mid, 0.5), blend);
       upper.quaternion.slerp(gripIK.upper, blend);
       lower.position.lerp(_a.lerpVectors(gripIK.mid, gripIK.end, sk.foreArmLen * 0.5 / (sk.foreArmLen + sk.handOffset)), blend);

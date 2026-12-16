@@ -19,7 +19,7 @@ export interface SimContext {
   readonly arena: { radius: number };
   readonly time: number;
   readonly fighters: Fighter[];
-  emitStep(f: Fighter, pos: Vector3): void;
+  emitStep(f: Fighter, side: LimbSide, pos: Vector3, intensity: number, speed: number, yaw: number): void;
   emitHop(f: Fighter): void;
   newArc(f: Fighter): void;
   newFistArc(f: Fighter, hand: LimbSide): void;
@@ -364,6 +364,7 @@ export class Fighter {
       }
     }
     if (this.relaxedFor >= 1.2) {
+      this.rag.tuning.predictFall = 0;
       // No zero impulses or posture servo waking the island. Links still protect the joints.
       for (const id of SEG_IDS) this.rag.seg[id].muscleScale = 0;
       this.rag.applyLimits(dt);
@@ -371,6 +372,7 @@ export class Fighter {
     }
     this.motor.update(dt, t);
     this.arms.update(dt, t);
+    if (this.motor.mode === 'fallen' || this.motor.mode === 'getup') this.motor.recovery.update(this.motor);
     this.holdArms(dt);
     servoItem(this, 'L', dt);
     servoItem(this, 'R', dt);
@@ -381,6 +383,9 @@ export class Fighter {
     const m = this.motor.mode;
     this.rag.tuning.reducedInertia = m === 'getup' || m === 'down' || (m === 'fallen' && !this.arms.kickActive) || this.status !== 'active';
     this.rag.tuning.recovery = m === 'getup' || (m === 'fallen' && !this.arms.kickActive);
+    // A single mobile leg needs more anticipation, but a softer stop during a hop.
+    this.rag.tuning.predictFall = !resting && this.caps.move !== 'crawl' && this.rag.tuning.recovery
+      ? this.caps.move === 'hop' ? 1.4 : 1.23 : 0;
     this.rag.tuning.damping = this.rag.tuning.recovery ? 10 : this.motor.idle.active ? 36 : undefined;
     if (resting || this.headOutcome) {
       const fade = this.headOutcome ? 0 : Math.min(1, (1.2 - this.relaxedFor) / 0.9);
@@ -389,6 +394,7 @@ export class Fighter {
     if (this.partial && (this.partial.until <= t || m !== 'stand' || this.status !== 'active'
         || !this.rag.seg[this.partial.seg].attached)) this.partial = null;
     this.rag.applyMuscles(dt, this.partial?.seg);
+    this.motor.loadFeet(dt);
     for (const s of ['L', 'R'] as LimbSide[]) {
       const it = this.hands[s];
       if (it) it.updateGrip(dt);
