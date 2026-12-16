@@ -34,8 +34,6 @@ export interface HudCallbacks {
   onReset: (() => void) | null;
 }
 
-const ARROW: Record<AttackDir, string> = { center: '•', high: '↑', low: '↓', left: '←', right: '→' };
-
 /** Нарисованный круг стика не выходит за край экрана (центр команды при этом остаётся под пальцем). */
 function clampDraw(v: number, r: number, max: number): number {
   return Math.min(Math.max(v, r), max - r);
@@ -56,7 +54,6 @@ export class Hud {
   private parryBtn: HTMLButtonElement;
   private parryLabel: HTMLElement;
   private resetBtn: HTMLButtonElement | null = null;
-  private hintEl: HTMLElement;
   private injury: SVGSVGElement;
   private injuryRects = new Map<SegId, SVGRectElement>();
   private injuryUntil = 0;
@@ -68,18 +65,12 @@ export class Hud {
   private aimBase: HTMLElement;
   private aimKnob: HTMLElement;
   private aimDir: HTMLElement;
-  private aimCaption: HTMLElement;
-  private range: 'far' | 'near' | 'turn' | null = null;
   private atk: HTMLElement;
   private atkRing: HTMLElement;
-  private atkCaption: HTMLElement;
   private atkArrows: Record<AttackDir, HTMLElement>;
   private edges: HTMLElement[] = [];
   private pickupMode: 'take' | 'drop' | null = null;
   private holdStart = -1;
-  private hintText = '';
-  /** Учебная цель боя (видна с начала). */
-  private goal: HTMLElement;
   private parryKind = '';
   private parryFlashUntil = 0;
   private mirror = false;
@@ -87,8 +78,7 @@ export class Hud {
   constructor(parent: HTMLElement, private cb: HudCallbacks) {
     this.level = h('div', { class: 'level' }, 'Бой 01');
     this.waves = h('div', { class: 'waves hidden' }, '');
-    this.goal = h('div', { class: 'goal hidden' }, '');
-    const top = h('div', { class: 'top' }, this.level, this.waves, this.goal);
+    const top = h('div', { class: 'top' }, this.level, this.waves);
     const pause = button('', 'pause', () => cb.onPause());
     pause.setAttribute('aria-label', 'Пауза');
     pause.append(h('i'), h('i'));
@@ -119,7 +109,6 @@ export class Hud {
       cb.onParry(performance.now());
     });
     this.parryBtn.addEventListener('contextmenu', (e) => e.preventDefault());
-    this.hintEl = h('div', { class: 'hint hidden' });
     this.injury = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     this.injury.setAttribute('viewBox', '0 0 56 92');
     this.injury.setAttribute('class', 'injury');
@@ -136,7 +125,7 @@ export class Hud {
       this.injury.append(r);
       this.injuryRects.set(id, r);
     }
-    this.root = h('div', { class: 'layer', id: 'hud' }, top, pause, this.parryBtn, this.pickupBtn, this.hintEl);
+    this.root = h('div', { class: 'layer', id: 'hud' }, top, pause, this.parryBtn, this.pickupBtn);
     if (cb.onReset) {
       this.resetBtn = button('↺ Обмен', 'reset', () => cb.onReset?.());
       this.resetBtn.setAttribute('aria-label', 'Повторить обмен');
@@ -151,23 +140,21 @@ export class Hud {
     this.stickBase = h('div', { class: 'base' });
     this.stickKnob = h('div', { class: 'knob' });
     this.stick = h('div', { id: 'stick', class: 'idle' }, this.stickBase, this.stickKnob);
-    // зона удара: подсказка направлений и отклик пальца
+    // Отклик на уже введённое направление.
     this.atkArrows = {
-      center: h('b', { class: 'a-center' }, ARROW.center),
-      high: h('b', { class: 'a-high' }, ARROW.high),
-      low: h('b', { class: 'a-low' }, ARROW.low),
-      left: h('b', { class: 'a-left' }, ARROW.left),
-      right: h('b', { class: 'a-right' }, ARROW.right),
+      center: h('b', { class: 'a-center' }),
+      high: h('b', { class: 'a-high' }),
+      low: h('b', { class: 'a-low' }),
+      left: h('b', { class: 'a-left' }),
+      right: h('b', { class: 'a-right' }),
     };
     this.atkRing = h('div', { class: 'ring' }, ...Object.values(this.atkArrows));
-    this.atkCaption = h('div', { class: 'cap' });
-    this.atk = h('div', { id: 'atkzone', class: 'idle' }, this.atkRing, this.atkCaption);
+    this.atk = h('div', { id: 'atkzone', class: 'idle' }, this.atkRing);
     // площадка оружия: встаёт под палец, ход пальца ведёт кисть; стрелка у пальца — скорость хода
     this.aimDir = h('div', { class: 'dir' });
     this.aimBase = h('div', { class: 'base' });
     this.aimKnob = h('div', { class: 'knob' }, this.aimDir);
-    this.aimCaption = h('div', { class: 'cap' });
-    this.aim = h('div', { id: 'aimstick', class: 'idle hidden' }, this.aimBase, this.aimKnob, this.aimCaption);
+    this.aim = h('div', { id: 'aimstick', class: 'idle hidden' }, this.aimBase, this.aimKnob);
     parent.append(this.root, this.stick, this.atk, this.aim);
   }
 
@@ -183,13 +170,6 @@ export class Hud {
     this.root.classList.toggle('mirror', m);
     this.atk.classList.toggle('mirror', m);
     this.aim.classList.toggle('mirror', m);
-  }
-
-  /** Учебная цель боя: видна с начала, отмечается при выполнении. */
-  setGoal(text: string, done = false): void {
-    if (this.goal.textContent !== text) this.goal.textContent = text;
-    this.goal.classList.toggle('hidden', !text);
-    this.goal.classList.toggle('done', done);
   }
 
   setLevel(text: string): void {
@@ -210,21 +190,6 @@ export class Hud {
     if (this.parryKind === kind) return;
     this.parryKind = kind;
     this.parryLabel.textContent = kind === 'parry' ? 'Отбив' : kind === 'shield' ? 'Щит' : 'Блок';
-  }
-
-  highlightParry(on: boolean): void {
-    this.parryBtn.classList.toggle('pulse', on);
-  }
-
-  showHint(text: string): void {
-    if (this.hintText === text) return;
-    this.hintText = text;
-    if (!text) {
-      this.hintEl.classList.add('hidden');
-      return;
-    }
-    this.hintEl.textContent = text;
-    this.hintEl.classList.remove('hidden');
   }
 
   /** Контекстное действие: 'take' — тап, 'drop' — удержание 400 мс. */
@@ -251,7 +216,7 @@ export class Hud {
     }
   }
 
-  update(now: number, stick: StickState, rec: TwoThumb, hero: Fighter | null, enemy: Fighter | null, edgePoints: { x: number; y: number; ang: number }[]): void {
+  update(now: number, stick: StickState, rec: TwoThumb, hero: Fighter | null, edgePoints: { x: number; y: number; ang: number }[]): void {
     const W = window.innerWidth, Hh = window.innerHeight;
     // джойстик
     if (stick.active && rec.moveId !== null) {
@@ -276,23 +241,7 @@ export class Hud {
     // правая зона: стик оружия у вооружённого бойца, жесты — у безоружного
     const stickMode = rec.hasAimPad;
     const analog = rec.rightMode === 'analog';
-    // Подсказка дистанции не влияет на физику. С небольшим запасом на
-    // шаг и дыхание, чтобы кольцо не мигало у границы досягаемости.
-    const weapon = hero?.weaponProfile();
-    if (analog && hero && enemy && weapon && hero.motor.mode === 'stand') {
-      const a = hero.pelvisPos(), b = enemy.pelvisPos(), yaw = hero.motor.heading;
-      const d = hero.distTo(enemy);
-      const forward = ((b.x - a.x) * Math.sin(yaw) + (b.z - a.z) * Math.cos(yaw)) / Math.max(0.01, d);
-      const far = d > weapon.reach + (this.range === 'near' ? 0.48 : 0.36);
-      this.range = far ? 'far' : forward < (this.range === 'turn' ? 0.38 : 0.24) ? 'turn' : 'near';
-    } else this.range = null;
-    this.aim.classList.toggle('near', this.range === 'near');
     this.aim.classList.toggle('level', analog && rec.aim.active && (hero?.arms.levelSweep ?? 0) > 0.8 && Math.abs(rec.aim.dy * rec.aim.mag) < 0.32);
-    const hint = !analog ? 'веди кисть · быстрый ход — удар'
-      : this.range === 'far' ? 'подойди ближе' : this.range === 'turn'
-        ? 'поворот к цели'
-      : '↔ сбоку    ↓ сверху';
-    if (this.aimCaption.textContent !== hint) this.aimCaption.textContent = hint;
     this.aim.classList.toggle('hidden', !stickMode);
     this.atk.classList.toggle('gone', stickMode);
     if (stickMode) {
@@ -331,19 +280,6 @@ export class Hud {
     const a = rec.attackTouch;
     const sword = rec.rightMode === 'sword';
     this.atk.classList.toggle('sword', sword);
-    const arms = hero?.arms;
-    let caption = 'тап — удар · свайп — направление';
-    if (sword) {
-      if (arms?.buffered === 'left' || arms?.buffered === 'right') caption = 'Следом боковой удар';
-      else if (arms?.buffered === 'center') caption = 'Следом рубящий удар';
-      else if (arms && now - arms.lastRejectedAt < 0.22) caption = 'Рано для удара';
-      else if (arms && (arms.wState === 'strike' || arms.wState === 'prep' || arms.wState === 'side')) {
-        caption = arms.attackDir === 'center' ? 'Рубящий удар' : arms.attackDir === 'left' || arms.attackDir === 'right' ? 'Боковой удар' : 'Удар';
-      } else if (arms?.wState === 'recover' || arms?.wState === 'parried') caption = 'Возврат в стойку';
-      else if (rec.armed) caption = 'Замах · проведи вниз';
-      else caption = '↑ замах · ↓ рубящий · ↔ боковой';
-    }
-    if (this.atkCaption.textContent !== caption) this.atkCaption.textContent = caption;
     const flash = !sword && rec.lastAttack && performance.now() - rec.lastAttack.t < 260 ? rec.lastAttack.dir : null;
     if (a) {
       this.atk.classList.remove('idle');
@@ -383,7 +319,6 @@ export class Hud {
         }
       }
     }
-    void enemy;
     // краевые индикаторы внекадровой угрозы
     for (let i = 0; i < this.edges.length; i++) {
       const e = this.edges[i];

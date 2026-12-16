@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 504 110">
+  <title>FistsSteel</title>
+  <defs>
+    <path id="S" d="M0 10 10 0H44V28L27 32V16H18V38L44 52V86L34 96H0V68L17 64V80H26V59L0 45Z"/>
+    <path id="T" d="M0 0H48L46 20 33 16V96H15V16L2 20Z"/>
+    <path id="E" d="M0 0H42V19L18 16V40H36L33 56H18V80L42 77V96H0Z"/>
+    <filter id="grain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency=".41 .25" numOctaves="3" seed="12"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  5 0 0 0 -3"/>
+    </filter>
+  </defs>
+  <g transform="translate(11 4) skewX(-5)">
+    <g fill="#ffeac5">
+      <path d="M0 0H48L46 20 19 16V43L38 41 36 58H19V97L0 105Z"/>
+      <path d="M53 0H72V96H53Z"/>
+      <use href="#S" x="79"/><use href="#T" x="127"/><use href="#S" x="179"/>
+    </g>
+    <g fill="#ef4721">
+      <use href="#S" x="237"/><use href="#T" x="285"/>
+      <use href="#E" x="338"/><use href="#E" x="386"/>
+      <path d="M434 0H453V79L483 75V104L434 96Z"/>
+    </g>
+    <path fill="#10191c" d="M0 67 15 57 0 71ZM61 0l-2 17 6-17ZM103 46l44-23-33 21ZM176 85l32-25-32 19ZM235 72l44-31-45 26ZM297 92l8-21-3 21ZM381 69l32-19-33 15ZM443 22l16-12v3Z"/>
+  </g>
+  <path filter="url(#grain)" d="M0 0H504V110H0Z"/>
+</svg>

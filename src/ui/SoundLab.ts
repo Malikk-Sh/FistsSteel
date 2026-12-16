@@ -113,10 +113,10 @@ export class SoundLab {
       '   ·   Резерв ' +
       s.fallbacks;
     this.file.textContent = !this.audio.ready
-      ? 'Проверьте звук и громкость в настройках'
+      ? 'Звук отключён'
       : this.synth
-        ? 'Синтез · переключитесь на записи для сравнения'
-        : s.lastFile || 'Выберите звук. Переключатель повторит его в другом режиме.';
+        ? 'Синтез'
+        : s.lastFile || 'Записи';
   }
 
   private play(id: Example) {

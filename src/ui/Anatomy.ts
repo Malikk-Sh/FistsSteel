@@ -125,11 +125,11 @@ export class Anatomy {
       const [k,name,id] = examples[demo.selectedIndex], s=this.b.goreSettings;
       if (!s.hitMarks || ((!s.detailed || s.gore<2) && !['mark','spots','soak','pool'].includes(k))
           || (['loop','organs'].includes(k) && !s.organs) || (k==='pool' && !s.arenaBlood)) {
-        this.info.textContent='Включите эффект в разделе «Жестокость»';
+        this.info.textContent='Эффект отключён';
         return;
       }
       if (k==='partial' && !s.partialCuts) {
-        this.info.textContent='Включите частичные отсечения в настройках';
+        this.info.textContent='Частичные отсечения отключены';
         return;
       }
       this.b.restart();
@@ -199,7 +199,6 @@ export class Anatomy {
     this.yaw = this.fighter.motor.heading + (blade ? 1.32 : overview ? 0.77 : side);
     this.elevation = overview ? 0.22 : 0.12;
     this.distance = overview ? 3.65 : blade ? 2.78 : this.part === 'head' ? 0.64 : this.part === 'chest' ? 1.11 : 1.08;
-    this.info.textContent = 'Поворот пальцем · Зум двумя';
   }
 
   private zoom(k: number) {

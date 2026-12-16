@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 136">
+  <title>Длинный меч</title>
+  <g transform="translate(4 68)">
+    <path fill="#b58749" d="M0 0 12-17H30L39-10H207V10H39L30 17H12Z"/>
+    <path fill="#5f3c27" d="M0 0H208V10H39L30 17H12Z"/>
+    <path fill="#eac282" d="M6 0 15-12H26L34 0 24 12H16Z"/>
+    <path fill="#8b4e29" d="M11 0 19-9 27 0 19 9Z"/>
+    <path fill="#45281d" d="M45-13H190V13H45Z"/>
+    <path stroke="#a26738" stroke-width="5" d="M45 13l9-26m3 26 9-26m3 26 9-26m3 26 9-26m3 26 9-26m3 26 9-26m3 26 9-26m3 26 9-26m3 26 9-26m3 26 9-26m3 26 9-26m3 26 9-26"/>
+    <path fill="#eedfbc" d="M204-24 748-12 850 0 748 12 204 24Z"/>
+    <path fill="#889193" d="M204-19 735-10 850 0 745 9 204 20Z"/>
+    <path fill="#4a5961" d="M204 0H850L745 9 204 20Z"/>
+    <path fill="#303941" d="M208-7 600 0 208 7Z"/>
+    <path fill="#b87936" d="M189-17 169-62 173-66 207-29 224 0 207 29 173 66 169 62 189 17 185 0Z"/>
+    <path fill="#f3cb83" d="M189-17 169-62 199-24 209 0 199 24 169 62 189 17 185 0Z"/>
+    <path fill="#693b25" stroke="#e0ad5f" stroke-width="3" d="M188 0 204-17 224 0 204 17Z"/>
+    <path fill="#d64a22" d="M196 0 204-11 213 0 204 10Z"/>
+  </g>
+</svg>
