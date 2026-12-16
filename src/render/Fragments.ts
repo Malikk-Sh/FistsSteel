@@ -37,6 +37,7 @@ export class Fragments {
     this.mesh.instanceColor!.needsUpdate = true;
   }
 
+  readonly landing = new T.Vector3();
   landed = false;
   update(dt: number) {
     this.landed = false;
@@ -51,6 +52,7 @@ export class Fragments {
       if (f.p.y < f.size * 0.66) {
         f.p.y = f.size * 0.66;
         this.landed = true;
+        this.landing.copy(f.p);
         f.moving = false;
       }
       f.tilt += dt * 8;

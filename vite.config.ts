@@ -1,7 +1,15 @@
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
   base: './',
+  plugins: [{
+    name: 'audio-credits',
+    apply: 'build',
+    generateBundle() {
+      this.emitFile({ type:'asset', fileName:'AUDIO_CREDITS.md', source:readFileSync('AUDIO_CREDITS.md','utf8') });
+    },
+  }],
   build: {
     target: 'es2022',
     outDir: 'dist',

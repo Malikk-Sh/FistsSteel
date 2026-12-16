@@ -66,7 +66,7 @@ export interface MarkData {
 
 export class FighterView {
   readonly fighter: Fighter;
-  private readonly idleMotion: IdleMotion;
+  readonly idleMotion: IdleMotion;
   readonly root = new THREE.Group();
   readonly segs = new Map<SegId, SegView>();
   readonly shadowBlob: THREE.Mesh;

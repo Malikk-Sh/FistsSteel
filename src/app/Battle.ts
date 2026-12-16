@@ -72,7 +72,12 @@ export class Battle {
   recording: IntentFrame[] | null = null;
   replay: IntentFrame[] | null = null;
   private replayIndex = 0;
-  stepMode = false;
+  private stepping = false;
+  get stepMode() { return this.stepping; }
+  set stepMode(value: boolean) {
+    if (value && !this.stepping) this.audio.stopEffects();
+    this.stepping = value;
+  }
   private stepRequests = 0;
   private anatomySteps = 0;
   private stepped = false;
@@ -136,6 +141,7 @@ export class Battle {
     this.syncAttackMode();
     this.renderer.setArena(this.cfg.arena, ARENA_RADIUS);
     this.renderer.attach(this.sim);
+    this.audio.enter(this.cfg.arena,this.sim.fighters);
     this.renderer.heroId = this.enc.hero.id;
     this.renderer.rig.snap(this.enc.hero.pelvisPos());
     this.updateCamera(0, true);
@@ -302,6 +308,7 @@ export class Battle {
       this.contactHold = this.focus = null;
       this.clock.cancel();
       this.landings.reset();
+      this.audio.roster(this.sim.fighters);
     }
     this.handleEvents(this.sim.events);
     const req = this.sim.combat.hitstopRequest;
@@ -309,7 +316,7 @@ export class Battle {
     if (req > 0 && !this.stepMode) this.applyHitstop(req);
     for (const f of this.sim.fighters) {
       if (this.landings.touch(f, this.renderer.wounds.wet) && this.settings.hitMarks) {
-        this.audio.splash();
+        if (this.settings.arenaBlood) this.audio.play('splash',{pos:this.landings.point});
         if (this.landings.point) this.renderer.wounds.landing(this.landings.point);
       }
     }
@@ -356,10 +363,10 @@ export class Battle {
         const strength = main.fatal && this.enc.outcome ? 1 : 0.62;
         this.focus = { at: followUp ? this.focus!.at : this.clock.now, by: e.by, direction: (e.type==='hit'?e.pass:e.dir).clone().normalize(), id: e.fighter, seg: e.seg, point: e.pos.clone(), local, strength };
       }
-      if (sever) this.audio.sever();
-      if (this.settings.hitMarks) this.audio.injury(main, !!this.renderer.fighterView(e.fighter)?.exposed(e.seg));
       if (main.fatal && (e.fighter === heroId || e.by === heroId)) this.vibrate(e.fighter === heroId ? 98 : 78);
     }
+    this.audio.events(events,main,this.renderer.wounds.wet,
+      !!main && !!this.renderer.fighterView(main.contact.fighter)?.exposed(main.contact.seg));
     for (const e of events) {
       if (!main && e.type === 'hit' && e.heavy) {
         this.contactHold = { fighter: e.fighter, pos: e.pos.clone(), until: this.sim.time + 1.3, piece: null };
@@ -368,14 +375,11 @@ export class Battle {
         case 'clash': {
           const mine = e.attacker === heroId || e.defender === heroId;
           if (e.kind === 'parry') {
-            this.audio.parry(e.intensity);
             if (e.defender === heroId) this.parrySeen = true;
             if (mine) this.vibrate(28);
           } else if (e.kind === 'block') {
-            this.audio.shield(e.intensity, e.heavy);
             if (mine) this.vibrate(14);
           } else {
-            this.audio.clang(e.intensity, e.heavy);
             if (mine && e.intensity > 0.5) this.vibrate(12);
           }
           break;
@@ -395,13 +399,6 @@ export class Battle {
             if (e.fighter === heroId) this.hud.injure(e.seg, this.sim.time);
             break;
           }
-          if (e.torsoImpact) this.audio.torsoImpact(e.torsoImpact);
-          if (e.cut) {
-            if (e.armored) this.audio.armorHit(e.intensity * (e.cut === 'mark' ? 0.55 : 1), e.cut === 'deep');
-            else if (e.cut === 'mark') this.audio.slice(e.intensity);
-            else this.audio.chop(e.intensity, solidCut || !!e.torsoImpact);
-          } else if (e.source === 'weapon') this.audio.hammer(e.intensity, e.armored);
-          else this.audio.punch(e.intensity);
           if (e.fighter === heroId) {
             this.hud.injure(e.seg, this.sim.time);
             this.vibrate(e.cut === 'mark' ? 10 : e.heavy ? 45 : 25);
@@ -414,27 +411,6 @@ export class Battle {
             this.hud.injure(e.seg, this.sim.time);
             this.vibrate(70);
           } else if (e.by === heroId) this.vibrate(30);
-          break;
-        case 'disarm':
-          if (!main || main.contact.fighter !== e.fighter) this.audio.gripLoss();
-          break;
-        case 'itemFloor':
-          this.audio.itemFloor(e.intensity, e.kind === 'hammer' || e.kind === 'round_shield');
-          break;
-        case 'swing':
-          this.audio.whoosh(e.heavy, e.speed);
-          break;
-        case 'step':
-          if (e.fighter === heroId) this.audio.step(e.intensity, e.surface);
-          break;
-        case 'pickup':
-          this.audio.pickup();
-          break;
-        case 'fall':
-          this.audio.fall();
-          break;
-        case 'status':
-          if (!main && e.status !== 'active') this.audio.fall();
           break;
         default:
           break;
@@ -540,7 +516,12 @@ export class Battle {
 
   /** Кадр: realDt — реальное время кадра. */
   frame(realDt: number): void {
-    if (this.moment.playing) { this.moment.advance(realDt); return; }
+    if (this.moment.playing) {
+      if (this.audio.mixer?.active.size) this.audio.stopEffects();
+      this.moment.advance(realDt);
+      return;
+    }
+    this.audio.listen(this.renderer.rig.camera,realDt);
     const t0 = performance.now();
     if (realDt > 0.25) {
       realDt = DT;
@@ -582,9 +563,15 @@ export class Battle {
       this.moment.capture(this.renderer.renderer.domElement,realDt,this.renderer.quality==='low');
     }
     const fx = this.renderer.wounds;
-    if (sceneDt>0 && fx.dripSound) this.audio.debris(false);
-    if (sceneDt>0 && fx.fragments.landed) this.audio.debris(true);
-    if (fx.pulsePower && sceneDt > 0) this.audio.flow(fx.pulsePower);
+    if (!this.paused && sceneDt>0) {
+      if (!this.stepMode) this.audio.frame(realDt);
+      for (const f of this.sim.fighters) this.audio.breathe(f,this.renderer.fighterView(f.id)?.idleMotion);
+      if (this.settings.hitMarks && this.settings.gore) {
+        if (fx.dripSound && this.settings.arenaBlood) this.audio.play('drop',{pos:fx.dripPos});
+        if (fx.fragments.landed && this.settings.detailed) this.audio.play('chips',{pos:fx.fragments.landing});
+        if (fx.pulsePower) this.audio.play('flow',{pos:fx.pulsePos,power:fx.pulsePower,gain:Math.min(1,fx.pulsePower)});
+      }
+    }
     fx.pulsePower = 0;
     if (!this.anatomy && !this.movement) {
       this.updateHud();
@@ -595,8 +582,8 @@ export class Battle {
       this.outcomeNotified = true;
       this.lens.clear();
       this.input.cancelAll();
-      if (this.enc.outcome === 'victory') this.audio.victory();
-      else this.audio.defeat();
+      if (this.enc.outcome === 'victory') this.audio.accent('victory');
+      else this.audio.accent('defeat');
       this.hooks.onOutcome(this);
     }
     this.frameTimes.push(performance.now() - t0);
@@ -695,7 +682,7 @@ export class Battle {
   }
 
   dispose(): void {
-    this.audio.stopEffects();
+    this.audio.enter('menu');
     this.renderer.detach();
     this.sim.dispose();
     this.hud.dispose();

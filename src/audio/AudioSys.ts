@@ -1,386 +1,241 @@
+import type { Vector3, Camera } from 'three';
+import type { Settings } from '../save/Save';
+import { DEFAULT_SETTINGS } from '../save/Save';
+import type { ArenaId } from '../render/arenas';
 import type { Impact } from '../app/Impact';
+import type { Fighter } from '../sim/fighter/Fighter';
+import type { SimEvent } from '../sim/Simulation';
+import type { IdleMotion } from '../render/IdleMotion';
+import { AudioBank, type BankScene, type Range } from './AudioBank';
+import { AudioMixer, type Route } from './AudioMixer';
+import { AudioRandom, clips, type Cue } from './AudioManifest';
+import { LegacySynth } from './LegacySynth';
+import { FighterAudio } from './FighterAudio';
+import { ArenaAudio } from './ArenaAudio';
+import { contacts } from './CombatAudio';
 
-/** Синтез звуков через Web Audio API — все звуки собственные, без внешних файлов. */
+export interface Play {
+  actor?: number;
+  pos?: Vector3;
+  gain?: number;
+  pan?: number;
+  rate?: number;
+  priority?: number;
+  group?: string;
+  side?: string;
+  range?: Range;
+  power?: number;
+  heavy?: boolean;
+  impact?: Impact;
+  synth?: boolean;
+}
+
 export class AudioSys {
-  private ctx: AudioContext | null = null;
-  private master: GainNode | null = null;
-  private air: GainNode | null = null;
-  private noise: AudioBuffer | null = null;
-  private active = new Set<AudioScheduledSourceNode>();
-  private sound = true;
-  get enabled() { return this.sound; }
-  set enabled(on: boolean) {
-    if (!on && this.sound) this.stopEffects();
-    this.sound = on;
-  }
+  private ctx?: AudioContext;
+  private synth?: LegacySynth;
+  private cfg: Settings = DEFAULT_SETTINGS;
+  private scene: BankScene = 'menu';
+  private arena = new ArenaAudio();
+  private actors = new Map<number, FighterAudio>();
+  private last = new Map<string, number>();
+  private enabled = true;
+  private recordings = true;
+  private fallbacks = 0;
+  private samples = 0;
+  private lastFile = '';
+  private hidden = false;
+  readonly rng = new AudioRandom();
+  bank?: AudioBank;
+  mixer?: AudioMixer;
 
-  stopEffects() {
-    for (const voice of this.active) voice.stop();
-    this.active.clear();
-    this.lastPlay.clear();
+  get now() {
+    return this.ctx?.currentTime ?? 0;
   }
-
-  private track(voice: AudioScheduledSourceNode) {
-    this.active.add(voice);
-    voice.onended = () => {
-      this.active.delete(voice);
-      voice.disconnect();
+  get ready() {
+    return this.enabled && !this.hidden && this.cfg.volume > 0 && this.ctx?.state === 'running';
+  }
+  get recorded() {
+    return this.recordings;
+  }
+  get stats() {
+    return {
+      ...this.bank?.stats,
+      sources: this.mixer?.active.size ?? 0,
+      peak: this.mixer?.peak ?? 0,
+      limit: this.mixer?.limit ?? 24,
+      fallbacks: this.fallbacks,
+      samples: this.samples,
+      lastFile: this.lastFile,
+      dropped: this.mixer?.dropped ?? 0,
+      stolen: this.mixer?.stolen ?? 0,
+      state: this.ctx?.state ?? 'locked',
     };
   }
 
-  volume = 0.8;
-  private lastPlay = new Map<string, number>();
+  configure(s: Settings) {
+    if (!s.sound || !s.volume || this.recordings !== s.recordings) this.stopEffects();
+    this.cfg = s;
+    this.enabled = s.sound;
+    this.recordings = s.recordings;
+    this.mixer?.configure(s);
+    if (s.sound) {
+      this.resume();
+      this.preload();
+    }
+  }
 
-  /** Вызывать из обработчика пользовательского жеста. */
-  unlock(): void {
-    try {
-      if (!this.ctx) {
-        const AC = (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext);
-        if (!AC) return;
+  /** Only a user gesture can construct the shared context. A rejected resume can be retried. */
+  unlock() {
+    if (!this.ctx) {
+      const AC =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return;
+      try {
         this.ctx = new AC();
-        this.master = this.ctx.createGain();
-        this.master.gain.value = this.volume;
-        this.air = this.ctx.createGain();
-        this.air.connect(this.master);
-        const comp = this.ctx.createDynamicsCompressor();
-        comp.threshold.value = -14;
-        comp.ratio.value = 4;
-        this.master.connect(comp);
-        comp.connect(this.ctx.destination);
-        const len = this.ctx.sampleRate;
-        this.noise = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-        const d = this.noise.getChannelData(0);
-        let s = 12345;
-        for (let i = 0; i < len; i++) {
-          s = (s * 1103515245 + 12345) & 0x7fffffff;
-          d[i] = (s / 0x7fffffff) * 2 - 1;
-        }
+        this.mixer = new AudioMixer(this.ctx);
+        this.mixer.configure(this.cfg);
+        this.bank = new AudioBank(this.ctx);
+        this.synth = new LegacySynth(this.mixer, this.rng);
+      } catch {
+        void this.ctx?.close().catch(() => {});
+        this.ctx = undefined;
+        return;
       }
-      if (this.ctx.state === 'suspended') void this.ctx.resume();
-    } catch {
-      this.ctx = null;
     }
+    this.resume();
+    this.preload();
   }
 
-  suspend(): void {
-    if (this.ctx && this.ctx.state === 'running') void this.ctx.suspend();
+  suspend() {
+    this.hidden = true;
+    this.stopEffects();
+    if (this.ctx?.state === 'running') void this.ctx.suspend().catch(() => {});
   }
-  resume(): void {
-    if (this.ctx && this.ctx.state === 'suspended' && this.enabled) void this.ctx.resume();
+  resume() {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    this.hidden = false;
+    if (this.ctx && this.ctx.state !== 'running' && this.enabled) void this.ctx.resume().catch(() => {});
   }
 
-  setVolume(v: number): void {
-    this.volume = v;
-    if (this.master) this.master.gain.value = v;
+  private preload() {
+    if (this.enabled && (this.recordings || this.scene === 'lab')) this.bank?.prepare(this.scene);
   }
 
-  private ok(key: string, minGap: number, contact = false): boolean {
-    if (!this.enabled || this.volume <= 0 || !this.ctx || !this.master || this.ctx.state !== 'running') return false;
-    const now = this.ctx.currentTime;
-    const last = this.lastPlay.get(key) ?? -1;
-    if (now - last < minGap) return false;
-    this.lastPlay.set(key, now);
-    // На контакте приглушаем только свист. События пика и удара могут прийти в любом порядке.
-    if (contact && this.air) {
-      const gain = this.air.gain;
-      gain.cancelScheduledValues(now);
-      gain.setTargetAtTime(0.22, now, 0.003);
-      gain.setTargetAtTime(1, now + 0.06, 0.021);
+  enter(scene: BankScene, fighters: readonly Fighter[] = []) {
+    this.stopEffects(true);
+    this.scene = scene;
+    this.actors.clear();
+    this.arena.reset();
+    this.mixer?.spatial.reset();
+    this.roster(fighters);
+    this.preload();
+  }
+
+  roster(fighters: readonly Fighter[]) {
+    for (const [id, a] of this.actors)
+      if (!fighters.includes(a.f)) {
+        this.mixer?.stopGroup(a.group);
+        this.actors.delete(id);
+      }
+    for (const f of fighters) if (!this.actors.has(f.id)) this.actors.set(f.id, new FighterAudio(f));
+  }
+
+  stopEffects(fadeRoom = false) {
+    this.mixer?.clear(fadeRoom);
+    this.last.clear();
+    this.bank?.clearHistory();
+    this.synth?.clear();
+    this.arena.reset();
+  }
+
+  play(id: Cue, p: Play = {}): boolean {
+    const mixer = this.mixer,
+      ctx = this.ctx;
+    if (!mixer || !ctx || !this.ready) return false;
+    const c = clips[id],
+      t = ctx.currentTime,
+      actor = p.actor ?? -1;
+    if (!this.cfg.mix[c.channel] || p.gain === 0) return false;
+    const key = actor + '/' + id + '/' + (p.side ?? '');
+    if (t - (this.last.get(key) ?? -5) < c.gap) return false;
+    const sampleMode = !(p.synth ?? !this.recordings);
+    const sample = sampleMode && this.bank?.pick(id, actor, this.rng.next(), p.range);
+    const route: Route = {
+      channel: c.channel,
+      priority: p.priority ?? c.priority,
+      gain: (p.gain ?? 1) * (0.93 + this.rng.next() * 0.14),
+      pos: p.pos,
+      pan: p.pan,
+      group: p.group,
+      loop: c.loop,
+      air: id === 'swing',
+    };
+    if (c.priority === 5) mixer.duckSwing();
+    if (sample) {
+      const node = ctx.createBufferSource();
+      node.buffer = sample.buffer;
+      node.loop = !!c.loop;
+      if (c.loop && sample.buffer.duration > 31.01) {
+        // Some decoders keep the MP3 encoder delay and last padded frame.
+        node.loopStart = Math.min(1105 / 44100, sample.buffer.duration - 31);
+        node.loopEnd = node.loopStart + 31;
+      }
+      const slow = t < mixer.slowUntil && (c.channel === 'combat' || c.channel === 'injury');
+      node.playbackRate.value =
+        (c.rate[0] + this.rng.next() * (c.rate[1] - c.rate[0])) * (p.rate ?? 1) * (slow ? 0.88 : 1);
+      route.gain *= c.gain;
+      if (!mixer.route(node, route)) return false;
+      node.start();
+      this.samples++;
+      this.lastFile = sample.file;
+    } else {
+      if (sampleMode) this.fallbacks++;
+      if (c.loop) route.gain *= 0.14;
+      this.synth!.play(id, route, key, p.power, p.heavy, p.impact);
     }
+    this.last.set(key, t);
     return true;
   }
 
-  private env(g: GainNode, t: number, peak: number, attack: number, decay: number): void {
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(Math.max(peak, 0.0002), t + attack);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + attack + decay);
-  }
-
-  private noiseBurst(t: number, dur: number, type: BiquadFilterType, freq: number, q: number, peak: number, sweepTo?: number, bus = this.master!): void {
-    const ctx = this.ctx!;
-    if (this.active.size >= 24) return;
-    const src = ctx.createBufferSource();
-    this.track(src);
-    src.buffer = this.noise;
-    src.playbackRate.value = 0.8 + Math.random() * 0.4;
-    const f = ctx.createBiquadFilter();
-    f.type = type;
-    f.frequency.setValueAtTime(freq, t);
-    if (sweepTo) f.frequency.exponentialRampToValueAtTime(sweepTo, t + dur);
-    f.Q.value = q;
-    const g = ctx.createGain();
-    this.env(g, t, peak, Math.min(0.01, dur * 0.2), dur);
-    src.connect(f).connect(g).connect(bus);
-    src.start(t, Math.random() * 0.5, dur + 0.05);
-  }
-
-  private tone(t: number, freq: number, dur: number, peak: number, type: OscillatorType = 'sine', toFreq?: number, attack = 0.003): void {
-    const ctx = this.ctx!;
-    if (this.active.size >= 24) return;
-    const o = ctx.createOscillator();
-    this.track(o);
-    o.type = type;
-    o.frequency.setValueAtTime(freq, t);
-    if (toFreq) o.frequency.exponentialRampToValueAtTime(toFreq, t + dur);
-    const g = ctx.createGain();
-    this.env(g, t, peak, attack, dur);
-    o.connect(g).connect(this.master!);
-    o.start(t);
-    o.stop(t + dur + attack + 0.05);
-  }
-
-  /** Металл по металлу: короткий звон и небольшой отскок; с молотом — ниже и глуше. */
-  clang(intensity: number, heavy = false): void {
-    if (!this.ok('clang', 0.05, true)) return;
-    const t = this.ctx!.currentTime;
-    const f0 = (heavy ? 470 : 620) * (0.92 + Math.random() * 0.16);
-    const k = Math.min(1, 0.3 + intensity * 0.5);
-    const dur = heavy ? 0.42 : 0.3;
-    for (const [m, a] of [[1, 0.5], [2.76, 0.3], [5.4, 0.18], [8.93, 0.1]] as [number, number][]) {
-      this.tone(t, f0 * m, dur * (1.2 - m * 0.06), a * k * 0.4, 'sine');
-    }
-    this.noiseBurst(t, 0.03, 'highpass', 3000, 0.7, 0.5 * k);
-    if (heavy) this.tone(t, 110, 0.18, 0.4 * k, 'sine', 70);
-  }
-
-  /** Точный отбив: чистый звон с коротким взлётом — отличается от обычного столкновения. */
-  parry(intensity: number): void {
-    if (!this.ok('parry', 0.06, true)) return;
-    const t = this.ctx!.currentTime;
-    const f0 = 860 * (0.96 + Math.random() * 0.08);
-    const k = Math.min(1, 0.5 + intensity * 0.4);
-    for (const [m, a] of [[1, 0.55], [2.76, 0.32], [5.4, 0.2], [8.93, 0.12]] as [number, number][]) {
-      this.tone(t, f0 * m, 0.95 * (1.2 - m * 0.06), a * k * 0.55, 'sine');
-    }
-    this.tone(t, 1300, 0.12, 0.18 * k, 'triangle', 2400);
-    this.noiseBurst(t, 0.04, 'highpass', 4200, 0.8, 0.6 * k);
-  }
-
-  /** Удар по щиту: глухой щелчок дерева с окантовкой; молот — с низким толчком. */
-  shield(intensity: number, heavy = false): void {
-    if (!this.ok('shield', 0.05, true)) return;
-    const t = this.ctx!.currentTime;
-    const k = Math.min(1, 0.4 + intensity * 0.5);
-    this.noiseBurst(t, 0.12, 'lowpass', 900, 1, 0.8 * k);
-    this.tone(t, 130, 0.16, 0.6 * k, 'sine', 80);
-    this.tone(t, 420, 0.06, 0.25 * k, 'triangle');
-    if (heavy) this.tone(t, 70, 0.3, 0.7 * k, 'sine', 40);
-  }
-
-  /** Молот: низкий удар; по броне — с глухим металлическим отзвуком. */
-  hammer(intensity: number, armored = false): void {
-    if (!this.ok('hammer', 0.06, true)) return;
-    const t = this.ctx!.currentTime;
-    const k = Math.min(1, 0.5 + intensity * 0.5);
-    this.tone(t, 95, 0.38, 0.9 * k, 'sine', 36);
-    this.tone(t, 190, 0.25, 0.25 * k, 'triangle', 74);
-    this.noiseBurst(t, 0.2, 'lowpass', 480, 0.8, 0.9 * k);
-    if (armored) {
-      this.tone(t, 240, 0.35, 0.3 * k, 'sine', 200);
-      this.tone(t, 610, 0.22, 0.12 * k, 'sine');
-    }
-  }
-
-  /** Клинок по броне: царапина — короткий скрежет, вмятина — металлический лязг с глухим толчком. */
-  armorHit(intensity: number, dent = false): void {
-    if (!this.ok('armor', 0.05, true)) return;
-    const t = this.ctx!.currentTime;
-    const k = Math.min(1, 0.35 + intensity * 0.5);
-    const f0 = 380 * (0.94 + Math.random() * 0.12);
-    for (const [m, a] of [[1, 0.5], [2.4, 0.3], [4.1, 0.16]] as [number, number][]) this.tone(t, f0 * m, dent ? 0.26 : 0.14, a * k * 0.45, 'sine');
-    this.noiseBurst(t, dent ? 0.05 : 0.08, 'bandpass', dent ? 2600 : 4200, 1.2, 0.6 * k, dent ? undefined : 2400);
-    if (dent) this.tone(t, 130, 0.12, 0.35 * k, 'sine', 80);
-  }
-
-  /** Поверхностный след: короткий светлый шорох кромки, без удара. */
-  slice(intensity: number): void {
-    if (!this.ok('slice', 0.04)) return;
-    const t = this.ctx!.currentTime;
-    const k = Math.min(1, 0.25 + intensity * 0.6);
-    this.noiseBurst(t, 0.06, 'highpass', 3600, 0.9, 0.42 * k, 6200);
-  }
-
-  /** Глубокий проруб: тяжёлый рубящий удар — плотный шум с низким толчком. */
-  chop(intensity: number, heavy = false): void {
-    if (!this.ok('chop', 0.04, true)) return;
-    const t = this.ctx!.currentTime;
-    const k = Math.min(1, 0.45 + intensity * 0.45);
-    this.noiseBurst(t, 0.12, 'bandpass', 1800, 1.1, 0.8 * k, 600);
-    // Середина сохраняет ощущение веса на динамике, который плохо передаёт бас.
-    this.tone(t, heavy ? 230 : 285, heavy ? 0.2 : 0.14, (heavy ? 0.26 : 0.18) * k, 'triangle', heavy ? 92 : 145);
-    this.tone(t, heavy ? 87 : 105, heavy ? 0.17 : 0.13, (heavy ? 0.75 : 0.65) * k, 'sine', heavy ? 42 : 55);
-  }
-
-  /** За щелчком кромки с небольшим запаздыванием слышен отклик корпуса. */
-  torsoImpact(power: number): void {
-    if (!this.ok('torso', 0.075)) return;
-    const t = this.ctx!.currentTime;
-    this.noiseBurst(t, 0.065, 'lowpass', 750, 0.8, 0.5 * power);
-    this.tone(t + 0.009, 330, 0.185, 0.27 * power, 'triangle', 135);
-  }
-
-  /** Совместимость: рубящий контакт без классификации. */
-  cut(intensity: number): void {
-    this.chop(intensity);
-  }
-
-  /** Отделение: резкий сквозной «вжик» с длинным хвостом и глухим толчком падающей части. */
-  sever(): void {
-    if (!this.ok('sever', 0.05, true)) return;
-    const t = this.ctx!.currentTime;
-    this.noiseBurst(t, 0.05, 'highpass', 4800, 0.8, 0.55, 2600);
-    this.noiseBurst(t + 0.015, 0.22, 'bandpass', 1500, 1.0, 0.85, 420);
-    this.tone(t + 0.01, 78, 0.3, 0.75, 'sine', 38);
-  }
-
-  /** Один набор слоёв на самый сильный контакт. Варианты меняют и высоту, и ритм. */
-  injury({ contact: e, fatal }: Impact, exposed: boolean) {
-    if (!this.ok('injury', 0.075, true)) return;
-    const t = this.ctx!.currentTime;
-    const pitch = 0.86 + Math.random() * 0.29;
-    const gap = 0.019 + Math.random() * 0.018;
-    const sever = e.type === 'sever';
-    const k = Math.min(1, e.intensity) * (sever || fatal ? 1 : 0.72);
-    const fabric = e.seg!=='head' && !e.seg.startsWith('hand');
-    if (fabric) {
-      this.noiseBurst(t,0.077*pitch,'highpass',3800*pitch,1.3,0.19*k*pitch,1900);
-      this.noiseBurst(t+gap,0.093*pitch,'bandpass',2240*pitch,1.1,0.26*k,660);
-    }
-    // Влажный удар, короткое всасывание и отдельные капли.
-    this.noiseBurst(t, 0.145*pitch, 'bandpass', 990 * pitch, 1.8, 0.53 * k, 260);
-    this.tone(t + gap, 470 * pitch, 0.078, 0.14 * k, 'sine', 105);
-    this.noiseBurst(t + gap * 2, 0.098, 'lowpass', 1780 * pitch, 1.4, 0.36 * k, 670);
-    if (sever || exposed || e.seg === 'head' || e.seg === 'chest') {
-      // Кость даёт один плотный щелчок, рёбра — серию более тонких.
-      const ribs = e.seg === 'chest';
-      const count = ribs ? 2 + Math.floor(Math.random() * 2) : 1;
-      for (let i = 0; i < count; i++) {
-        const at = t + 0.012 + gap * i;
-        this.noiseBurst(at, 0.036*pitch, 'bandpass', (ribs ? 3450 : 2400) * pitch, 1.55, 0.59 * k, 1050);
-        this.tone(at, (ribs ? 710 : 430) * pitch * (1 - 0.1 * i), 0.05, 0.22 * k, 'triangle', 165);
-      }
-    }
-    if (e.seg === 'lumbar' || (sever && e.crown && e.intensity >= 1.12)) {
-      const at = t + gap * 5;
-      this.tone(at, 178 * pitch, 0.22, 0.31, 'sine', 47);
-      this.noiseBurst(at, 0.26, 'bandpass', 360 * pitch, 1.3, 0.58, 1220);
-      this.tone(at + 0.12, 270 * pitch, 0.14, 0.16, 'sine', 93);
-    }
-    if ((fatal || (e.seg === 'chest' && e.intensity >= 0.95)) && this.ok('breath', 1.2)) {
-      const at = t + 0.09 + gap;
-      this.noiseBurst(at, 0.38, 'bandpass', 685 * pitch, 2.8, 0.32, 335);
-      for (let i = 0; i < 3; i++) {
-        this.tone(at + i * (0.036 + gap), pitch * (142 - i * 18), 0.135, 0.091 - i * 0.018, 'triangle', 62, 0.018);
-      }
-    }
+  accent(id: 'accent' | 'victory' | 'defeat' | 'bass' | 'injury', p: Play = {}) {
+    if (!this.ready) return;
+    const channel = id === 'victory' || id === 'defeat' ? 'ui' : id === 'injury' ? 'injury' : 'combat';
+    if (!this.cfg.mix[channel]) return;
+    this.synth?.play(
+      id,
+      { channel, gain: p.gain ?? 1, priority: id === 'injury' ? 2 : 5, pos: p.pos },
+      String(p.actor ?? -1),
+      p.power,
+      p.heavy,
+      p.impact,
+    );
   }
 
   slow() {
-    if (!this.ok('slow',1.2)) return;
-    const t=this.ctx!.currentTime, k=0.88+Math.random()*0.22;
-    this.tone(t,83*k,0.68*k,0.34*k,'sine',39,0.042);
-    this.noiseBurst(t,0.58*k,'lowpass',216*k,1.3,0.38*k,66);
+    if (!this.ready) return;
+    this.mixer?.slow(0.9);
+    this.accent('accent');
   }
 
-  debris(solid: boolean) {
-    if (!this.ok(solid?'chips':'drip',solid?0.115:0.22)) return;
-    const t=this.ctx!.currentTime, k=0.76+Math.random()*0.48;
-    if (solid) {
-      this.noiseBurst(t,0.043*k,'highpass',2800*k,1.6,0.12*k);
-      this.tone(t+0.032*k,870*k,0.048*k,0.05*k,'triangle',370);
-    } else this.tone(t,485*k,0.063*k,0.045*k,'sine',937*k);
+  listen(camera: Camera, dt: number) {
+    this.mixer?.spatial.listen(camera, dt);
+    this.mixer?.updatePan(dt);
+  }
+  environment(id: ArenaId, dt: number, synth = !this.recordings) {
+    if (this.ready) this.arena.update(this, id, dt, synth);
   }
 
-  flow(power: number) {
-    if (!this.ok('flow', 0.26)) return;
-    const t = this.ctx!.currentTime, pitch = 0.85 + Math.random() * 0.38;
-    const k = Math.min(1, power);
-    this.noiseBurst(t, 0.135, 'bandpass', 590 * pitch, 1.6, 0.25 * k, 1330);
-    this.tone(t + 0.019 * pitch, 420 * pitch, 0.077, 0.055 * k, 'sine', 159);
+  events(events: SimEvent[], main: Impact | null, wet: (pos: Vector3) => boolean, exposed: boolean) {
+    if (!this.ready) return;
+    if (events.length) contacts(this, this.actors, events, main, this.cfg, wet, exposed);
+    for (const actor of this.actors.values()) actor.motion(this);
   }
 
-  splash() {
-    if (!this.ok('splash', 0.22)) return;
-    const t = this.ctx!.currentTime, pitch = 0.82 + Math.random() * 0.4;
-    this.noiseBurst(t, 0.27*pitch, 'lowpass', 570 * pitch, 1.1, 0.75, 1860);
-    this.noiseBurst(t + 0.044, 0.24, 'highpass', 2050 * pitch, 0.8, 0.19, 660);
-    for (let i = 0; i < 3; i++) this.tone(t + i * 0.054 * pitch, 296 + Math.random() * 235, 0.079, 0.08, 'sine', 116);
+  frame(dt: number) {
+    if (this.scene !== 'menu' && this.scene !== 'lab') this.environment(this.scene, dt);
   }
-
-  /** Кулак: короткий приглушённый звук. */
-  punch(intensity: number): void {
-    if (!this.ok('punch', 0.04)) return;
-    const t = this.ctx!.currentTime;
-    const k = Math.min(1, 0.45 + intensity * 0.5);
-    this.noiseBurst(t, 0.07, 'lowpass', 700, 0.9, 0.8 * k);
-    this.tone(t, 150, 0.07, 0.5 * k, 'sine', 90);
-  }
-
-  /** Потеря хвата: один короткий акцент на одно освобождение. */
-  gripLoss(): void {
-    if (!this.ok('grip', 0.08)) return;
-    const t = this.ctx!.currentTime;
-    this.tone(t, 1250, 0.07, 0.16, 'triangle', 900);
-    this.noiseBurst(t, 0.06, 'highpass', 2200, 0.8, 0.25);
-  }
-
-  /** Выпавший предмет ударился о пол: звон металла и дребезг. */
-  itemFloor(intensity: number, heavy = false): void {
-    if (!this.ok('floor', 0.07)) return;
-    const t = this.ctx!.currentTime;
-    const k = Math.min(1, 0.3 + intensity * 0.6);
-    const f0 = heavy ? 300 : 1050 * (0.9 + Math.random() * 0.2);
-    this.tone(t, f0, heavy ? 0.25 : 0.16, 0.3 * k, 'sine');
-    this.tone(t + 0.045, f0 * 1.07, heavy ? 0.18 : 0.1, 0.18 * k, 'sine');
-    this.tone(t, f0 * 2.7, 0.08, 0.1 * k, 'sine');
-    this.noiseBurst(t, 0.05, heavy ? 'lowpass' : 'highpass', heavy ? 500 : 2500, 0.8, 0.35 * k);
-  }
-
-  /** Свист на максимуме скорости дуги; громче на быстрой дуге. */
-  whoosh(heavy: boolean, speed = 15): void {
-    if (!this.ok('whoosh', 0.08)) return;
-    const t = this.ctx!.currentTime;
-    const k = Math.min(1.2, 0.5 + speed / (heavy ? 18 : 40));
-    this.noiseBurst(t, heavy ? 0.3 : 0.2, 'bandpass', heavy ? 380 : 650, 1.4, (heavy ? 0.28 : 0.22) * k, heavy ? 900 : 1800, this.air!);
-  }
-
-  step(intensity = 0.5, surface: import('../sim/physics').Surface = 'sand'): void {
-    if (!this.ok('step', 0.07)) return;
-    const t = this.ctx!.currentTime;
-    const freq = surface === 'sand' ? 320 : surface === 'stone' ? 540 : 790;
-    this.noiseBurst(t, 0.04 + intensity * 0.035, 'lowpass', freq, 0.7, 0.055 + intensity * 0.135);
-  }
-
-  fall(): void {
-    if (!this.ok('fall', 0.15)) return;
-    const t = this.ctx!.currentTime;
-    const k=0.85+Math.random()*0.31;
-    this.noiseBurst(t, 0.2*k, 'lowpass', 260*k, 0.7, 0.5*k);
-    this.tone(t, 70*k, 0.2*k, 0.35*k, 'sine', 40);
-  }
-
-  ui(): void {
-    if (!this.ok('ui', 0.03)) return;
-    const t = this.ctx!.currentTime;
-    this.tone(t, 760, 0.05, 0.12, 'triangle', 980);
-  }
-
-  victory(): void {
-    if (!this.ok('end', 0.5)) return;
-    const t = this.ctx!.currentTime;
-    [523, 659, 784, 1047].forEach((f, i) => this.tone(t + i * 0.11, f, 0.35, 0.22, 'triangle'));
-  }
-
-  defeat(): void {
-    if (!this.ok('end', 0.5)) return;
-    const t = this.ctx!.currentTime;
-    [440, 392, 330, 262].forEach((f, i) => this.tone(t + i * 0.16, f, 0.4, 0.2, 'triangle'));
-  }
-
-  pickup(): void {
-    if (!this.ok('pickup', 0.1)) return;
-    const t = this.ctx!.currentTime;
-    this.tone(t, 520, 0.08, 0.15, 'triangle', 700);
-    this.noiseBurst(t, 0.04, 'highpass', 2500, 0.7, 0.2);
+  breathe(f: Fighter, motion?: IdleMotion) {
+    if (this.ready && motion?.exhale) this.actors.get(f.id)?.breathe(this, motion);
   }
 }

@@ -1,7 +1,11 @@
+import { defaultMix, presets, channelIds, type Preset } from '../audio/AudioManifest';
 import type { ItemKind } from '../sim/items/profiles';
 
 export interface Settings {
   sound: boolean;
+  recordings: boolean;
+  preset: Preset;
+  mix: typeof defaultMix;
   volume: number;
   slowMotion: boolean;
   vibration: boolean;
@@ -44,13 +48,14 @@ export interface SaveData {
 
 export const DEFAULT_SETTINGS: Settings = {
   gore: 2, screenBlood: true, organs: true, detailed: true, arenaBlood: true,
+  recordings: true, preset: 'real', mix: { ...defaultMix },
   sound: true, volume: 0.8, slowMotion: true, vibration: true, cinematic: true, momentReplay: false, partialCuts: false, hitMarks: true, arcadeFinish: true, shake: 1, mirrorHud: false, sensitivity: 1, bladeSens: 1, swordControl: 'analog', quality: 'high', fullscreen: false, swipe: 24,
 };
 
 export function defaultSave(): SaveData {
   return {
     version: 1, unlocked: 1, completed: [], weapon: 'long_sword', weapons: ['long_sword'],
-    settings: { ...DEFAULT_SETTINGS }, lastMission: 1, tutorialSeen: false,
+    settings: { ...DEFAULT_SETTINGS, mix: { ...defaultMix } }, lastMission: 1, tutorialSeen: false,
   };
 }
 
@@ -71,7 +76,13 @@ export function validateSave(raw: unknown): SaveData {
   d.tutorialSeen = r.tutorialSeen === true;
   const s = (r.settings ?? {}) as Record<string, unknown>;
   const gore = s.hitMarks === false ? 0 : (Math.round(num(s.gore,0,3,2)) as Settings['gore']);
+  const mix = d.settings.mix;
+  const levels = (s.mix ?? {}) as Record<string, unknown>;
+  for (const id of channelIds) mix[id] = num(levels[id],0,1,defaultMix[id]);
   d.settings = {
+    mix,
+    recordings: s.recordings !== false,
+    preset: typeof s.preset === 'string' && Object.hasOwn(presets,s.preset) ? s.preset as Preset : 'real',
     gore,
     screenBlood: s.screenBlood !== false,
     organs: s.organs !== false,
