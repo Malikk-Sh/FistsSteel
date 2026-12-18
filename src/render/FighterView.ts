@@ -3,7 +3,7 @@ import { IdleMotion } from './IdleMotion';
 import { JOINTS, limitTarget } from '../sim/body/JointLimits';
 import { Fighter } from '../sim/fighter/Fighter';
 import { BendHistory, makeTwoBoneResult, solveGripArm } from '../sim/body/ik';
-import { ARM_CHAIN, SEG_IDS, SegId, sideSign } from '../sim/body/skeleton';
+import { ARM_CHAIN, SEG_IDS, SegId, sideSign,isCore } from '../sim/body/skeleton';
 import { PALETTES } from '../sim/fighter/profiles';
 import { CUT_RULES } from '../sim/combat/Combat';
 import { fabricAt, buildArmorGeometry, buildCapGeometry, buildSegmentGeometry, lookFor } from './characterModels';
@@ -398,6 +398,7 @@ export class FighterView {
     }
   }
 
+  exposedAt?: THREE.Vector3;
   exposed(id: SegId) {
     const wounds = this.marks.flatMap(m => m.seg === id && m.wound ? [m.wound] : []);
     return openings(id, wounds).some(o => o.repeat);
@@ -427,6 +428,8 @@ export class FighterView {
     this.originals.set(mesh, base);
     const id = this.marks.find(m => m.surface === mesh)!.seg;
     const holes = this.detailed ? openings(id, wounds) : [];
+    // Only repeated limb openings reveal the shaft in limbInterior.
+    if(!isCore(id) && holes.some(o=>o.lastOverlap===wounds[wounds.length-1])) this.exposedAt=wounds[wounds.length-1].center;
     if (!holes.length) {
       mesh.geometry = carveSurface(base, wounds, this.hitMarks && mesh !== this.segs.get(id)?.armor);
       return;

@@ -1,0 +1,259 @@
+{
+  "defaultMix": {
+    "combat": 1,
+    "steps": 0.9,
+    "voices": 0.85,
+    "breathing": 0.7,
+    "ambient": 0.65,
+    "injury": 0.8,
+    "ui": 0.7
+  },
+  "clips": {
+    "voice1": {
+      "channel": "voices",
+      "files": [
+        "voices/voice01/1.mp3",
+        "voices/voice01/2.mp3",
+        "voices/voice01/3.mp3",
+        "voices/voice01/4.mp3",
+        "voices/voice01/5.mp3",
+        "voices/voice01/6.mp3",
+        "voices/voice01/7.mp3",
+        "voices/voice01/8.mp3",
+        "voices/voice01/9.mp3",
+        "voices/voice01/10.mp3",
+        "voices/voice01/11.mp3",
+        "voices/voice01/12.mp3"
+      ],
+      "gain": 0.76,
+      "priority": 4,
+      "gap": 0.58,
+      "rate": [
+        0.976,
+        1.024
+      ],
+      "loop": false
+    },
+    "voice2": {
+      "channel": "voices",
+      "files": [
+        "voices/voice02/1.mp3",
+        "voices/voice02/2.mp3",
+        "voices/voice02/3.mp3",
+        "voices/voice02/4.mp3",
+        "voices/voice02/5.mp3",
+        "voices/voice02/6.mp3",
+        "voices/voice02/7.mp3",
+        "voices/voice02/8.mp3",
+        "voices/voice02/9.mp3",
+        "voices/voice02/10.mp3",
+        "voices/voice02/11.mp3"
+      ],
+      "gain": 0.76,
+      "priority": 4,
+      "gap": 0.58,
+      "rate": [
+        0.976,
+        1.024
+      ],
+      "loop": false
+    },
+    "voice3": {
+      "channel": "voices",
+      "files": [
+        "voices/voice03/1.mp3",
+        "voices/voice03/2.mp3",
+        "voices/voice03/3.mp3",
+        "voices/voice03/4.mp3",
+        "voices/voice03/5.mp3",
+        "voices/voice03/6.mp3",
+        "voices/voice03/7.mp3",
+        "voices/voice03/8.mp3",
+        "voices/voice03/9.mp3",
+        "voices/voice03/10.mp3",
+        "voices/voice03/11.mp3",
+        "voices/voice03/12.mp3"
+      ],
+      "gain": 0.76,
+      "priority": 4,
+      "gap": 0.58,
+      "rate": [
+        0.976,
+        1.024
+      ],
+      "loop": false
+    },
+    "voice4": {
+      "channel": "voices",
+      "files": [
+        "voices/voice04/1.mp3",
+        "voices/voice04/2.mp3",
+        "voices/voice04/3.mp3",
+        "voices/voice04/4.mp3",
+        "voices/voice04/5.mp3",
+        "voices/voice04/6.mp3",
+        "voices/voice04/7.mp3",
+        "voices/voice04/8.mp3",
+        "voices/voice04/9.mp3",
+        "voices/voice04/10.mp3",
+        "voices/voice04/11.mp3",
+        "voices/voice04/12.mp3"
+      ],
+      "gain": 0.76,
+      "priority": 4,
+      "gap": 0.58,
+      "rate": [
+        0.976,
+        1.024
+      ],
+      "loop": false
+    },
+    "swing": {
+      "channel": "combat",
+      "files": [
+        "combat/swing/1.mp3",
+        "combat/swing/2.mp3",
+        "combat/swing/3.mp3"
+      ],
+      "gain": 0.67,
+      "priority": 3,
+      "gap": 0.09,
+      "rate": [
+        0.89,
+        1.11
+      ],
+      "loop": false
+    },
+    "parry": {
+      "channel": "combat",
+      "files": [
+        "combat/parry/1.mp3",
+        "combat/parry/2.mp3",
+        "combat/parry/3.mp3",
+        "combat/parry/4.mp3"
+      ],
+      "gain": 1,
+      "priority": 5,
+      "gap": 0.07,
+      "rate": [
+        0.94,
+        1.06
+      ],
+      "loop": false
+    },
+    "clash": {
+      "channel": "combat",
+      "files": [
+        "combat/clash/1.mp3",
+        "combat/clash/2.mp3",
+        "combat/clash/3.mp3",
+        "combat/clash/4.mp3",
+        "combat/clash/5.mp3",
+        "combat/clash/6.mp3",
+        "combat/clash/7.mp3",
+        "combat/clash/8.mp3",
+        "combat/clash/9.mp3",
+        "combat/clash/10.mp3"
+      ],
+      "gain": 1,
+      "priority": 5,
+      "gap": 0.06,
+      "rate": [
+        0.94,
+        1.06
+      ],
+      "loop": false
+    },
+    "metal": {
+      "channel": "combat",
+      "files": [
+        "impacts/metal/1.mp3",
+        "impacts/metal/2.mp3",
+        "impacts/metal/3.mp3",
+        "impacts/metal/4.mp3",
+        "impacts/metal/5.mp3",
+        "impacts/metal/6.mp3"
+      ],
+      "gain": 0.96,
+      "priority": 5,
+      "gap": 0.06,
+      "rate": [
+        0.94,
+        1.06
+      ],
+      "loop": false
+    }
+  },
+  "sha256": {
+    "voices/voice01/1.mp3": "066ab20f35e85d2afff713f732ae8ca65e82f54bf7b245764d987c9c560f195c",
+    "voices/voice01/2.mp3": "b21ae519160016320c3128ddb1b2248010901c7ea5af7bcb0da663ff0410db71",
+    "voices/voice01/3.mp3": "2d86f8e993ca3b7a7bfc7403528867359d316bfa8e270a8c71c9795286bf4937",
+    "voices/voice01/4.mp3": "bdc3a0f4176071aaaab317d21a5c2a2d26f3cc8894c693f5ea6f25abf7c2b5bc",
+    "voices/voice01/5.mp3": "c29269aec46f3786f8042cc13065b82f90de8eb8a1449c47489fb328155899db",
+    "voices/voice01/6.mp3": "f5ed2c572d416fa664656270ddd5c7e5337642c57957002d4b787e1a2035281c",
+    "voices/voice01/7.mp3": "256fa3b3c84497f039e8e7151b9af3e6f00cb6275191580b5815ac5bc8de8949",
+    "voices/voice01/8.mp3": "0d4168f4db01e5e1881a59a0caf55649d1fbdb20c95ede5536254ce4402d0715",
+    "voices/voice01/9.mp3": "de4c511c93640d304d04eb7650dcd1e57f29647c0ab69d52726a74488f6a87dd",
+    "voices/voice01/10.mp3": "a79d3c339eb52229e154fbaf838553e46d59ea1b444d155cdc0bb7adb0934edf",
+    "voices/voice01/11.mp3": "f8a2a51419a2f06cb5c3d1abf115f373d718b2b636faf8aafceb7e896b85c3aa",
+    "voices/voice01/12.mp3": "7004a1cc88774efb4b487e0919283681ac61821e44576e862a6d5779a16c12ed",
+    "voices/voice02/1.mp3": "ca7e6fc6c4e9853ad1f6ae2b9fa150ae2f156583717d58ff3860e269fc58fb60",
+    "voices/voice02/2.mp3": "569505bbe448f68cda9d5f19c48799a5d20fbc2ebf55c1e659aa4f9cda7fda2f",
+    "voices/voice02/3.mp3": "131bc7a7ab7b2b3ab6d9a9f0c8d4701cd391024c22c46c1d1bc5023c8cde36bd",
+    "voices/voice02/4.mp3": "b3992922b52a897100dbd874653b2a3d505f22da59396609f91c1463fa13bb94",
+    "voices/voice02/5.mp3": "c3a19619af34bca60cfd314316b19e85337ffcfad695f20d5a14335046b83992",
+    "voices/voice02/6.mp3": "69df257e24fb5a0143ebfd50ab8d81dec0834ad9da47e318060a1bf1533f2ea5",
+    "voices/voice02/7.mp3": "47f1b3ebc37d4efd8196b19838bb1d7114aae2ddf48b42814e31d4722bb32c92",
+    "voices/voice02/8.mp3": "eb2bd5e8be3caa8d4f1950f7dbed3be17d9e159cb8a68fd37335667927a1d084",
+    "voices/voice02/9.mp3": "4e189aecc5886815382e128da9b6b27a4892c201c6d4382739d64578e93e8b93",
+    "voices/voice02/10.mp3": "7fdb13710baafd75895786543e90dc53084641c796ab5430aa5b115d2f2a9063",
+    "voices/voice02/11.mp3": "db4192112d2fb95f887a419820f121ce798b6c36164e9f919d085e1a4b0bf51c",
+    "voices/voice03/1.mp3": "28f14b4aaba07907a92dfc2056c86b9048541d73452e823ba3150472913cbf2d",
+    "voices/voice03/2.mp3": "966c74afb9b7f47509914b36f0379994f462a6a3cc4aeb5de4be95a79c1cd7fa",
+    "voices/voice03/3.mp3": "56994bf7967a19b46b35f92857c4209811616a09266a61894e0221ef8a1e3c90",
+    "voices/voice03/4.mp3": "86c61311f0daf4598c330cf691100a0df9bf0f0466051488a970fc824d94dc46",
+    "voices/voice03/5.mp3": "305b55380d64e0b504df5f80dbe9ea9f7f03e3abd839fe3466a344bc25155bcf",
+    "voices/voice03/6.mp3": "5d1063ba4a3d48db21077f4f15980af90e4ed9a47fb65bc59c3b5eed5417d923",
+    "voices/voice03/7.mp3": "de8a69fb2a019291b2a743703d8c1fc63d093ada7b9c01e86a01a2aaad304d8d",
+    "voices/voice03/8.mp3": "aca13603155c4871d7dc1cc362f619d04d894d96e9d33dc91835b6289102b0a9",
+    "voices/voice03/9.mp3": "e0158fd77bb5dbc60c65236d3159fd261704c4a8a6f73fed95eddc203722f3f3",
+    "voices/voice03/10.mp3": "6285ff2a9fe3717d0e1924b018a57bd99e2dd546c450cdb7fb509ae4ebbcd028",
+    "voices/voice03/11.mp3": "bf63dbf436c33739e39d6466eb1258c387fab18ef8582ba39e6147000344e0a3",
+    "voices/voice03/12.mp3": "3f99ed436c0420f733e5c4b9ca12dea170b90d301658d750978f42a9c1800cb6",
+    "voices/voice04/1.mp3": "5af9fd866743700beb8d16cb9be58d66542dc7b7d792840b6918c2864e061495",
+    "voices/voice04/2.mp3": "45893259a9eaf20624cb5f1925aacbbe2771bf94fb4cac5960dee595d78fb531",
+    "voices/voice04/3.mp3": "2ea2f0f01490125f7b0c5d4bac1abe0639a1b061cde1de91066d54effd40f271",
+    "voices/voice04/4.mp3": "86b7188e889f8a8608d5aa44189b694a23a0bcc95068e07ea47d456b2e7e43f8",
+    "voices/voice04/5.mp3": "c132ed52fda1160a0ef7c93e7bd8e0aaed5b5521c0d8839fe4c6736419ec919f",
+    "voices/voice04/6.mp3": "9471a8ac533b445407e167528bf4e00f18f8a7e3213f3852b7f4ce9ece4766ce",
+    "voices/voice04/7.mp3": "e596b452e14dba4062c360d52ede927063ff0d0d505d4311ae3408d5abd622ce",
+    "voices/voice04/8.mp3": "8b7e2eb29e77be529309236538600c94ed543f9a7bc9b4d9380826bca4ab98a2",
+    "voices/voice04/9.mp3": "d8c11b806cb22eb0fa9b7ca855533283a447881f34622b88e6beae1ed0c5ab2e",
+    "voices/voice04/10.mp3": "532772166bc2166dd4e12bc8c4a4421eda461842710b364d0507a8d535bc7bf4",
+    "voices/voice04/11.mp3": "0d5b3d765ef384414d2ae4291c9f6a436bde90ff7c5ce4820b48b6b2f2deb015",
+    "voices/voice04/12.mp3": "d2b4bd1b9674d22220493650a2b91ab5842ff9f9845d281d1321ea94560002a0",
+    "combat/swing/1.mp3": "3eb56cf86ad98e44f917380e5afcdd8b45770250b3157a1dd5d48b6724cf8340",
+    "combat/swing/2.mp3": "f50eab569be1eb070e8698cf8a546142c1ed3633b0e89c7386f4572407adbf33",
+    "combat/swing/3.mp3": "77a3527c052b429a57aeef40b5324eab7b445db703d77a2230a0992059b5aa35",
+    "combat/parry/1.mp3": "6e705e511c06d9d3333f3d50f9d649d54050cdab4eb2a91be619a5f8aed3009d",
+    "combat/parry/2.mp3": "17aa7d63ac616d4842378c628a2a54b40bfebd94ee8a3a8151a16f1f19e5023a",
+    "combat/parry/3.mp3": "3c8709606c6b235ae492a25353537089ad22c75f7fb795eb948d24aac8da7b91",
+    "combat/parry/4.mp3": "d97a0cf76c36601731d02f426aa9bd67ee7d55226430db981508d0fec9f53200",
+    "combat/clash/1.mp3": "0f5eef61779ec90fb6c8362c7995c97b24e55207d23638391a8fbc164f271a2a",
+    "combat/clash/2.mp3": "4098ce2381f0a42c91006cef03a69b5917b9803c6fdd3b5ca7020d032a37e34d",
+    "combat/clash/3.mp3": "8e91f44e4cbfeb370d98c500684b3fe58b5449435391f32b274b77f159da10d7",
+    "combat/clash/4.mp3": "78fb76e41568b9f80027a55832cf90291af46de979c0db7e594d4941d460be5a",
+    "combat/clash/5.mp3": "ea757f48453baa8e20f49874cc0eeb73fa69dca3fbd09fda09d62bbae51ed37c",
+    "combat/clash/6.mp3": "f29f957350f5b18e5d0d5a67e34290d99470fefada09c1231556f362084a600b",
+    "combat/clash/7.mp3": "ebbc141f723261c5f79635ab7b18d0580a58bfc99eaf14c75d02d98840383dc8",
+    "combat/clash/8.mp3": "d783e2d5e25a8d5f82b3956ee427ae7e43c0bda5679ecedb2ef79045a86d1c5f",
+    "combat/clash/9.mp3": "0138640ca1061be8833342cc731592326e121df123af61dde042ef981e947e83",
+    "combat/clash/10.mp3": "3a9bb6bbd5e9e0abc54af2b00b1df332db304c04e349425990ca3dfa3ce441e2",
+    "impacts/metal/1.mp3": "15e94ab0bb1f1707dcdbb97a6489634bcc6675cb4f5823e2844feb6aa5ff5d9e",
+    "impacts/metal/2.mp3": "8f883c779088e1cdad27eef18ae933b691b4aeba4b5e99bda96ae780eb07d91f",
+    "impacts/metal/3.mp3": "0f26a6c473ee952e94f4b7d3459b972ea28450849f265cd9590c8e4f6a2574c3",
+    "impacts/metal/4.mp3": "7493b9d008532a5748e2266c29bf42ef6880f9b04dd531cbb036cd4f816f5b41",
+    "impacts/metal/5.mp3": "348b2c70ccbb6796abff722436853a399d0d479e7e309ded93998c061ecfe98f",
+    "impacts/metal/6.mp3": "56245e2bd0e193079c3af1661062be8add15a6d75d0b997768b4c8dd5ac22170"
+  }
+}

@@ -26,8 +26,10 @@ export interface Play {
   range?: Range;
   power?: number;
   heavy?: boolean;
-  impact?: Impact;
   synth?: boolean;
+  delay?: number;
+  duck?: boolean;
+  maxDuration?: number;
 }
 
 export class AudioSys {
@@ -54,8 +56,19 @@ export class AudioSys {
   get ready() {
     return this.enabled && !this.hidden && this.cfg.volume > 0 && this.ctx?.state === 'running';
   }
+  private previewSynth = false;
+  preview(synth: boolean) {
+    if (this.scene === 'lab') this.previewSynth = synth;
+  }
   get recorded() {
-    return this.recordings;
+    return this.scene === 'lab' ? !this.previewSynth : this.recordings;
+  }
+  get extraDetails() {
+    return this.cfg.hitMarks && this.cfg.gore === 3 && this.cfg.detailed;
+  }
+  get wetSteps() {
+    const s = this.cfg;
+    return s.hitMarks && s.gore && s.arenaBlood && s.mix.steps && s.mix.injury;
   }
   get stats() {
     return {
@@ -125,6 +138,7 @@ export class AudioSys {
   enter(scene: BankScene, fighters: readonly Fighter[] = []) {
     this.stopEffects(true);
     this.scene = scene;
+    this.previewSynth = !this.recordings;
     this.actors.clear();
     this.arena.reset();
     this.mixer?.spatial.reset();
@@ -134,8 +148,9 @@ export class AudioSys {
 
   roster(fighters: readonly Fighter[]) {
     for (const [id, a] of this.actors)
-      if (!fighters.includes(a.f)) {
+      if (!fighters.some((f) => a.f === f)) {
         this.mixer?.stopGroup(a.group);
+        this.mixer?.stopGroup(a.breathGroup);
         this.actors.delete(id);
       }
     for (const f of fighters) if (!this.actors.has(f.id)) this.actors.set(f.id, new FighterAudio(f));
@@ -143,6 +158,7 @@ export class AudioSys {
 
   stopEffects(fadeRoom = false) {
     this.mixer?.clear(fadeRoom);
+    for (const actor of this.actors.values()) actor.clearSteps();
     this.last.clear();
     this.bank?.clearHistory();
     this.synth?.clear();
@@ -159,7 +175,7 @@ export class AudioSys {
     if (!this.cfg.mix[c.channel] || p.gain === 0) return false;
     const key = actor + '/' + id + '/' + (p.side ?? '');
     if (t - (this.last.get(key) ?? -5) < c.gap) return false;
-    const sampleMode = !(p.synth ?? !this.recordings);
+    const sampleMode = !(p.synth ?? !this.recorded);
     const sample = sampleMode && this.bank?.pick(id, actor, this.rng.next(), p.range);
     const route: Route = {
       channel: c.channel,
@@ -171,7 +187,7 @@ export class AudioSys {
       loop: c.loop,
       air: id === 'swing',
     };
-    if (c.priority === 5) mixer.duckSwing();
+    const delay = Math.min(0.05, Math.max(0, p.delay ?? 0));
     if (sample) {
       const node = ctx.createBufferSource();
       node.buffer = sample.buffer;
@@ -184,31 +200,40 @@ export class AudioSys {
       const slow = t < mixer.slowUntil && (c.channel === 'combat' || c.channel === 'injury');
       node.playbackRate.value =
         (c.rate[0] + this.rng.next() * (c.rate[1] - c.rate[0])) * (p.rate ?? 1) * (slow ? 0.88 : 1);
+      if (p.maxDuration)
+        node.playbackRate.value = Math.max(
+          node.playbackRate.value,
+          Math.min(1.13, sample.buffer.duration / p.maxDuration),
+        );
       route.gain *= c.gain;
       if (!mixer.route(node, route)) return false;
-      node.start();
+      node.start(ctx.currentTime + delay);
       this.samples++;
       this.lastFile = sample.file;
     } else {
       if (sampleMode) this.fallbacks++;
-      if (c.loop) route.gain *= 0.14;
-      this.synth!.play(id, route, key, p.power, p.heavy, p.impact);
+      if (c.loop) route.gain *= 0.07;
+      if (id === 'steel' || id === 'gust' || id === 'insects') route.gain *= 0.09 / 0.14;
+      const accepted = mixer.accepted;
+      this.synth!.play(id, route, key, p.power, p.heavy, delay);
+      if (accepted === mixer.accepted) return false;
     }
+    if (p.duck ?? c.priority === 5) mixer.duckSwing();
     this.last.set(key, t);
     return true;
   }
 
-  accent(id: 'accent' | 'victory' | 'defeat' | 'bass' | 'injury', p: Play = {}) {
+  accent(id: 'accent' | 'victory' | 'defeat' | 'bass', p: Play = {}) {
     if (!this.ready) return;
-    const channel = id === 'victory' || id === 'defeat' ? 'ui' : id === 'injury' ? 'injury' : 'combat';
+    const channel = id === 'victory' || id === 'defeat' ? 'ui' : 'combat';
     if (!this.cfg.mix[channel]) return;
     this.synth?.play(
       id,
-      { channel, gain: p.gain ?? 1, priority: id === 'injury' ? 2 : 5, pos: p.pos },
+      { channel, gain: p.gain ?? 1, priority: 5, pos: p.pos },
       String(p.actor ?? -1),
       p.power,
       p.heavy,
-      p.impact,
+      p.delay,
     );
   }
 
@@ -222,20 +247,35 @@ export class AudioSys {
     this.mixer?.spatial.listen(camera, dt);
     this.mixer?.updatePan(dt);
   }
-  environment(id: ArenaId, dt: number, synth = !this.recordings) {
+  environment(id: ArenaId, dt: number, synth = !this.recorded) {
     if (this.ready) this.arena.update(this, id, dt, synth);
   }
 
-  events(events: SimEvent[], main: Impact | null, wet: (pos: Vector3) => boolean, exposed: boolean) {
+  events(
+    events: SimEvent[],
+    main: Impact | null,
+    wet: (pos: Vector3) => boolean,
+    exposed: ReadonlySet<SimEvent> | false,
+  ) {
     if (!this.ready) return;
     if (events.length) contacts(this, this.actors, events, main, this.cfg, wet, exposed);
     for (const actor of this.actors.values()) actor.motion(this);
+  }
+
+  splash(pos: Vector3) {
+    const s = this.cfg;
+    if (s.hitMarks && s.gore && s.arenaBlood) this.play('splash', { pos });
+  }
+
+  probe(actors: Map<number, FighterAudio>, e: SimEvent, main: Impact | null, wet: boolean) {
+    if (this.ready && this.scene === 'lab') contacts(this, actors, [e], main, this.cfg, () => wet, false);
   }
 
   frame(dt: number) {
     if (this.scene !== 'menu' && this.scene !== 'lab') this.environment(this.scene, dt);
   }
   breathe(f: Fighter, motion?: IdleMotion) {
-    if (this.ready && motion?.exhale) this.actors.get(f.id)?.breathe(this, motion);
+    if (this.ready && motion && (motion.exhale || motion.inhale))
+      this.actors.get(f.id)?.breathe(this, motion);
   }
 }

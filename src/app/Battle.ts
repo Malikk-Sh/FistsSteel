@@ -301,7 +301,7 @@ export class Battle {
     if (req > 0 && !this.stepMode) this.applyHitstop(req);
     for (const f of this.sim.fighters) {
       if (this.landings.touch(f, this.renderer.wounds.wet) && this.settings.hitMarks) {
-        if (this.settings.arenaBlood) this.audio.play('splash',{pos:this.landings.point});
+        if (this.landings.point) this.audio.splash(this.landings.point);
         if (this.landings.point) this.renderer.wounds.landing(this.landings.point);
       }
     }
@@ -351,7 +351,7 @@ export class Battle {
       if (main.fatal && (e.fighter === heroId || e.by === heroId)) this.vibrate(e.fighter === heroId ? 98 : 78);
     }
     this.audio.events(events,main,this.renderer.wounds.wet,
-      !!main && !!this.renderer.fighterView(main.contact.fighter)?.exposed(main.contact.seg));
+      this.renderer.boneContacts ?? false);
     for (const e of events) {
       if (!main && e.type === 'hit' && e.heavy) {
         this.contactHold = { fighter: e.fighter, pos: e.pos.clone(), until: this.sim.time + 1.3, piece: null };
@@ -553,7 +553,9 @@ export class Battle {
       if (this.settings.hitMarks && this.settings.gore) {
         if (fx.dripSound && this.settings.arenaBlood) this.audio.play('drop',{pos:fx.dripPos});
         if (fx.fragments.landed && this.settings.detailed) this.audio.play('chips',{pos:fx.fragments.landing});
-        if (fx.pulsePower) this.audio.play('flow',{pos:fx.pulsePos,power:fx.pulsePower,gain:Math.min(1,fx.pulsePower)});
+        if(this.audio.extraDetails && this.settings.organs && fx.viscera.firstTouch)
+          this.audio.play('meat',{pos:fx.viscera.firstTouch,gain:.29,rate:.76,priority:1});
+        if (fx.pulsePower && this.settings.detailed && this.settings.gore>=2) this.audio.play('flow',{pos:fx.pulsePos,power:fx.pulsePower,gain:Math.min(1,fx.pulsePower)});
       }
     }
     fx.pulsePower = 0;

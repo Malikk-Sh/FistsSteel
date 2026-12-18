@@ -7,6 +7,8 @@ const V = T.Vector3, S = VISCERA.samples;
 
 /** Всё движение в мировых координатах. К физическим телам силы не прикладываются. */
 class Strand {
+  landed=false;
+  firstTouch?:T.Vector3;
   readonly p = Array.from({ length: N }, () => new V());
   readonly mesh: T.Mesh<T.BufferGeometry, T.MeshStandardMaterial>;
   private prev = this.p.map(() => new V());
@@ -77,6 +79,7 @@ class Strand {
   }
 
   update(dt: number, floor?: BloodFloor, low = false) {
+    this.firstTouch=undefined;
     if (dt <= 0) return;
     this.age += dt;
     this.refresh += dt;
@@ -128,6 +131,10 @@ class Strand {
           this.collide(p);
         }
       }
+    }
+    if(!this.landed)for(let i=2;i<N && i<=1+this.age*21;i++){
+      if(this.p[i].y>radius+.0005)continue;
+      this.landed=true;this.firstTouch=this.p[i];break;
     }
     if (floor) for (let i = 2; i < N && i <= 1 + this.age*21; i += 3) {
       const p = this.p[i], prev = this.last[i];
@@ -201,8 +208,13 @@ export class Viscera {
     this.byFighter.set(id, list);
   }
 
+  firstTouch?: T.Vector3;
   update(dt: number, floor?: BloodFloor) {
-    for (const list of this.byFighter.values()) for (const c of list) c.update(dt, floor, this.low);
+    this.firstTouch=undefined;
+    for (const list of this.byFighter.values()) for (const c of list){
+      c.update(dt, floor, this.low);
+      this.firstTouch??=c.firstTouch;
+    }
   }
 
   forget(id: number) {
@@ -214,5 +226,5 @@ export class Viscera {
     this.byFighter.delete(id);
   }
 
-  clear() { for (const id of this.byFighter.keys()) this.forget(id); }
+  clear() { this.firstTouch=undefined; for (const id of this.byFighter.keys()) this.forget(id); }
 }

@@ -1,21 +1,24 @@
 import { h, button } from './dom';
-import { type Cue } from '../audio/AudioManifest';
+import { AudioProbe } from '../audio/AudioProbe';
 import type { AudioSys } from '../audio/AudioSys';
 import type { ArenaId } from '../render/arenas';
 
 const options = [
+  ['material', 'Материал'],
+  ['wound', 'Ранение'],
+  ['puddle', 'Лужа'],
+  ['breath', 'Дыхание'],
+
   ['sand', 'Песок'],
   ['iron', 'Металл'],
   ['stone', 'Камень'],
   ['run', 'Бег'],
-  ['puddle', 'Лужа'],
   ['rustle', 'Ткань'],
   ['armor', 'Экипировка'],
   ['clash', 'Лязг металла'],
   ['body', 'Глухой удар'],
   ['ground', 'Падение'],
   ['splash', 'Всплеск'],
-  ['breath', 'Дыхание'],
   ['swing', 'Свист'],
   ['parry', 'Отбив'],
   ['slow', 'Замедление'],
@@ -23,10 +26,14 @@ const options = [
   ['voice2', 'Голос 2'],
   ['voice3', 'Голос 3'],
   ['voice4', 'Голос 4'],
-  ['wet', 'Ранение'],
   ['yard', 'Двор'],
   ['foundry', 'Литейная'],
   ['terrace', 'Терраса'],
+  ['fleshCut', 'Надрез'],
+  ['meat', 'Срез'],
+  ['bone', 'Хруст'],
+  ['breathIn', 'Вдох'],
+  ['breathOut', 'Выдох'],
   ['demo', 'Полная демонстрация'],
 ] as const;
 type Example = (typeof options)[number][0];
@@ -36,7 +43,9 @@ export class SoundLab {
   private readout = h('div', { class: 'audio-readout' });
   private file = h('div', { class: 'audio-file' });
   private interval: number;
-  private timers: number[] = [];
+  private frame = 0;
+  private phase = h('div', { class: 'audio-phase' });
+
   private preview?: ArenaId;
   private chosen?: Example;
   private synth: boolean;
@@ -64,10 +73,8 @@ export class SoundLab {
       modes.append(b);
     }
     for (const [id, label] of options) {
-      const b = button(label, '', () => {
-        for (const c of grid.children) c.setAttribute('aria-pressed', String(c === b));
-        this.play(id);
-      });
+      const b = button(label, '', () => this.play(id));
+      b.dataset.cue = id;
       grid.append(b);
     }
     this.root.append(
@@ -82,6 +89,7 @@ export class SoundLab {
           button('Стоп', 'seg', () => this.stop()),
           button('Назад', 'seg', exit),
         ),
+        this.phase,
         grid,
         this.readout,
         this.file,
@@ -122,63 +130,111 @@ export class SoundLab {
   private play(id: Example) {
     this.stop();
     this.chosen = id;
-    const cue = (k: Cue, delay = 0, pan = 0, gain = 1) => {
-      const play = () => this.audio.play(k, { synth: this.synth, pan, gain, heavy: k === 'body', power: 0.83 });
-      if (delay) this.timers.push(window.setTimeout(play, delay));
-      else play();
-    };
+    const a = this.audio;
+    a.preview(this.synth);
+    for (const b of this.root.querySelectorAll<HTMLButtonElement>('[data-cue]'))
+      b.setAttribute('aria-pressed', String(b.dataset.cue === id));
+    const probe = new AudioProbe(a);
+    const sequence: { at: number; label: string; play: () => void }[] = [];
+    const at = (time: number, label: string, play: () => void) => sequence.push({ at: time, label, play });
     const run = (start: number) => {
-      for (let i = 0; i < 6; i++) {
-        cue('stone', start + i * 235, (i - 2.5) * 0.24, 0.84);
-        cue(i % 2 ? 'cloth' : 'armor', start + i * 235, (i - 2.5) * 0.24);
-      }
+      for (let i = 0; i < 6; i++)
+        at(start + i * 0.235, 'Бег', () => probe.step('stone', i % 2 === 1, false, true));
+    };
+    const contact = (start: number, kind: Parameters<AudioProbe['contact']>[0], label: string) => {
+      at(start, label, () => probe.swing());
+      at(start + 0.21, label, () => probe.contact(kind));
     };
     switch (id) {
+      case 'material':
+        contact(0, 'deep', 'Открытая цель');
+        contact(1.55, 'shield', 'Щит');
+        contact(3.1, 'armor', 'Броня');
+        contact(4.65, 'parry', 'Парирование');
+        break;
+      case 'wound':
+        at(0, 'Надрез', () => probe.contact('mark'));
+        at(1.65, 'Глубокий срез', () => probe.contact('deep'));
+        at(3.3, 'Отделение', () => probe.contact('sever'));
+        break;
+      case 'puddle':
+        at(0, 'Сухой шаг', () => probe.step('sand'));
+        at(1, 'Мокрый шаг', () => probe.step('sand', true, true));
+        at(1.55, 'Остановка', () => {});
+        at(2.9, 'Следующий шаг', () => probe.step('sand', false, true));
+        at(4.2, 'Падение', () => probe.fall());
+        break;
+      case 'breath':
+        break;
       case 'yard':
       case 'foundry':
       case 'terrace':
         this.preview = id;
         break;
+      case 'sand':
+      case 'stone':
+      case 'iron':
+        probe.step(id === 'iron' ? 'metal' : id);
+        break;
       case 'run':
         run(0);
         break;
       case 'slow':
-        this.audio.slow();
-        cue('clash');
-        cue('body', 175);
+        a.slow();
+        a.play('clash');
+        at(0.175, 'Замедление', () => probe.contact('deep'));
         break;
       case 'demo':
         this.preview = 'yard';
-        cue('sand', 220, -0.6);
-        cue('sand', 680, -0.35);
-        cue('iron', 1100, 0.55);
-        cue('iron', 1520, 0.4);
-        run(2000);
-        cue('swing', 3650, -0.2);
-        cue('clash', 3790, 0.1);
-        cue('voice1', 3890, 0.25, 0.68);
-        cue('rustle', 5180);
-        cue('swing', 5600, 0.24);
-        this.timers.push(window.setTimeout(() => this.audio.slow(), 5740));
-        cue('body', 5750, -0.17);
-        cue('wet', 5770, -0.17);
-        cue('voice3', 5830, -0.25, 0.78);
-        cue('ground', 6720, -0.4);
-        cue('splash', 6740, -0.4);
-        cue('breath', 7710, 0.23);
-        cue('drop', 8650, -0.4);
-        this.timers.push(window.setTimeout(() => this.stop(), 9800));
+        at(0.2, 'Песок', () => probe.step('sand'));
+        at(0.7, 'Металл', () => probe.step('metal', true));
+        run(1.2);
+        contact(3, 'shield', 'Щит');
+        contact(4.55, 'parry', 'Парирование');
+        at(6, 'Замедление', () => a.slow());
+        contact(6.1, 'deep', 'Глубокий срез');
+        at(7.7, 'Падение', () => probe.fall());
+        at(10, '', () => this.stop());
         break;
       default:
-        cue(id);
+        a.play(id, { heavy: id === 'body', power: 0.83 });
     }
+    const start = a.now;
+    let previous = start;
+    const tick = () => {
+      const now = a.now,
+        elapsed = now - start;
+      if (!a.ready) {
+        this.stop();
+        return;
+      }
+      if (id === 'breath' && elapsed < 21) {
+        const state = probe.breathe(Math.min(0.15, now - previous));
+        this.phase.textContent = {
+          Calm: 'Покой',
+          Active: 'Бег',
+          Heavy: 'Нагрузка',
+          Recovering: 'Восстановление',
+        }[state];
+      }
+      previous = now;
+      while (sequence.length && sequence[0].at <= elapsed) {
+        const entry = sequence.shift()!;
+        this.phase.textContent = entry.label;
+        entry.play();
+      }
+      if (sequence.length || (id === 'breath' && elapsed < 21)) this.frame = requestAnimationFrame(tick);
+    };
+    tick();
     this.update();
   }
 
   private stop() {
     this.preview = undefined;
-    for (const t of this.timers) clearTimeout(t);
-    this.timers.length = 0;
+    this.chosen = undefined;
+    cancelAnimationFrame(this.frame);
+    this.phase.textContent = '';
+    for (const b of this.root.querySelectorAll('[data-cue]')) b.setAttribute('aria-pressed', 'false');
     this.audio.stopEffects();
   }
   dispose() {
