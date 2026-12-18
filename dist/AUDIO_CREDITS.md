@@ -1,12 +1,12 @@
 # FistsSteel · Audio credits
 
-Prepared by FistsSteel for stage 9. Paths below are relative to `public/audio/` (also shipped in `dist/audio/`). Only the indicated excerpts are included. Original works remain under their respective licenses. No endorsement implied.
+Prepared by FistsSteel for stages 9 and 10. Paths below are relative to `public/audio/` (also shipped in `dist/audio/`). Only the indicated excerpts are included. Original works remain under their respective licenses. No endorsement implied.
 
 ## Editing
 
-All files were decoded, high-pass filtered (36 or 58 Hz), levelled by gated weighted RMS with peak headroom, converted to 44.1 kHz and encoded to MP3. Positional effects were folded to mono, trimmed with short fades and encoded at 160 kb/s. Numbers in parentheses indicate source excerpts in seconds before trimming. Some long effects were shortened. Loop masters use 192 kb/s and a one-second equal-power join. Yard mixes wind (0–32 s) with rural ambience (1–33 s), Terrace mixes wind (16–48 s) with rural ambience (41–73 s), Foundry mixes rumble (12–44 s) with overlapping fire crackle. Wind and water edits credited below are distributed under CC BY 3.0.
+Original stage 9 files were decoded, high-pass filtered (36 or 58 Hz), levelled by gated weighted RMS with peak headroom, converted to 44.1 kHz and encoded to MP3. Positional effects were folded to mono, trimmed with short fades and encoded at 160 kb/s. Numbers in parentheses indicate source excerpts in seconds before trimming. Some long effects were shortened. Loop masters use 192 kb/s and a one-second equal-power join. Yard mixes wind (0–32 s) with rural ambience (1–33 s), Terrace mixes wind (16–48 s) with rural ambience (41–73 s), Foundry mixes rumble (12–44 s) with overlapping fire crackle. Wind and water edits credited below are distributed under CC BY 3.0.
 
-Each entry names the source file followed by the game file. Some recordings are Foley substitutes, including cloth and zip pulls for tearing, fruit for wet hits, and breaking objects for cracks. The four voice sets follow the four filename groups in HaelDB’s pack. The breathing pack uses a separate recording. Library effects can include prior processing by their authors. No runtime synthesizer output was exported as a sample.
+Each entry names the source file followed by the game file. Some recordings are Foley substitutes, including fruit for wet hits. The four voice sets follow the four filename groups in HaelDB’s pack. The breathing pack uses a separate recording. Library effects can include prior processing by their authors. No runtime synthesizer output was exported as a sample.
 
 ## OwlishMedia · [Sound Effects Pack](https://opengameart.org/content/sound-effects-pack)
 
@@ -21,27 +21,6 @@ Each entry names the source file followed by the game file. Some recordings are 
 - `Ambience/night-crickets-ambience-on-rural-property.wav` → `ambient/yard/1.mp3`
 - `Ambience/night-crickets-ambience-on-rural-property.wav (26–27.9 s)` → `ambient/yard/distant/1.mp3`
 - `Ambience/night-crickets-ambience-on-rural-property.wav (59–60.9 s)` → `ambient/yard/distant/2.mp3`
-- `Human/breath-male.wav (18.96–19.87 s)` → `breathing/1.mp3`
-- `Human/breath-male.wav (5.93–6.71 s)` → `breathing/10.mp3`
-- `Human/breath-male.wav (5.11–5.85 s)` → `breathing/11.mp3`
-- `Human/breath-male.wav (4.31–5.07 s)` → `breathing/12.mp3`
-- `Human/breath-male.wav (3.44–4.27 s)` → `breathing/13.mp3`
-- `Human/breath-male.wav (0.86–1.9 s)` → `breathing/14.mp3`
-- `Human/breath-male.wav (1.91–3.38 s)` → `breathing/15.mp3`
-- `Human/breath-male.wav (17–17.92 s)` → `breathing/2.mp3`
-- `Human/breath-male.wav (14.96–15.87 s)` → `breathing/3.mp3`
-- `Human/breath-male.wav (13.1–14.2 s)` → `breathing/4.mp3`
-- `Human/breath-male.wav (11.41–12.41 s)` → `breathing/5.mp3`
-- `Human/breath-male.wav (9.92–10.94 s)` → `breathing/6.mp3`
-- `Human/breath-male.wav (8.88–9.78 s)` → `breathing/7.mp3`
-- `Human/breath-male.wav (7.7–8.63 s)` → `breathing/8.mp3`
-- `Human/breath-male.wav (6.74–7.63 s)` → `breathing/9.mp3`
-- `Impacts/shouldergrab.wav` → `injury/tear/1.mp3`
-- `Cloth, Rustle/212180__owlstorm__bag-zipper.wav (1.67–2.3 s)` → `injury/tear/2.mp3`
-- `Cloth, Rustle/212180__owlstorm__bag-zipper.wav (5.32–6 s)` → `injury/tear/3.mp3`
-- `Impacts/fruit1.wav` → `injury/wet/1.mp3`
-- `Impacts/fruit2.wav` → `injury/wet/2.mp3`
-- `Impacts/fruit3.wav` → `injury/wet/3.mp3`
 - `Cloth, Rustle/320137__owlstorm__blanket-movement-1.wav` → `movement/rustle/1.mp3`
 - `Cloth, Rustle/320138__owlstorm__blanket-movement-2.wav` → `movement/rustle/2.mp3`
 - `Cloth, Rustle/320141__owlstorm__blanket-movement-3.wav` → `movement/rustle/3.mp3`
@@ -118,12 +97,6 @@ The public HQ MP3 preview of this CC0 recording was used. The original WAV requi
 - `sword_clash.7.ogg` → `combat/clash/7.mp3`
 - `sword_clash.8.ogg` → `combat/clash/8.mp3`
 - `sword_clash.9.ogg` → `combat/clash/9.mp3`
-- `sword - StarNinjas/sword.1.ogg` → `combat/contact/1.mp3`
-- `sword - StarNinjas/sword.2.ogg` → `combat/contact/2.mp3`
-- `sword - StarNinjas/sword.3.ogg` → `combat/contact/3.mp3`
-- `sword - StarNinjas/sword.4.ogg` → `combat/contact/4.mp3`
-- `sword - StarNinjas/sword.5.ogg` → `combat/contact/5.mp3`
-- `sword - StarNinjas/sword.6.ogg` → `combat/contact/6.mp3`
 - `sword - StarNinjas/sword.7.ogg` → `combat/parry/1.mp3`
 - `sword - StarNinjas/sword.8.ogg` → `combat/parry/2.mp3`
 - `sword - StarNinjas/sword.9.ogg` → `combat/parry/3.mp3`
@@ -221,9 +194,6 @@ The public HQ MP3 preview of this CC0 recording was used. The original WAV requi
 - `bfh1_rock_falling_07.ogg` → `injury/chips/7.mp3`
 - `bfh1_rock_falling_08.ogg` → `injury/chips/8.mp3`
 - `bfh1_rock_falling_09.ogg` → `injury/chips/9.mp3`
-- `bfh1_breaking_01.ogg` → `injury/crack/1.mp3`
-- `bfh1_breaking_02.ogg` → `injury/crack/2.mp3`
-- `bfh1_breaking_03.ogg` → `injury/crack/3.mp3`
 - `bfh1_wood_breaking_01.ogg` → `movement/break/1.mp3`
 - `bfh1_wood_breaking_02.ogg` → `movement/break/2.mp3`
 - `bfh1_wood_breaking_03.ogg` → `movement/break/3.mp3`
@@ -242,17 +212,6 @@ The public HQ MP3 preview of this CC0 recording was used. The original WAV requi
 - `RPG Sound Pack/battle/swing.wav` → `combat/swing/1.mp3`
 - `RPG Sound Pack/battle/swing2.wav` → `combat/swing/2.mp3`
 - `RPG Sound Pack/battle/swing3.wav` → `combat/swing/3.mp3`
-
-## [Vinrax](https://opengameart.org/users/vinrax) · [Water sounds](https://opengameart.org/content/water-sounds)
-
-[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)
-
-- `water_sounds.flac (0.43–1 s)` → `footsteps/wet/1.mp3`
-- `water_sounds.flac (1.39–2 s)` → `footsteps/wet/2.mp3`
-- `water_sounds.flac (2.08–2.68 s)` → `footsteps/wet/3.mp3`
-- `water_sounds.flac (4.68–5.06 s)` → `footsteps/wet/4.mp3`
-- `water_sounds.flac (5.3–5.66 s)` → `footsteps/wet/5.mp3`
-- `water_sounds.flac (7.32–7.69 s)` → `footsteps/wet/6.mp3`
 
 ## [Jonathan Shaw (InspectorJ)](https://freesound.org/people/InspectorJ/sounds/376415/), loop by AntumDeluge · [Wind Loop](https://opengameart.org/content/wind-loop)
 
@@ -294,3 +253,50 @@ The public HQ MP3 preview of this CC0 recording was used. The original WAV requi
 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
 
 - `fire-1.wav` → `ambient/foundry/1.mp3`
+
+## Stage 10 edits
+
+All 50 edits below are mono MP3 at 44.1 kHz and 160 kb/s. Processing included resampling, band filtering, RMS gain with peak headroom and short edge fades. Lists follow output numbering starting at 1. Samples are edited library effects. Phase labels for breaths are inferred from the envelope.
+
+### Will Leamon (will_leamon) · [Fleshy Fight Sounds](https://opengameart.org/content/fleshy-fight-sounds)
+
+Additional Sound FX by Will Leamon
+
+[OGA-BY 3.0](https://opengameart.org/content/oga-by-30-faq) · `fleshy_fight_sounds.zip`
+
+- `punch_1a.wav`, `punch_1b.wav`, `punch_alt-2a.wav`, `punch_alt-2b.wav`, `hammer-1a.wav`, `hammer-1b.wav` → `impacts/thud/1.mp3` through `6.mp3`. Up to 240 ms from attack, 68–1350 Hz with parallel 300–2100 Hz.
+- `sword-1a.wav`, `sword-1b.wav`, `piercing-1a.wav`, `piercing-1b.wav` → `injury/cut/1.mp3` through `4.mp3` (147 ms at 400–4800 Hz) and `injury/meat/1.mp3` through `4.mp3` (up to 320 ms mixed with fruit by OwlishMedia, see below).
+
+### Zane Little Music · [Deep Bone Crack/Break SFX](https://opengameart.org/content/deep-bone-crackbreak-sfx)
+
+[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) · `deep_breaks.zip`
+
+- `Deep Break 1.wav`, `2`, `6`, `7`, `9`, `10` → `injury/bone/1.mp3` through `6.mp3`. 145–5800 Hz, about 22 ms before to 203 ms after the peak.
+
+### congusbongus · [Footsteps on different surfaces](https://opengameart.org/content/footsteps-on-different-surfaces)
+
+[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) · `footsteps_0.zip`, per `footsteps/water/license.txt`. Derived from [Water Footsteps by EminYILDIRIM](https://freesound.org/people/EminYILDIRIM/sounds/608663/) and [footstep-concrete.wav by swuing](https://freesound.org/people/swuing/sounds/38873/).
+
+- `footsteps/water/0.ogg`, `1.ogg`, `2.ogg`, `3.ogg`, `4.ogg`, `0.ogg` → `footsteps/wet/1.mp3` through `6.mp3`. First 142, 150, 133, 119, 162 ms and 63–189 ms respectively. 460–5200 Hz mixed with fruit by OwlishMedia.
+
+### OwlishMedia · [Sound Effects Pack](https://opengameart.org/content/sound-effects-pack)
+
+[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
+
+- `Impacts/fruit1.wav`, `fruit2.wav`, `fruit3.wav` repeated in order under `injury/meat/1.mp3` through `4.mp3` (155–2500 Hz) and `footsteps/wet/1.mp3` through `6.mp3` (320–2600 Hz). Other contributors and excerpts are listed above.
+- `Human/breath-male.wav` → `breathing/in/N.mp3` and `breathing/out/N.mp3`, respectively before and after the split below, 160–5800 Hz. Fade in/out of 67/146 ms for variants 1–6, 42/103 ms for 7–12.
+
+| N | Start (s) | Split (s) | End (s) |
+|---|---|---|---|
+| 1 | 17.78 | 18.96 | 19.86 |
+| 2 | 15.79 | 16.98 | 17.78 |
+| 3 | 13.85 | 14.95 | 15.77 |
+| 4 | 12.18 | 13.07 | 13.91 |
+| 5 | 10.62 | 11.38 | 12.12 |
+| 6 | 9.42 | 9.98 | 10.65 |
+| 7 | 8.38 | 8.94 | 9.43 |
+| 8 | 7.28 | 7.77 | 8.38 |
+| 9 | 6.48 | 6.83 | 7.28 |
+| 10 | 5.63 | 6.01 | 6.48 |
+| 11 | 4.86 | 5.18 | 5.67 |
+| 12 | 4 | 4.42 | 4.86 |

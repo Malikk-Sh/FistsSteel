@@ -14,8 +14,26 @@ const catalog = JSON.parse(
 );
 const base = process.env.BASE || 'http://localhost:4173';
 const files = fs.readdirSync('public/audio', { recursive: true }).filter((x) => x.endsWith('.mp3'));
-for (const f of files) assert(fs.readFileSync('public/audio/' + f).equals(fs.readFileSync('dist/audio/' + f)));
-assert.equal(files.length, 217);
+for (const f of files)
+  assert(fs.readFileSync('public/audio/' + f).equals(fs.readFileSync('dist/audio/' + f)));
+assert(files.length > 0);
+assert.deepEqual(Object.values(catalog).flat().sort(), files.sort());
+assert.deepEqual(
+  fs
+    .readdirSync('dist/audio', { recursive: true })
+    .filter((x) => x.endsWith('.mp3'))
+    .sort(),
+  files,
+);
+for (const [file, hash] of Object.entries(require('./protected-audio.json').sha256))
+  assert.equal(
+    require('node:crypto')
+      .createHash('sha256')
+      .update(fs.readFileSync('public/audio/' + file))
+      .digest('hex'),
+    hash,
+    file,
+  );
 
 async function test(canvas) {
   const browser = await chromium.launch({
@@ -23,7 +41,11 @@ async function test(canvas) {
     args: canvas ? ['--disable-webgl'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
   });
   try {
-    const p = await browser.newPage({ viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true });
+    const p = await browser.newPage({
+      viewport: { width: 844, height: 390 },
+      isMobile: true,
+      hasTouch: true,
+    });
     const errors = [],
       served = new Set();
     p.on('pageerror', (e) => errors.push(e.message));
@@ -77,10 +99,10 @@ async function test(canvas) {
     assert.equal(full.loaded, files.length);
     assert.equal(full.missing, 0);
     for (const f of files) assert(served.has(f), f);
-    assert.deepEqual(await p.evaluate(() => [__app.audio.mixer.preset, __app.save.data.settings.mix.voices]), [
-      'headphones',
-      0.45,
-    ]);
+    assert.deepEqual(
+      await p.evaluate(() => [__app.audio.mixer.preset, __app.save.data.settings.mix.voices]),
+      ['headphones', 0.45],
+    );
     const validation = await p.evaluate(() => {
       const a = __app.audio;
       let max = 0,
@@ -143,7 +165,7 @@ async function test(canvas) {
       a.stopEffects();
       return captured.size;
     }, catalog);
-    assert.equal(all, 217);
+    assert.equal(all, files.length);
     await tap('Голос 1');
     await tap('Стоп');
     await tap('Назад');
@@ -242,9 +264,9 @@ async function test(canvas) {
       b.restart();
       return result;
     });
-    assert.equal(checked.log.filter((x) => x[0] === 'contact').length, 1, JSON.stringify(checked));
+    assert.equal(checked.log.filter((x) => x[0] === 'thud').length, 1, JSON.stringify(checked));
     assert(checked.slow && checked.playing && checked.stopped && !checked.active, JSON.stringify(checked));
-    assert(checked.rates.some((e) => e.file.includes('contact') && e.rate > 0.65 && e.rate < 0.9));
+    assert(checked.rates.some((e) => e.file.includes('impacts/thud') && e.rate > 0.65 && e.rate < 0.9));
     const vocals = await p.evaluate(() => {
       const voice = snd.actors.get(app.battle.hero.id);
       const count = () => [...snd.mixer.active.values()].filter((v) => v.group === voice.group).length;
@@ -348,6 +370,7 @@ async function failures(browser) {
   await p.route('**/audio/**/*.mp3', async (r) => {
     const f = r.request().url();
     if (f.includes('/audio/footsteps/sand/')) await gate;
+    if (f.includes('/audio/impacts/thud/')) return r.fulfill({ status: 404 });
     if (f.includes('/audio/liquid/drop/1.mp3')) return r.fulfill({ status: 404 });
     if (f.includes('/audio/liquid/drop/2.mp3')) return r.fulfill({ body: 'broken' });
     return r.continue();
@@ -369,7 +392,19 @@ async function failures(browser) {
   await p.waitForFunction(() => __app.audio.stats.pending === 0);
   const end = await p.evaluate(() => __app.audio.stats);
   assert.equal(end.samples, start[2]);
-  assert.equal(end.missing, 2);
+  assert.equal(end.missing, 2 + catalog.thud.length);
+  const rescue = await p.evaluate(() => {
+    const a = __app.audio;
+    a.stopEffects();
+    const n = a.stats.fallbacks;
+    const accepted = a.play('thud', { actor: 1, heavy: true });
+    const nodes = [...a.mixer.active.keys()].map(
+      (x) => x.type || (x.buffer === a.synth.noise ? 'noise' : 'other'),
+    );
+    a.stopEffects();
+    return [accepted, a.stats.fallbacks - n, nodes, a.stats.sources];
+  });
+  assert.deepEqual(rescue, [true, 1, ['noise', 'triangle'], 0]);
   console.log('failure injection', end);
 }
 (async () => {

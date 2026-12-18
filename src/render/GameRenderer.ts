@@ -289,7 +289,9 @@ export class GameRenderer {
     this.wounds.stainBlade(view.group, tip);
   }
 
+  boneContacts?: Set<SimEvent>;
   handleEvents(events: SimEvent[], fatal = false): void {
+    this.boneContacts?.clear();
     if (fatal) this.shake(0.125, true);
     for (const e of events) {
       switch (e.type) {
@@ -321,6 +323,7 @@ export class GameRenderer {
             if (this.hitMarks && !e.armored && e.dmg === 'cut') this.transfer(e.by, deep ? 0.88 : 0.25, e.pos, e.pass, e.fighter);
             if (fv && e.mark) {
               const local = fv.addMark(e.seg, e.mark, e.cut, e.armored);
+              if (deep && local && local === fv.exposedAt) (this.boneContacts ??= new Set()).add(e);
               const anchor = fv.segs.get(e.seg)?.group;
               if (this.hitMarks && !e.armored && local && anchor) {
                 const volume = Math.min(1.2, (deep ? 0.4 + e.mark.depth * 0.58 : 0.05 + e.mark.depth * 0.53)

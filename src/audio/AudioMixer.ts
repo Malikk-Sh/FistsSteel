@@ -37,6 +37,7 @@ export class AudioMixer {
   private arena?: ArenaId;
   limit = 24;
   peak = 0;
+  accepted = 0;
   stolen = 0;
   dropped = 0;
   preset: Preset = 'real';
@@ -189,6 +190,7 @@ export class AudioMixer {
       r.pos && (r.channel === 'voices' || r.channel === 'breathing') && this.limit === 24
         ? { pos: r.pos, gain: r.gain, pan: stereo }
         : undefined;
+    this.accepted++;
     this.active.set(src, { priority: r.priority, group: r.group, nodes, gain, loop: r.loop, follow });
     this.peak = Math.max(this.peak, this.active.size);
     src.onended = () => this.release(src);
@@ -218,6 +220,7 @@ export class AudioMixer {
           g.setValueAtTime(g.value, t);
           g.linearRampToValueAtTime(0, t + fade);
           v.group = undefined;
+          v.follow = undefined;
           src.stop(t + fade);
         }
       }

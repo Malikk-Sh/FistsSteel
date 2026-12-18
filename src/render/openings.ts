@@ -8,7 +8,7 @@ import { trunkInterior } from './torso';
 
 export interface Opening {
   w: Wound; u: V; v: V; n: V; half: number; width: number;
-  id: SegId; repeat: boolean;
+  id: SegId; repeat: boolean; lastOverlap?: Wound;
 }
 
 /** Состояние только для представления. Пересекающиеся разрезы берут одну общую полость. */
@@ -25,6 +25,7 @@ export function openings(id: SegId, wounds: Wound[]) {
     if (prev) {
       if (!prev.repeat) { prev.width *= 1.24; prev.half *= 1.06; }
       prev.repeat = true;
+      prev.lastOverlap = w;
       continue;
     }
     if (id === 'head') {
