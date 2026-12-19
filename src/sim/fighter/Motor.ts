@@ -61,6 +61,7 @@ export class Motor {
   // Amount of forward free running. Aiming, sidesteps and turning need a shorter plant.
   sprint = 0;
   private travelTime = 0;
+  private reverseStride = false;
   get traveling() { return this.travelTime > 0; }
   private accel = 0;
   /** Направление для взгляда и мягкого наведения. */
@@ -132,6 +133,7 @@ export class Motor {
     this.mode = m;
     this.gazeLead = this.shoulderLead = this.hipLag = this.pivot = 0;
     this.travelTime = this.sprint = 0;
+    this.reverseStride = false;
     this.gait = 'idle';
     this.feet.L.reset(this.heading);
     this.feet.R.reset(this.heading);
@@ -545,6 +547,11 @@ export class Motor {
     R.support(this, dt, grip * (L.grounded ? .5 - shift : 1));
   }
 
+  get trackingStride(): boolean {
+    return this.mode === 'stand' && this.gait !== 'idle' && !this.reverseStride
+      && this.f.caps.move === 'walk' && !this.f.arms.kickActive;
+  }
+
   /** Шаговый планировщик для двух ног. */
   private updateFeetWalk(dt: number, holdStance: boolean): void {
     const f = this.f;
@@ -557,6 +564,7 @@ export class Motor {
     const pace = .7 * speed + .3 * Math.min(actual, 4);
     const along = this.moveVel.dot(fwd) / Math.max(.01, speed);
     const back = smoothstep(.3, .92, -along);
+    if (speed > .05) this.reverseStride = along < -.3;
     const lateral = smoothstep(.6, .95, Math.abs(this.moveVel.dot(left)) / Math.max(.01, speed));
     if (this.travelTime > 0) this.gait = !f.intent.active || this.accel < -6 ? 'brake' :
       lateral > .7 ? 'side' : back > .65 ? 'back' : Math.abs(along) < .89 ? 'diagonal' :
@@ -921,7 +929,9 @@ export class Motor {
       rag.seg[ft].relTarget.copy(loInv).multiply(_q2);
       // Release the world-horizontal sole target while the shin swings past it.
       // Keep some roll even at mid-swing and restore the landing yaw before loading.
-      if (walking && foot.swing && f.caps.move === 'walk' && !f.arms.kickActive) {
+      // Backward steps already reverse their heel roll. Keep the toe available
+      // for braking there, instead of pointing it down along the shin.
+      if (foot.swing && this.trackingStride) {
         rag.seg[ft].relTarget.slerp(_q2.identity(), 0.875 * Math.sin(Math.PI * foot.t));
       }
       const tone = turning ? 1 - .55 * smoothstep(.5,1.8,Math.abs(lag)) : 1;
