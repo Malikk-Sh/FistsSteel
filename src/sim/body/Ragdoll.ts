@@ -74,6 +74,7 @@ export interface MuscleTuning {
   reaction: number;
   recovery?: boolean;
   predictFall?: number;
+  striding?: boolean;
   /** Приведённая инерция для стыков с реакцией (пассивное лежание, подъём): гасит раскачку лёгкого таза. */
   reducedInertia?: boolean;
   /** Отдельная доля реакции для ног (если задана). */
@@ -257,7 +258,11 @@ export class Ragdoll {
       const parent = s.pieceParent ?? this.seg[s.def.parent].cache;
       const passive = this.tuning.recovery || !!this.tuning.reaction || !s.attached ||
         s.actuator === 'off' || s.muscleScale < 0.01;
-      s.stop.update(this.pw.world, s.joint, JOINTS[id], parent, s.cache, dt, passive, s.attached ? this.tuning.predictFall ?? 0 : 0);
+      // Anticipate one integration step only at driven ankles. The existing
+      // unilateral cone brake ignores inward motion and the passive chains.
+      const stride = this.tuning.striding && !passive && (id === 'footL' || id === 'footR');
+      const forecast = stride ? 1 : s.attached ? this.tuning.predictFall ?? 0 : 0;
+      s.stop.update(this.pw.world, s.joint, JOINTS[id], parent, s.cache, dt, passive, forecast);
     }
   }
 

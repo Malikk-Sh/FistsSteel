@@ -919,6 +919,11 @@ export class Motor {
       }
       const loInv = _q1.copy(_ik.lower).invert();
       rag.seg[ft].relTarget.copy(loInv).multiply(_q2);
+      // Release the world-horizontal sole target while the shin swings past it.
+      // Keep some roll even at mid-swing and restore the landing yaw before loading.
+      if (walking && foot.swing && f.caps.move === 'walk' && !f.arms.kickActive) {
+        rag.seg[ft].relTarget.slerp(_q2.identity(), 0.875 * Math.sin(Math.PI * foot.t));
+      }
       const tone = turning ? 1 - .55 * smoothstep(.5,1.8,Math.abs(lag)) : 1;
       for (const id of [th, sn, ft]) rag.seg[id].muscleScale = tone;
     }
