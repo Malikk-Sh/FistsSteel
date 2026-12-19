@@ -386,6 +386,7 @@ export class Fighter {
     // A single mobile leg needs more anticipation, but a softer stop during a hop.
     this.rag.tuning.predictFall = !resting && this.caps.move !== 'crawl' && this.rag.tuning.recovery
       ? this.caps.move === 'hop' ? 1.4 : 1.23 : 0;
+    this.rag.tuning.striding = this.motor.trackingStride;
     this.rag.tuning.damping = this.rag.tuning.recovery ? 10 : this.motor.idle.active ? 36 : undefined;
     if (resting || this.headOutcome) {
       const fade = this.headOutcome ? 0 : Math.min(1, (1.2 - this.relaxedFor) / 0.9);

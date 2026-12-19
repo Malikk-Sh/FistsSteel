@@ -617,12 +617,16 @@ export class Arms {
   private previousX = 0;
   private previousY = 0;
   private gripCatch = 0;
+  private gripBrake = 0;
   update(dt: number, t: number): void {
     const f = this.f;
     const input = f.intent;
     // Keep fine tracking compliant. A quick change in the held stick loads the second arm.
     const continuous = input.aimActive && input.swordStick && !input.legacyStickMode && !input.active;
     const delta = Math.hypot(input.aimX - this.previousX, input.aimY - this.previousY);
+    // A landing can outlast the walk planner. Let the supporting shoulder
+    // absorb the last part of the stop, then restore standing compliance.
+    this.gripBrake = f.motor.traveling ? .05 : Math.max(0, this.gripBrake - dt);
     this.gripCatch = !continuous ? 0 : delta > .32 && this.previousX ** 2 + this.previousY ** 2 > .16
       ? .24 : Math.max(0, this.gripCatch - dt);
     this.previousX = continuous ? input.aimX : 0;
@@ -1970,15 +1974,25 @@ export class Arms {
         const hand = f.rag.seg[ARM_CHAIN[h][2]].cache;
         const lag = _v8.subVectors(socket, hand.pos);
         const gap = lag.length();
-        if (f.intent.swordStick && f.intent.aimActive && !f.intent.active && gap > 0.06 && !f.partial?.seg.endsWith(h)) {
+        const snap = this.gripCatch > 0;
+        const loaded = snap || this.gripBrake > 0;
+        if (f.intent.swordStick && f.intent.aimActive && !f.intent.active &&
+            gap > (loaded ? .015 : .06) && !f.partial?.seg.endsWith(h)) {
           // A unilateral spring only when the supporting hand lags. Never drive the item twice.
           lag.multiplyScalar(1 / gap);
           const closing = _v9.copy(hand.lin).sub(blade.cache.velocityAt(socket, _v11)).dot(lag);
-          const dv = this.gripCatch > 0
-            ? Math.max(0, (gap - .04) * 55 - closing) * smoothstep(.06, .095, gap + Math.max(0, -closing) * DT)
-            : Math.max(0, (gap - .06) * 40 - closing) * smoothstep(.06, .105, gap);
+          // A continuous sweep can reverse over several ticks without crossing
+          // the snap threshold. Use separation speed at the moving socket, with
+          // a small dead band. A sudden reversal takes up the last centimetre sooner.
+          const predicted = gap + Math.max(0, -closing) * DT;
+          const slack = snap ? .01 : loaded ? .015 : .06;
+          const rate = snap ? 70 : loaded ? 65 : 40;
+          const weight = snap ? smoothstep(.02, .06, predicted)
+            : loaded ? smoothstep(.015, .055, predicted) : smoothstep(.06, .105, gap);
+          const dv = Math.max(0, (gap - slack) * rate - closing) * weight;
           if (dv > 1e-4) {
-            hand.body.applyImpulse(lag.multiplyScalar(Math.min((this.gripCatch ? 275 : 210) * DT, hand.mass * dv * (this.gripCatch ? .96 : .8))), true);
+            const impulse = Math.min((snap ? 275 : loaded ? 250 : 210) * DT, hand.mass * dv * (loaded ? .96 : .8));
+            hand.body.applyImpulse(lag.multiplyScalar(impulse), true);
             f.rag.seg[ARM_CHAIN[h][0]].cache.body.applyImpulse(lag.negate(), true);
           }
         }
