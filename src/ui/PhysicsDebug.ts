@@ -14,7 +14,7 @@ const stages = { brace:'упор', tuck:'группировка', roll:'пере
 const DEG = 180 / Math.PI;
 const physical = '#33ecff', visual = '#ffe078', red = '#ff364c', green = '#77ffae';
 const axes = [new Vector3(1,0,0), new Vector3(0,1,0), new Vector3(0,0,1)];
-const probe = new JointAngles();
+const probe = new JointAngles(), rendered = new JointAngles();
 const point = new Vector3(), pivot = new Vector3(), next = new Vector3(), prev = new Vector3();
 const axis = new Vector3(), com = new Vector3(), q = new Quaternion();
 
@@ -109,10 +109,12 @@ export class PhysicsDebug {
       this.line(pivot, body.com, color, 2);
       this.dot(pivot, color, over ? 4 : 2);
       if (id !== chosen) continue;
+      const parentQ = s.pieceParent ? parent.rot : view.segs.get(s.def.parent)!.group.quaternion;
+      rendered.measure(p, parentQ, model.quaternion);
       const deg = (angle: number) => Math.round(angle * DEG) + '°';
       status = (p.axis === 'X' ? 'Шарнир X' : 'Наклон ' + deg(probe.swing) + ' / ' + deg(probe.radius))
         + '\n' + p.axis + ' ' + deg(probe.twist) + ' [' + deg(p.twist[0]) + '…' + deg(p.twist[1]) + ']'
-        + '\nВыход ' + deg(probe.excess) + ' · ' + (body.body.isSleeping() ? 'сон' : 'активен');
+        + '\nВыход физ. ' + deg(probe.excess) + ' · вид. ' + deg(rendered.excess) + ' · ' + (body.body.isSleeping() ? 'сон' : 'активен');
       const orientation = parent.rot;
       axes.forEach((v,i) => this.line(pivot, next.copy(v).applyQuaternion(orientation).multiplyScalar(0.23).add(pivot),
         ['#ff8366',green,'#708fff'][i], 2.5));
