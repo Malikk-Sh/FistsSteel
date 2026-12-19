@@ -1970,15 +1970,20 @@ export class Arms {
         const hand = f.rag.seg[ARM_CHAIN[h][2]].cache;
         const lag = _v8.subVectors(socket, hand.pos);
         const gap = lag.length();
-        if (f.intent.swordStick && f.intent.aimActive && !f.intent.active && gap > 0.06 && !f.partial?.seg.endsWith(h)) {
+        if (f.intent.swordStick && f.intent.aimActive && !f.intent.active && gap > 0.02 && !f.partial?.seg.endsWith(h)) {
           // A unilateral spring only when the supporting hand lags. Never drive the item twice.
           lag.multiplyScalar(1 / gap);
           const closing = _v9.copy(hand.lin).sub(blade.cache.velocityAt(socket, _v11)).dot(lag);
+          // A continuous sweep can reverse over several ticks without crossing
+          // the snap threshold. Use separation speed at the moving socket, with
+          // a small dead band. Keep the existing softer catch on a sudden jump.
+          const predicted = gap + Math.max(0, -closing) * DT;
           const dv = this.gripCatch > 0
-            ? Math.max(0, (gap - .04) * 55 - closing) * smoothstep(.06, .095, gap + Math.max(0, -closing) * DT)
-            : Math.max(0, (gap - .06) * 40 - closing) * smoothstep(.06, .105, gap);
+            ? Math.max(0, (gap - .04) * 55 - closing) * smoothstep(.06, .095, predicted)
+            : Math.max(0, (gap - .02) * 65 - closing) * smoothstep(.02, .06, predicted);
           if (dv > 1e-4) {
-            hand.body.applyImpulse(lag.multiplyScalar(Math.min((this.gripCatch ? 275 : 210) * DT, hand.mass * dv * (this.gripCatch ? .96 : .8))), true);
+            const impulse = Math.min((this.gripCatch ? 275 : 250) * DT, hand.mass * dv * .96);
+            hand.body.applyImpulse(lag.multiplyScalar(impulse), true);
             f.rag.seg[ARM_CHAIN[h][0]].cache.body.applyImpulse(lag.negate(), true);
           }
         }
