@@ -89,3 +89,54 @@ it('does not pull a shield or sword into the guard pose', () => {
     sim.dispose();
   }
 });
+
+it('drops the grip target immediately when disarmed, including during a quick reversal', () => {
+  const sim = newSim(7);
+  const f = sim.addFighter(heroSpec('long_sword', 'right'), new Vector3(), 0, 0, true);
+  const view = new FighterView(f, new Texture());
+  try {
+    f.intent.swordStick = f.intent.aimActive = true;
+    f.intent.aimSeq++;
+    for (let n = 0; n < 72; n++) {
+      f.intent.aimX = n < 69 ? 0.9 : -0.9;
+      sim.tick();
+      view.sync(1, DT);
+    }
+    expect(f.arms.supportHand()).toBe('L');
+    sim.combat.forceDisarm(f, 'R');
+    expect(f.arms.supportHand()).toBeNull();
+    for (let n = 0; n < 12; n++) {
+      sim.tick();
+      view.sync(1, DT);
+      for (const id of ['handL', 'handR'] as const) {
+        const palm = view.segs.get(id)!.group;
+        expect(palm.position.distanceTo(f.rag.seg[id].cache.pos)).toBeLessThan(1e-6);
+        if (n === 11) expect(palm.quaternion.angleTo(f.rag.seg[id].cache.rot)).toBeLessThan(0.002);
+      }
+    }
+  } finally {
+    view.dispose();
+    sim.dispose();
+  }
+});
+
+it('does not use a partially detached forearm to cover a wound', () => {
+  const sim = newSim();
+  const f = sim.addFighter(heroSpec(null), new Vector3(), 0, 0, true);
+  const view = new FighterView(f, new Texture());
+  try {
+    sim.partialCuts = true;
+    sim.queueBench(f, { kind: 'partial', seg: 'foreArmL', anatomy: true });
+    view.flash('chest');
+    for (let n = 0; n < 8; n++) {
+      sim.tick();
+      view.sync(1, DT);
+      expect(f.partial?.seg).toBe('foreArmL');
+      const palm = view.segs.get('handL')!.group;
+      expect(palm.position.distanceTo(f.rag.seg.handL.cache.pos)).toBeLessThan(1e-6);
+    }
+  } finally {
+    view.dispose();
+    sim.dispose();
+  }
+});

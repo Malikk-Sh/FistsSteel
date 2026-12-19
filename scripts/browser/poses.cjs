@@ -172,7 +172,11 @@ function experiment({ name, hz = 60, low = false, other = false, draw = 0 }) {
     }
     for (const o of sim.items) for (const x of [...o.cache.pos, ...o.cache.rot]) add(x);
     for (const e of sim.events)
-      events.push([n, e.type, e.by, e.fighter, e.seg, e.cut, e.status, e.intensity, e.pos?.toArray?.()]);
+      // A JSON reference stores absent array fields as null.
+      events.push([
+        n, e.type, e.by ?? null, e.fighter ?? null, e.seg ?? null,
+        e.cut ?? null, e.status ?? null, e.intensity ?? null, e.pos?.toArray?.() ?? null,
+      ]);
     physics.push(record);
   };
   let gripStart;
@@ -198,8 +202,12 @@ function experiment({ name, hz = 60, low = false, other = false, draw = 0 }) {
     const gap = h.position.distanceTo(before) * 100;
     const jump = lastQ ? lastQ.angleTo(h.quaternion) * D : 0;
     lastQ = h.quaternion.clone();
+    angles.measure(JOINTS[hand], group(fore).quaternion, h.quaternion);
     const row = {
       frame,
+      swing: angles.swing * D,
+      radius: angles.radius * D,
+      twist: angles.twist * D,
       n,
       alpha,
       fine: view.fine,
@@ -376,6 +384,34 @@ async function run() {
         r.grip.delta?.p95.toFixed(2),
         r.grip.visible?.peak.toFixed(2),
       );
+      if (process.env.REST && name === 'B' && r.outcome === 'victory') {
+        // Keep the 180-frame metrics above independent of post-result observation.
+        r.rest = await page.evaluate((hz) => {
+          const app = window.__app, b = app.battle;
+          for (let i = 0; i < hz * 5 && !b.enc.outcomeReady; i++) app.stepFrame(1 / hz);
+          const hero = b.hero, sim = b.sim;
+          const start = hero.pelvisPos().clone(), last = start.clone();
+          const result = { start: sim.tickCount, ticks: 0, steps: 0, max: 0, end: 0, path: 0, asleep: false };
+          const tick = sim.tick;
+          sim.tick = function (...args) {
+            tick.apply(this, args);
+            const p = hero.pelvisPos();
+            result.end = 100 * Math.hypot(p.x - start.x, p.z - start.z);
+            result.max = Math.max(result.max, result.end);
+            result.path += 100 * Math.hypot(p.x - last.x, p.z - last.z);
+            last.copy(p);
+            result.ticks++;
+            result.steps += sim.events.filter((e) => e.type === 'step' && e.fighter === hero.id).length;
+          };
+          for (let i = 0; i < hz * 30; i++) app.stepFrame(1 / hz);
+          result.asleep = b.enc.enemies[0].motor.pelvis.body.isSleeping();
+          return result;
+        }, r.hz);
+        console.log(c, 'rest', r.rest);
+        assert.equal(r.rest.ticks, 1800);
+        assert.equal(r.rest.steps, 0);
+        assert(r.rest.max <= 2 && r.rest.asleep);
+      }
       results[c] = r;
     }
     fs.writeFileSync(process.env.OUT || 'poses.json', JSON.stringify(results));
