@@ -35,6 +35,7 @@ const _b = new THREE.Vector3();
 const _o = new THREE.Vector3();
 const _d = new THREE.Vector3();
 
+const gripSides = ['L', 'R'] as const;
 const gripIK = makeTwoBoneResult();
 const shoulder = new THREE.Vector3();
 const palm = new THREE.Vector3();
@@ -708,6 +709,8 @@ export class FighterView {
 
   private readonly bends = { L: new BendHistory(), R: new BendHistory() };
   private readonly gripTurn = { L: 0, R: 0 };
+  private readonly lastPalm = { L: new THREE.Quaternion(), R: new THREE.Quaternion() };
+  private gripRelease = 0;
 
   /** Накладываем реакцию на заново интерполированную позу. Кэши Rapier не меняются. */
   private react(dt: number) {
@@ -758,8 +761,27 @@ export class FighterView {
     if (!support || !item || !main) {
       this.bends.L.valid = this.bends.R.valid = false;
       this.gripBlend = 0;
+      // Let go immediately. Fade only the palm orientation, never pull a
+      // released arm toward a dropped weapon or keep an obsolete IK target.
+      if (f.motor.mode !== 'stand' || f.status !== 'active') this.gripRelease = 0;
+      if (this.gripRelease > 0) {
+        this.gripRelease = Math.max(0, this.gripRelease - dt);
+        for (const side of gripSides) {
+          if (!f.armOk(side) || f.partial?.seg.endsWith(side) || f.hands[side]?.profile.category === 'shield') continue;
+          const [, fa, hd] = ARM_CHAIN[side];
+          const lower = this.segs.get(fa)!.group.quaternion;
+          const hand = this.segs.get(hd)!.group.quaternion;
+          const q = this.lastPalm[side];
+          q.slerp(hand, dt / (this.gripRelease + dt));
+          palmRotation.copy(lower).invert().multiply(q);
+          limitTarget(side === 'L' ? JOINTS.handL : JOINTS.handR, palmRotation);
+          hand.multiplyQuaternions(lower, palmRotation);
+          q.copy(hand);
+        }
+      }
       return;
     }
+    this.gripRelease = f.partial ? 0 : .14;
     this.gripBlend = Math.min(1, this.gripBlend + dt * 10);
     const chest = this.segs.get('chest')!.group;
     const c = item.cache;
@@ -801,6 +823,7 @@ export class FighterView {
       palmRotation.slerp(twistRotation.identity(), blend);
       palmRotation.multiply(twistRotation.setFromAxisAngle(axis, THREE.MathUtils.lerp(physicalTurn, turn, blend)));
       hand.quaternion.multiplyQuaternions(lower.quaternion, palmRotation);
+      this.lastPalm[side].copy(hand.quaternion);
     }
   }
 
