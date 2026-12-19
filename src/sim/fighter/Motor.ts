@@ -61,7 +61,7 @@ export class Motor {
   // Amount of forward free running. Aiming, sidesteps and turning need a shorter plant.
   sprint = 0;
   private travelTime = 0;
-  private reverseStride = false;
+  private loadedStride = false;
   get traveling() { return this.travelTime > 0; }
   private accel = 0;
   /** Направление для взгляда и мягкого наведения. */
@@ -133,7 +133,7 @@ export class Motor {
     this.mode = m;
     this.gazeLead = this.shoulderLead = this.hipLag = this.pivot = 0;
     this.travelTime = this.sprint = 0;
-    this.reverseStride = false;
+    this.loadedStride = false;
     this.gait = 'idle';
     this.feet.L.reset(this.heading);
     this.feet.R.reset(this.heading);
@@ -486,6 +486,12 @@ export class Motor {
       this.hipLag = approach(clamp(this.hipLag + delta, -.43, .43), 0, dt * (this.pivot ? 7 : 10));
     } else this.gazeLead = this.shoulderLead = this.hipLag = 0;
 
+    // A fast approach in a duel has to brake into weapon range. Carry
+    // clearance through the last step after release. A wide pivot has its
+    // own shorter steps and softer drive. Leave ordinary running alone.
+    if (!this.travelTime || this.pivot) this.loadedStride = false;
+    if (!this.pivot && f.intent.active && f.intent.mag > .8 && f.focus
+        && f.distTo(f.focus) < COMBAT_RANGE) this.loadedStride = true;
     if (hop || f.arms.kickActive || f.arms.reachItem) this.travelTime = 0;
     else if (f.intent.active && f.intent.mag > 0) this.travelTime = .45;
     else if (this.pivot) this.travelTime = .32;
@@ -548,7 +554,7 @@ export class Motor {
   }
 
   get trackingStride(): boolean {
-    return this.mode === 'stand' && this.gait !== 'idle' && !this.reverseStride
+    return this.mode === 'stand' && this.gait !== 'idle' && this.loadedStride
       && this.f.caps.move === 'walk' && !this.f.arms.kickActive;
   }
 
@@ -564,7 +570,7 @@ export class Motor {
     const pace = .7 * speed + .3 * Math.min(actual, 4);
     const along = this.moveVel.dot(fwd) / Math.max(.01, speed);
     const back = smoothstep(.3, .92, -along);
-    if (speed > .05) this.reverseStride = along < -.3;
+    if (speed > .05 && along < -.3) this.loadedStride = false;
     const lateral = smoothstep(.6, .95, Math.abs(this.moveVel.dot(left)) / Math.max(.01, speed));
     if (this.travelTime > 0) this.gait = !f.intent.active || this.accel < -6 ? 'brake' :
       lateral > .7 ? 'side' : back > .65 ? 'back' : Math.abs(along) < .89 ? 'diagonal' :
@@ -932,7 +938,7 @@ export class Motor {
       // Backward steps already reverse their heel roll. Keep the toe available
       // for braking there, instead of pointing it down along the shin.
       if (foot.swing && this.trackingStride) {
-        rag.seg[ft].relTarget.slerp(_q2.identity(), 0.875 * Math.sin(Math.PI * foot.t));
+        rag.seg[ft].relTarget.slerp(_q2.identity(), 0.97 * Math.sin(Math.PI * foot.t));
       }
       const tone = turning ? 1 - .55 * smoothstep(.5,1.8,Math.abs(lag)) : 1;
       for (const id of [th, sn, ft]) rag.seg[id].muscleScale = tone;

@@ -258,10 +258,10 @@ export class Ragdoll {
       const parent = s.pieceParent ?? this.seg[s.def.parent].cache;
       const passive = this.tuning.recovery || !!this.tuning.reaction || !s.attached ||
         s.actuator === 'off' || s.muscleScale < 0.01;
-      // Anticipate one integration step only at driven ankles. The existing
+      // Anticipate one and a half integration steps only at driven ankles. The existing
       // unilateral cone brake ignores inward motion and the passive chains.
       const stride = this.tuning.striding && !passive && (id === 'footL' || id === 'footR');
-      const forecast = stride ? 1 : s.attached ? this.tuning.predictFall ?? 0 : 0;
+      const forecast = stride ? 1.5 : s.attached ? this.tuning.predictFall ?? 0 : 0;
       s.stop.update(this.pw.world, s.joint, JOINTS[id], parent, s.cache, dt, passive, forecast);
     }
   }
