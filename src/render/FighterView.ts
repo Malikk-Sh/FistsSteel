@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Brace } from './Brace';
 import { IdleMotion } from './IdleMotion';
-import { JOINTS, limitTarget } from '../sim/body/JointLimits';
+import { JOINTS, JointAngles, limitTarget } from '../sim/body/JointLimits';
 import { Fighter } from '../sim/fighter/Fighter';
 import { BendHistory, makeTwoBoneResult, solveGripArm } from '../sim/body/ik';
 import { ARM_CHAIN, SEG_IDS, SegId, sideSign,isCore } from '../sim/body/skeleton';
@@ -41,6 +41,8 @@ const palm = new THREE.Vector3();
 const hiltAxis = new THREE.Vector3();
 const fingerAxis = new THREE.Vector3();
 const palmRotation = new THREE.Quaternion();
+const wristAngles = new JointAngles();
+const twistRotation = new THREE.Quaternion();
 
 /** Сохранённый след на модели: живёт в системе звена, держится до конца боя (в пределах бюджета). */
 interface MarkView {
@@ -705,7 +707,7 @@ export class FighterView {
   private readonly brace = new Brace();
 
   private readonly bends = { L: new BendHistory(), R: new BendHistory() };
-  private readonly gripRot = { L: new THREE.Quaternion(), R: new THREE.Quaternion() };
+  private readonly gripTurn = { L: 0, R: 0 };
 
   /** Накладываем реакцию на заново интерполированную позу. Кэши Rapier не меняются. */
   private react(dt: number) {
@@ -778,24 +780,26 @@ export class FighterView {
       if (excess > 0) shoulder.addScaledVector(_d.subVectors(palm, shoulder).normalize(), Math.min(0.08, excess));
       solveGripArm(shoulder, palm, chest.quaternion, sideSign(side), sk.upperArmLen, sk.foreArmLen, sk.handOffset, gripIK, this.bends[side], dt);
       const blend = Math.min(this.gripBlend, 0.112 / Math.max(0.001, hand.position.distanceTo(gripIK.end)));
+      const joint = side === 'L' ? JOINTS.handL : JOINTS.handR;
+      palmRotation.copy(lower.quaternion).invert().multiply(hand.quaternion);
+      limitTarget(joint, palmRotation);
+      const physicalTurn = wristAngles.read(joint, palmRotation).twist;
       upper.position.lerp(_a.lerpVectors(shoulder, gripIK.mid, 0.5), blend);
       upper.quaternion.slerp(gripIK.upper, blend);
       lower.position.lerp(_a.lerpVectors(gripIK.mid, gripIK.end, sk.foreArmLen * 0.5 / (sk.foreArmLen + sk.handOffset)), blend);
       lower.quaternion.slerp(gripIK.lower, blend);
       hand.position.lerp(gripIK.end, blend);
       // Пальцы обхватывают рукоять. Вращение вокруг предплечья сохраняет прямую линию запястья.
-      fingerAxis.copy(hiltAxis).applyQuaternion(palmRotation.copy(gripIK.lower).invert());
-      const turn = Math.atan2(fingerAxis.x, fingerAxis.z);
-      palmRotation.setFromAxisAngle(_a.set(0, 1, 0), turn);
-      limitTarget(side === 'L' ? JOINTS.handL : JOINTS.handR, palmRotation);
-      palmRotation.premultiply(gripIK.lower);
-      const rotation = this.gripRot[side];
-      if (this.gripBlend <= dt * 10) rotation.copy(hand.quaternion);
-      rotation.rotateTowards(palmRotation, dt * 28);
-      hand.quaternion.slerp(rotation, blend);
-      // A filtered world-space rotation can lag a fast reversal of the forearm.
-      palmRotation.copy(lower.quaternion).invert().multiply(hand.quaternion);
-      limitTarget(side === 'L' ? JOINTS.handL : JOINTS.handR, palmRotation);
+      // Interpolate across the *allowed* interval. A world-space shortest
+      // arc can cross the forbidden back of the wrist at +/- pi in one frame.
+      fingerAxis.copy(hiltAxis).applyQuaternion(twistRotation.copy(lower.quaternion).invert());
+      const target = THREE.MathUtils.clamp(Math.atan2(fingerAxis.x, fingerAxis.z), ...joint.twist);
+      const prev = this.gripBlend <= dt * 10 ? physicalTurn : this.gripTurn[side];
+      const turn = this.gripTurn[side] = prev + THREE.MathUtils.clamp(target - prev, -dt * 18, dt * 18);
+      const axis = _a.set(0, 1, 0);
+      palmRotation.multiply(twistRotation.setFromAxisAngle(axis, -physicalTurn));
+      palmRotation.slerp(twistRotation.identity(), blend);
+      palmRotation.multiply(twistRotation.setFromAxisAngle(axis, THREE.MathUtils.lerp(physicalTurn, turn, blend)));
       hand.quaternion.multiplyQuaternions(lower.quaternion, palmRotation);
     }
   }
