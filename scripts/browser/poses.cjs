@@ -24,7 +24,7 @@ const fast =
     write: false,
   }).outputFiles[0].text;
 
-function experiment({ name, hz = 60, low = false, other = false, draw = false }) {
+function experiment({ name, hz = 60, low = false, other = false, draw = 0 }) {
   const app = window.__app,
     b = app.battle,
     sim = b.sim,
@@ -44,7 +44,7 @@ function experiment({ name, hz = 60, low = false, other = false, draw = false })
   const q = (id, a) => seg[id].cache.prevRot.clone().slerp(seg[id].cache.rot, a);
   const pt = (c, a) => c.prevPos.clone().lerp(c.pos, a);
   const v = (id) => measure(id, group(seg[id].def.parent).quaternion, group(id).quaternion);
-  const hand = other || f.caps.weaponHand !== 'L' ? 'handL' : 'handR',
+  const hand = f.caps.weaponHand !== 'L' ? 'handL' : 'handR',
     fore = seg[hand].def.parent;
   const sides = ['L', 'R'],
     ids = ['handL', 'handR', 'footL', 'footR', 'head', 'foreArmL', 'foreArmR', 'shinL', 'shinR'];
@@ -54,7 +54,6 @@ function experiment({ name, hz = 60, low = false, other = false, draw = false })
     stopped,
     slip = 0,
     brake = 0,
-    series = 0,
     hash = 2166136261,
     simMs = 0;
   const numbers = new Float64Array(1),
@@ -63,18 +62,35 @@ function experiment({ name, hz = 60, low = false, other = false, draw = false })
     numbers[0] = x;
     hash = Math.imul(Math.imul(hash ^ bits[0], 16777619) ^ bits[1], 16777619);
   }
+  let renderMs = 0,
+    measuring = false;
+  const timedFrames = [];
+  if (draw) {
+    const render = rr.render.bind(rr);
+    rr.render = (...args) => {
+      if (!measuring) return args[1].updateMatrixWorld();
+      const t = performance.now();
+      render(...args);
+      // Wait for this frame on both software renderers. Only in the timing run.
+      if (rr.getContext) {
+        const gl = rr.getContext();
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+      } else rr.domElement.getContext('2d').getImageData(0, 0, 1, 1);
+      renderMs += performance.now() - t;
+    };
+  }
   if (!draw) rr.render = (_s, c) => c.updateMatrixWorld();
   if (low) {
     app.save.data.settings.quality = 'low';
     app.applySettings();
   }
-  const fall = name !== 'B';
+  const fall = !b.movement && name !== 'B';
   if (fall) {
     f.motor.noGetup = name === 'A' || name === 'control';
     f.motor.setMode('fallen');
     const [x, z] = { '-X': [-42, 0], '+Z': [0, 42], '-Z': [0, -42] }[name] || [42, 0];
     seg.chest.cache.body.applyImpulse({ x, y: 0, z }, true);
-  } else
+  } else if (!b.movement)
     b.replay = Array.from({ length: 240 }, (_, i) => ({
       fs: 4,
       x: 1,
@@ -112,7 +128,8 @@ function experiment({ name, hz = 60, low = false, other = false, draw = false })
       const s = seg[id],
         a = s.cache.rot,
         p = seg[s.def.parent].cache.rot;
-      record.ang[id] = measure(id, p, a);
+      // A detached head no longer has a neck constraint.
+      record.ang[id] = s.joint ? measure(id, p, a) : null;
       if (JOINTS[id].axis === 'X') {
         const rel = p.clone().invert().multiply(a);
         record.ang[id + 'Axis'] = 2 * D * Math.asin(Math.min(1, Math.hypot(rel.y, rel.z)));
@@ -138,6 +155,10 @@ function experiment({ name, hz = 60, low = false, other = false, draw = false })
         f.motor.heading,
         ft.yaw,
         angles.read(JOINTS[s.def.id], s.relTarget).swing * D,
+        ...[seg.pelvis.cache, shin, c].map(({ rot }) => {
+          const axis = c.pos.clone().set(0, 0, 1).applyQuaternion(rot);
+          return D * Math.atan2(axis.x, axis.z);
+        }),
       ];
       record.foot.push(state);
       slip += ft.slip * 100;
@@ -154,9 +175,22 @@ function experiment({ name, hz = 60, low = false, other = false, draw = false })
       events.push([n, e.type, e.by, e.fighter, e.seg, e.cut, e.status, e.intensity, e.pos?.toArray?.()]);
     physics.push(record);
   };
+  let gripStart;
   const begin = performance.now();
-  for (let frame = 1; frame <= (name[0] === '+' || name[0] === '-' ? 6 : 3) * hz; frame++) {
+  const duration = b.movement ? 9 : name[0] === '+' || name[0] === '-' ? 6 : 3;
+  for (let frame = 1; frame <= duration * hz; frame++) {
+    measuring = !!draw && frame % draw === 0;
+    const start = performance.now(),
+      oldRender = renderMs,
+      oldSim = simMs;
     app.stepFrame(1 / hz);
+    if (measuring)
+      timedFrames.push({
+        frame,
+        total: performance.now() - start,
+        render: renderMs - oldRender,
+        sim: simMs - oldSim,
+      });
     const n = sim.tickCount;
     const interpolated = measure(hand, q(fore, alpha), q(hand, alpha));
     const h = group(hand),
@@ -178,7 +212,7 @@ function experiment({ name, hz = 60, low = false, other = false, draw = false })
       vis: {},
     };
     for (const id of ids) {
-      row.vis[id] = v(id);
+      row.vis[id] = seg[id].joint ? v(id) : null;
       if (JOINTS[id].axis === 'X') {
         const rel = group(seg[id].def.parent).quaternion.clone().invert().multiply(group(id).quaternion);
         row.vis[id + 'Axis'] = 2 * D * Math.asin(Math.min(1, Math.hypot(rel.y, rel.z)));
@@ -197,14 +231,17 @@ function experiment({ name, hz = 60, low = false, other = false, draw = false })
         .clone()
         .applyQuaternion(q('chest', alpha))
         .add(pt(seg.chest.cache, alpha));
+      gripStart ??= n;
       row.grip = {
+        age: n - gripStart,
+        blend: view.gripBlend,
         delta: 100 * visible.distanceTo(physical),
         physical: 100 * physical.distanceTo(socket),
         visible: 100 * visible.distanceTo(socket),
         reach: 100 * (shoulder.distanceTo(socket) - f.sk.armLen - f.sk.handOffset),
       };
       if (samples.at(-1)?.n !== n) samples.push(row);
-    }
+    } else gripStart = undefined;
     frames.push(row);
   }
   const ms = (performance.now() - begin) / frames.length;
@@ -221,12 +258,14 @@ function experiment({ name, hz = 60, low = false, other = false, draw = false })
       } else run = 0;
       longest = Math.max(longest, run);
     }
-    const peak = Math.max(...values),
+    const finite = values.filter(Number.isFinite);
+    if (!finite.length) return null;
+    const peak = Math.max(...finite),
       at = rows[values.indexOf(peak)];
     return {
       peak,
       tick: at.n,
-      p95: values.sort((a, b) => a - b)[Math.ceil(rows.length * 0.95) - 1],
+      p95: finite.sort((a, b) => a - b)[Math.ceil(finite.length * 0.95) - 1],
       count,
       longest,
       ms: (1000 * longest) / rate,
@@ -250,6 +289,10 @@ function experiment({ name, hz = 60, low = false, other = false, draw = false })
     slip,
     brake,
     simMs: simMs / physics.length,
+    timedFrames,
+    renderMs: renderMs / Math.max(1, timedFrames.length),
+    canvas: !rr.getContext,
+    falls: f.motor.fallCount,
     ms,
     fine: frames.filter((x) => x.fine).length,
     physical: Object.fromEntries(
@@ -261,6 +304,10 @@ function experiment({ name, hz = 60, low = false, other = false, draw = false })
     jump: stat(frames, (r) => r.jump),
     initial: grip(samples.filter((x) => x.n <= 20)),
     grip: grip(samples.filter((x) => x.n > 20)),
+    // Exclude the settling period after *each* regrip, including after getup.
+    settled: grip(samples.filter((x) => x.grip.age >= 20)),
+    matched: grip(samples.filter((x) => x.n > 20 && x.n <= 92)),
+    reversal: grip(samples.filter((x) => x.n > 82 && x.n <= 92)),
     contacts: samples.filter((x) => x.n > 20).length,
     frames,
     physics,
@@ -293,18 +340,22 @@ async function run() {
     const cases = (process.env.CASES || 'A,control,B,B:left,+X,-X,+Z,-Z').split(',');
     for (const c of cases) {
       const [name, hand, hz, quality, actor] = c.split(':');
+      const movement = ['turn', 'shove', 'wall', 'forward', 'stop', 'reverse', 'collision'].includes(name);
+      const training = movement ? 'movement' : 'swordsman';
       await page.goto(
-        'http://localhost:4421/?training=swordsman&passive=1&capture=1&hero=' + (hand || 'right'),
+        'http://localhost:4421/?training=' + training + '&passive=1&capture=1&hero=' + (hand || 'right'),
       );
       await page.waitForFunction(() => window.__app?.battle, {}, { timeout: 8000 });
+      if (movement) await page.getByLabel('Сценарий движения').selectOption(name);
       await page.addScriptTag({ content: lib });
       const r = await page.evaluate(experiment, {
         name,
         hz: Number(hz) || 60,
         low: quality === 'low',
         other: actor === 'ai',
-        draw: !!process.env.DRAW,
+        draw: Number(process.env.DRAW) || 0,
       });
+      assert.equal(r.canvas, !process.env.GL);
       const v = r.visual[r.hand],
         p = r.physical;
       console.log(
@@ -328,12 +379,32 @@ async function run() {
       results[c] = r;
     }
     fs.writeFileSync(process.env.OUT || 'poses.json', JSON.stringify(results));
+    if (process.env.PHYSICS_REFERENCE) {
+      // For a render-only change the replay must have the same physical history.
+      const reference = JSON.parse(fs.readFileSync(process.env.PHYSICS_REFERENCE, 'utf8'));
+      for (const [id, r] of Object.entries(results)) {
+        for (const key of ['hash', 'events', 'outcome', 'ticks']) {
+          assert.deepEqual(r[key], reference[id][key], id + ' ' + key);
+        }
+      }
+    }
     if (process.env.CHECK) {
       const a = results.A,
         b = results.B;
-      assert(a.visual.handL.peak <= 5 && a.dy.peak > 1);
+      assert(a.visual.handL.peak <= 5 && a.dy.peak > 1 && a.frames[87].jump < 10);
+      assert.equal(b.outcome, 'victory');
+      assert(b.slip <= 63.48 * 1.05 && b.brake <= 45.66 * 1.05);
+      const left = results['B:left'];
+      if (left) {
+        assert(left.physical.footL.peak <= 10 && left.physical.footR.peak <= 10);
+        assert(left.grip.delta.p95 <= 7.74 * 0.75 && left.grip.visible.peak <= 2);
+        assert(left.slip <= 45.82 * 1.05 && left.brake <= 42.44 * 1.05);
+      }
       assert(b.physical.footL.peak <= 10 && b.physical.footR.peak <= 10);
-      assert(b.contacts > 40 && b.grip.delta.p95 <= 7.29 && b.grip.visible.peak <= 2);
+      assert.equal(b.contacts, 72);
+      const release = b.frames.find((row, i) => !row.grip && b.frames[i - 1]?.grip);
+      assert(release && release.jump < 30, 'snap on releasing the second hand');
+      assert(b.grip.delta.p95 <= 7.29 && b.grip.visible.peak <= 2);
     }
   } finally {
     await browser.close();
