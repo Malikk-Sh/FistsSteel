@@ -24,13 +24,14 @@ const fast =
     write: false,
   }).outputFiles[0].text;
 
-function experiment({ name, hz = 60, low = false, other = false, draw = 0 }) {
+function experiment({ name, hz = 60, low = false, other = false, draw = 0, impulse, trace, extended }) {
   const app = window.__app,
     b = app.battle,
     sim = b.sim,
     f = other ? b.enc.enemies[0] : b.hero;
   const view = b.renderer.fighterView(f.id),
     rr = b.renderer.renderer;
+  const log = trace && window.fallTrace(b, f, view, hz, extended);
   const { JOINTS, JointAngles } = Probe,
     angles = new JointAngles();
   const frames = [],
@@ -43,7 +44,13 @@ function experiment({ name, hz = 60, low = false, other = false, draw = 0 }) {
     group = (id) => view.segs.get(id).group;
   const q = (id, a) => seg[id].cache.prevRot.clone().slerp(seg[id].cache.rot, a);
   const pt = (c, a) => c.prevPos.clone().lerp(c.pos, a);
-  const v = (id) => measure(id, group(seg[id].def.parent).quaternion, group(id).quaternion);
+  const v = (id) => {
+    const s = seg[id];
+    const parent = s.pieceParent
+      ? view.pieceViews.find((x) => x.piece.cache === s.pieceParent).group
+      : group(s.def.parent);
+    return measure(id, parent.quaternion, group(id).quaternion);
+  };
   const hand = f.caps.weaponHand !== 'L' ? 'handL' : 'handR',
     fore = seg[hand].def.parent;
   const sides = ['L', 'R'],
@@ -86,9 +93,10 @@ function experiment({ name, hz = 60, low = false, other = false, draw = 0 }) {
   }
   const fall = !b.movement && name !== 'B';
   if (fall) {
+    if (name === 'disarmed') sim.combat.forceDisarm(f, f.caps.weaponHand);
     f.motor.noGetup = name === 'A' || name === 'control';
     f.motor.setMode('fallen');
-    const [x, z] = { '-X': [-42, 0], '+Z': [0, 42], '-Z': [0, -42] }[name] || [42, 0];
+    const [x, z] = { '-X': [-impulse, 0], '+Z': [0, impulse], '-Z': [0, -impulse] }[name] || [impulse, 0];
     seg.chest.cache.body.applyImpulse({ x, y: 0, z }, true);
   } else if (!b.movement)
     b.replay = Array.from({ length: 240 }, (_, i) => ({
@@ -121,13 +129,16 @@ function experiment({ name, hz = 60, low = false, other = false, draw = 0 }) {
   sim.tick = function (...args) {
     const t = performance.now();
     tick.apply(sim, args);
-    simMs += performance.now() - t;
+    const elapsed = performance.now() - t;
+    simMs += elapsed;
+    if (log) log.tick(elapsed);
+    if (pastWindow) return;
     const n = sim.tickCount;
     const record = { n, mode: f.motor.mode, ang: {}, foot: [], gait: f.motor.gait };
     for (const id of ids) {
       const s = seg[id],
         a = s.cache.rot,
-        p = seg[s.def.parent].cache.rot;
+        p = (s.pieceParent ?? seg[s.def.parent].cache).rot;
       // A detached head no longer has a neck constraint.
       record.ang[id] = s.joint ? measure(id, p, a) : null;
       if (JOINTS[id].axis === 'X') {
@@ -179,9 +190,9 @@ function experiment({ name, hz = 60, low = false, other = false, draw = 0 }) {
       ]);
     physics.push(record);
   };
-  let gripStart;
+  let gripStart, pastWindow = false;
   const begin = performance.now();
-  const duration = b.movement ? 9 : name[0] === '+' || name[0] === '-' ? 6 : 3;
+  const duration = b.movement ? 9 : name === 'disarmed' || name[0] === '+' || name[0] === '-' ? 6 : 3;
   for (let frame = 1; frame <= duration * hz; frame++) {
     measuring = !!draw && frame % draw === 0;
     const start = performance.now(),
@@ -250,8 +261,10 @@ function experiment({ name, hz = 60, low = false, other = false, draw = 0 }) {
       };
       if (samples.at(-1)?.n !== n) samples.push(row);
     } else gripStart = undefined;
+    if (log) log.frame(n, alpha);
     frames.push(row);
   }
+  pastWindow = true;
   const ms = (performance.now() - begin) / frames.length;
   function stat(rows, fn, rate = hz) {
     if (!rows.length) return null;
@@ -319,6 +332,7 @@ function experiment({ name, hz = 60, low = false, other = false, draw = 0 }) {
     contacts: samples.filter((x) => x.n > 20).length,
     frames,
     physics,
+    long: log ? log.finish(() => alpha) : undefined,
   };
 }
 async function run() {
@@ -345,9 +359,11 @@ async function run() {
       if (fast && key === 'fast.js') return r.fulfill({ contentType: 'text/javascript', body: fast });
       return r.fulfill({ path: path.join(root, key) });
     });
-    const cases = (process.env.CASES || 'A,control,B,B:left,+X,-X,+Z,-Z').split(',');
+    const extended = !!(process.env.LONG || process.env.CHECK_FALL);
+    const trace = extended || !!process.env.TRACE;
+    const cases = (process.env.CASES || (process.env.CHECK_FALL && 'B:right:60:high:ai,-Z:right') || 'A,control,B,B:left,+X,-X,+Z,-Z').split(',');
     for (const c of cases) {
-      const [name, hand, hz, quality, actor] = c.split(':');
+      const [name, hand, hz, quality, actor, force] = c.split(':');
       const movement = ['turn', 'shove', 'wall', 'forward', 'stop', 'reverse', 'collision'].includes(name);
       const training = movement ? 'movement' : 'swordsman';
       await page.goto(
@@ -356,12 +372,23 @@ async function run() {
       await page.waitForFunction(() => window.__app?.battle, {}, { timeout: 8000 });
       if (movement) await page.getByLabel('Сценарий движения').selectOption(name);
       await page.addScriptTag({ content: lib });
+      if (process.env.ABLATE) {
+        // Test the identical hit with the new resistance disabled only in this page.
+        await page.evaluate(() => {
+          for (const fighter of window.__app.battle.sim.fighters) {
+            fighter.rag.beginPassiveFall = () => {};
+            fighter.rag.supportLanding = () => {};
+          }
+        });
+      }
+      if (trace) await page.addScriptTag({ content: 'window.fallTrace = ' + require('./fall-trace.cjs').toString() });
       const r = await page.evaluate(experiment, {
         name,
         hz: Number(hz) || 60,
         low: quality === 'low',
         other: actor === 'ai',
         draw: Number(process.env.DRAW) || 0,
+        impulse: Number(force) || 42, trace, extended: extended && name === 'B',
       });
       assert.equal(r.canvas, !process.env.GL);
       const v = r.visual[r.hand],
@@ -384,7 +411,18 @@ async function run() {
         r.grip.delta?.p95.toFixed(2),
         r.grip.visible?.peak.toFixed(2),
       );
-      if (process.env.REST && name === 'B' && r.outcome === 'victory') {
+      if (trace) {
+        const data = JSON.parse(await page.evaluate(() => window.traceJSON));
+        assert(data.ticks.every((row, i) => row.n === i + 1));
+        console.log(c, 'trace', r.long.ticks, 'ready', r.long.ready, 'sleep', r.long.sleep.stable,
+          ...['lumbar','thighL','footL','footR','upperArmR'].map(id => {
+            const s = data.summary[id];
+            return id + '=' + s.peak.toFixed(2) + '/' + s.longest;
+          }));
+        const file = (process.env.OUT || 'poses.json').replace(/\.json$/, '') + '-' + c.replaceAll(':', '_');
+        fs.writeFileSync(file + '.trace.json', JSON.stringify(data));
+      }
+      if (!extended && process.env.REST && name === 'B' && r.outcome === 'victory') {
         // Keep the 180-frame metrics above independent of post-result observation.
         r.rest = await page.evaluate((hz) => {
           const app = window.__app, b = app.battle;
@@ -422,6 +460,37 @@ async function run() {
         for (const key of ['hash', 'events', 'outcome', 'ticks']) {
           assert.deepEqual(r[key], reference[id][key], id + ' ' + key);
         }
+      }
+    }
+    if (process.env.CHECK_FALL) {
+      const trials = Object.values(results);
+      const duels = Object.entries(results).filter(([key, x]) => x.name === 'B' && x.other && key.split(':')[1] !== 'left');
+      const active = trials.filter((x) => x.name === '-Z' && !x.other);
+      assert(duels.length && active.length, 'need both the opponent in B and an active -Z fall');
+      for (const [key, { long: r, ticks, hz, outcome }] of duels) {
+        assert.equal(outcome, 'victory', key);
+        assert.equal(r.out, 93);
+        assert.equal(r.ready, 172);
+        assert.equal(ticks, 138, 'the original three seconds must remain separate');
+        assert.equal(r.ticks, r.ready + 1800);
+        assert.equal(r.frames, r.readyFrame + 30 * hz);
+        assert.equal(r.steps, 0);
+        assert.equal(r.postEvents, 0);
+        assert(r.sleep.stable && r.sleep.stable < r.ticks - 60 && !r.sleep.wakes);
+        assert.equal(r.attachedAwake, 0);
+        assert(r.minY > 0 && r.out < r.ready);
+        for (const id of ['lumbar', 'thighL']) {
+          const s = r.summary[id];
+          assert(s.peak <= 15 && s.longest <= 6 && s.screen <= 5 && s.later <= 5, id);
+        }
+        for (const [id, s] of Object.entries(r.summary)) {
+          assert(s.longest <= 6 && s.later <= 5, 'load transferred to ' + id);
+        }
+      }
+      for (const { long: r } of active) {
+        const s = r.summary.footL;
+        assert(s.peak <= 20 && s.longest <= 6);
+        assert(r.gotUp && r.mode === 'stand');
       }
     }
     if (process.env.CHECK) {

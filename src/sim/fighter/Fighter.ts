@@ -353,6 +353,10 @@ export class Fighter {
   prePhysics(dt: number, t: number): void {
     if (this.combatOver) this.clearControl();
     const resting = this.status !== 'active' || (this.combatOver && this.motor.mode !== 'stand');
+    if (resting && !this.relaxedFor) {
+      this.rag.supportLanding(false);
+      if (this.status !== 'active') this.rag.beginPassiveFall();
+    }
     this.relaxedFor = resting ? this.relaxedFor + dt : 0;
     if (this.relaxedFor >= 1.2 && this.relaxedFor - dt < 1.2) {
       this.motor.pelvis.body.setAdditionalSolverIterations(6);
@@ -371,6 +375,7 @@ export class Fighter {
       return;
     }
     this.motor.update(dt, t);
+    if (!resting) this.rag.supportLanding(this.motor.mode === 'fallen' && !this.arms.kickActive);
     this.arms.update(dt, t);
     if (this.motor.mode === 'fallen' || this.motor.mode === 'getup') this.motor.recovery.update(this.motor);
     this.holdArms(dt);

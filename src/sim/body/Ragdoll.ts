@@ -4,7 +4,7 @@ import { BodyCache, PhysicsWorld } from '../physics';
 import { DEBRIS_GROUPS, fighterGroups } from '../constants';
 import { Sym3, rotVecFromQuat, quatFromYaw } from '../math';
 import { SEG_IDS, SegDef, SegId, Skeleton, subtreeOf } from './skeleton';
-import { ConeStop, JOINTS, installStops, limitTarget } from './JointLimits';
+import { ConeStop, JointAngles, JOINTS, installStops, limitTarget } from './JointLimits';
 
 export type ActuatorState = 'ok' | 'weak' | 'off';
 
@@ -54,6 +54,7 @@ export class Segment {
   }
 }
 
+const ankle = new JointAngles();
 const _e = new Vector3();
 const _w = new Vector3();
 const _dw = new Vector3();
@@ -248,6 +249,59 @@ export class Ragdoll {
       this.driveJoint(s, p, strength, d.freq, dt);
     }
     this.applyLimits(dt);
+  }
+
+  private landingBudget = 0;
+
+  private loadedAnkle(id: 'footL' | 'footR'): boolean {
+    const s = this.seg[id];
+    if (!s.attached || !s.joint || !s.def.parent) return false;
+    const profile = JOINTS[id];
+    const parent = s.pieceParent ?? this.seg[s.def.parent].cache;
+    const r = ankle.measure(profile, parent.rot, s.cache.rot);
+    return r.swing > r.radius + profile.soft * 0.5 && this.pw.touchesGround(s.collider);
+  }
+
+  /** A wedged sole and the angular stop compete in the same solver island.
+   * Keep the extra work local to a loaded fall, with a short contact hysteresis. */
+  supportLanding(falling: boolean): void {
+    if (!falling && !this.landingBudget) return;
+    const wasLoaded = this.landingBudget > 0;
+    const pelvis = this.seg.pelvis.cache;
+    // Once folded low, the thigh or hand can take the load. Starting a new
+    // boost there can drive a lateral landing into the opposite hip.
+    const descending = pelvis.lin.y < 0 && pelvis.pos.y > this.sk.hipY * 0.5;
+    if (!falling) this.landingBudget = 0;
+    else if ((wasLoaded || descending)
+      && (this.loadedAnkle('footL') || this.loadedAnkle('footR'))) this.landingBudget = 6;
+    else if (wasLoaded) this.landingBudget--;
+    const loaded = this.landingBudget > 0;
+    if (loaded !== wasLoaded) pelvis.body.setAdditionalSolverIterations(loaded ? 16 : 0);
+  }
+
+  /** Passive joint viscosity for the irreversible loss of control. Rapier
+   * solves equal and opposite angular resistance alongside floor friction.
+   * Zero target speed, no position target or spring towards the bind pose. */
+  beginPassiveFall(): void {
+    this.landingBudget = 0;
+    const pelvis = this.seg.pelvis.cache, chest = this.seg.chest;
+    // Keep forward rolls free. Strong drag when the shoulders are already
+    // overtaking the hips can leave the pelvis propped up on both knees.
+    const forward = _e.set(0, 0, 1).applyQuaternion(pelvis.rot);
+    const lead = chest.attached ? _w.subVectors(chest.cache.lin, pelvis.lin).dot(forward) : 0;
+    const rolling = Math.min(1, Math.max(0, (lead - 0.2) / 0.25));
+    const drag = 2 - 1.75 * rolling;
+    pelvis.body.setAdditionalSolverIterations(Math.round(12 * (1 - rolling)));
+    const raw = this.pw.world.impulseJoints.raw;
+    for (const id of SEG_IDS) {
+      const s = this.seg[id];
+      if (!s.attached || !s.joint) continue;
+      const end = s.def.jointType === 'hinge' ? 3 : 5;
+      for (let axis = 3; axis <= end; axis++) {
+        raw.jointConfigureMotorModel(s.joint.handle, axis, 1); // RawMotorModel.ForceBased
+        raw.jointConfigureMotorVelocity(s.joint.handle, axis, 0, drag);
+      }
+    }
   }
 
   applyLimits(dt: number): void {
