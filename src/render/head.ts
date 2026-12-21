@@ -8,7 +8,7 @@ const ring = (count: number, at: (angle: number, i: number) => V) =>
 
 /** Внутренняя и наружная поверхности свода соединены по нижней кромке. */
 export function mouthContact(p: V) {
-  return p.z > 0.063 && Math.abs(p.x)<0.054 && p.y < -0.015 && p.y > -0.085;
+  return p.z > 0.072 && Math.abs(p.x)<0.041 && p.y < -0.038 && p.y > -0.081;
 }
 
 export function skull(g: Tissue, damaged: boolean, hits: V[] = []) {
@@ -55,9 +55,9 @@ export function skull(g: Tissue, damaged: boolean, hits: V[] = []) {
   }
   g.oval(new V(0, -0.069, 0.061), 0.039, 0.016, 0.016, ivory);
   for (let j = 0; j < 2; j++) for (let i = -3; i <= 3; i++) {
-    if (damaged && hits.some(p=>mouthContact(p) && Math.abs(p.x-i*0.0105)<0.016 && Math.abs(p.y+0.03+j*0.031)<0.026)) continue;
+    if (damaged && hits.some(p=>mouthContact(p) && Math.abs(p.x-i*0.0105)<0.016 && Math.abs(p.y+0.045+j*0.023)<0.024)) continue;
     const x = i * 0.0105, z = 0.091 - i * i * 0.00155 - j * 0.004;
-    const y = -0.03 - j * 0.031;
+    const y = -0.044 - j * 0.027;
     g.tube(new V(x, y, z), new V(x, y + (j ? 0.013 : -0.015), z + 0.002), 0.0052, 0xfff2ce, 0.0047, 5);
   }
 }

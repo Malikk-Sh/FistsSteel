@@ -47,22 +47,27 @@ export function openings(id: SegId, wounds: Wound[]) {
   return list.slice(-3);
 }
 
-type Vertex = { p: V; c: V };
+type Vertex = { p: V; c: V; n:V; u?:number; v?:number };
 type Plane = { axis: V; d: number };
 class Surface {
   positions: number[] = [];
   colors: number[] = [];
+  coords:number[]=[];
+  normals:number[]=[];
   add(tri: Vertex[]) {
-    for (let j = 2; j < tri.length; j++) for (const { p, c } of [tri[0], tri[j - 1], tri[j]]) {
+    for (let j = 2; j < tri.length; j++) for (const { p, c, n, u, v } of [tri[0], tri[j - 1], tri[j]]) {
       this.positions.push(p.x, p.y, p.z);
       this.colors.push(c.x, c.y, c.z);
+      this.normals.push(n.x,n.y,n.z);
+      if(u!==undefined)this.coords.push(u,v!);
     }
   }
   build() {
     const g = new BufferGeometry();
     g.setAttribute('position', new Float32BufferAttribute(this.positions, 3));
     g.setAttribute('color', new Float32BufferAttribute(this.colors, 3));
-    g.computeVertexNormals();
+    if(this.coords.length)g.setAttribute('uv',new Float32BufferAttribute(this.coords,2));
+    g.setAttribute('normal',new Float32BufferAttribute(this.normals,3));
     return g;
   }
 }
@@ -93,7 +98,9 @@ function subtract(tri: Vertex[], planes: Plane[], out: Surface, cover: Surface, 
       const db = b.p.dot(axis) - d;
       if (da * db < 0) {
         const t = da / (da - db);
-        const crossing = { p: a.p.clone().lerp(b.p, t), c: a.c.clone().lerp(b.c, t) };
+        const crossing = { p: a.p.clone().lerp(b.p, t), c: a.c.clone().lerp(b.c, t),
+          n:a.n.clone().lerp(b.n,t).normalize(),
+          u:a.u===undefined?undefined:a.u+t*(b.u!-a.u),v:a.v===undefined?undefined:a.v+t*(b.v!-a.v) };
         inner.push(crossing); outer.push(crossing);
       }
       if (db <= 0) inner.push(b);
@@ -166,9 +173,10 @@ export function excise(src: BufferGeometry, list: Opening[], visible = true, clo
   let shell = src;
   const lining = new Tissue(), cover = new Surface();
   for (const o of list) {
-    const { position: pos, color: rgb } = shell.attributes;
+    const { position: pos, color: rgb, normal, uv } = shell.attributes;
     const set = planes(o), out = new Surface(), edges: [V,V][] = [];
-    const at = (i: number) => ({ p: new V().fromBufferAttribute(pos, i), c: new V().fromBufferAttribute(rgb, i) });
+    const at = (i: number) => ({ p: new V().fromBufferAttribute(pos, i), c: new V().fromBufferAttribute(rgb, i),
+      n:new V().fromBufferAttribute(normal,i),u:uv?.getX(i),v:uv?.getY(i) });
     for (let i = 0; i < pos.count; i += 3) subtract([at(i),at(i+1),at(i+2)], set, out, cover, edges);
     if (shell !== src) shell.dispose();
     shell = out.build();

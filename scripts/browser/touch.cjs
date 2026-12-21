@@ -6,7 +6,7 @@ const OUT = process.env.OUT;
 const args = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
-  const browser = await chromium.launch({ args });
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined, args });
   const ctx = await browser.newContext({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.log('PAGEERROR', e.message));
@@ -15,7 +15,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     Element.prototype.requestFullscreen = function () { return Promise.reject(new Error('denied')); };
     try { localStorage.setItem('inertsiya-klinka.save.v1', JSON.stringify({ version: 1, unlocked: 3, completed: [1, 2], weapon: 'long_sword', weapons: ['long_sword'], lastMission: 3, tutorialSeen: true, settings: { fullscreen: true } })); } catch {}
   });
-  await page.goto('http://localhost:4173/?mission=3');
+  await page.goto((process.env.BASE || 'http://localhost:4173')+'/?mission=3');
   await page.waitForFunction(() => !document.getElementById('loading'), null, { timeout: 60000 });
   const cdp = await ctx.newCDPSession(page);
   const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y, id]) => ({ x, y, id, radiusX: 8, radiusY: 8, force: 1 })) });

@@ -28,9 +28,12 @@ export function carveSurface(base: BufferGeometry, marks: Wound[], red: boolean)
   }));
   const stain = new Color(0x861120), fresh = new Color(0xbd2230), inner = new Color(0x390814);
   const rim = new Color(0xf57465), c = new Color(), diff = new Vector3(), offset = new Vector3();
-  type Vertex = { p: Vector3; c: Color };
+  const uv=base.attributes.uv, coords:number[]=[], smooth:number[]=[];
+  type Vertex = { p: Vector3; c: Color; u:number; v:number; n:Vector3 };
   const vertex = (i: number): Vertex => ({
     p: new Vector3().fromBufferAttribute(src, i),
+    n: new Vector3().fromBufferAttribute(base.attributes.normal, i),
+    u:uv?.getX(i)??0,v:uv?.getY(i)??0,
     c: new Color().fromBufferAttribute(rgb, i),
   });
   const emit = (v: Vertex) => {
@@ -67,6 +70,9 @@ export function carveSurface(base: BufferGeometry, marks: Wound[], red: boolean)
     }
     pos.push(v.p.x + offset.x, v.p.y + offset.y, v.p.z + offset.z);
     colors.push(c.r, c.g, c.b);
+    if(uv)coords.push(v.u,v.v);
+    if(offset.lengthSq()>1e-10)smooth.push(0,0,0);
+    else smooth.push(v.n.x,v.n.y,v.n.z);
   };
   // Линии сгущаются у кромок и дна. Нарезка полосами особенно важна на длинных
   // тонких гранях рукавов и швов: рекурсивное деление там давало тысячи треугольников.
@@ -91,7 +97,8 @@ export function carveSurface(base: BufferGeometry, marks: Wound[], red: boolean)
         const e = cur.p.dot(axis) - threshold;
         if (d * e < 0) {
           const f = d / (d - e);
-          const h = { p: prev.p.clone().lerp(cur.p, f), c: prev.c.clone().lerp(cur.c, f) };
+          const h = { p: prev.p.clone().lerp(cur.p, f), c: prev.c.clone().lerp(cur.c, f),
+            u:prev.u+f*(cur.u-prev.u),v:prev.v+f*(cur.v-prev.v),n:prev.n.clone().lerp(cur.n,f).normalize() };
           low.push(h); high.push(h);
         }
         if (e <= 0) low.push(cur);
@@ -136,6 +143,9 @@ export function carveSurface(base: BufferGeometry, marks: Wound[], red: boolean)
       for (let k = i; k < i + 3; k++) {
         pos.push(src.getX(k), src.getY(k), src.getZ(k));
         colors.push(rgb.getX(k), rgb.getY(k), rgb.getZ(k));
+        if(uv)coords.push(uv.getX(k),uv.getY(k));
+        const n=base.attributes.normal;
+        smooth.push(n.getX(k),n.getY(k),n.getZ(k));
       }
       continue;
     }
@@ -163,7 +173,12 @@ export function carveSurface(base: BufferGeometry, marks: Wound[], red: boolean)
   const out = new BufferGeometry();
   out.setAttribute('position', new Float32BufferAttribute(pos, 3));
   out.setAttribute('color', new Float32BufferAttribute(colors, 3));
+  if(uv)out.setAttribute('uv',new Float32BufferAttribute(coords,2));
   out.computeVertexNormals();
+  // Preserve soft normals everywhere outside the displaced wound.
+  for(let i=0;i<smooth.length;i+=3)if(smooth[i]||smooth[i+1]||smooth[i+2]){
+    out.attributes.normal.setXYZ(i/3,smooth[i],smooth[i+1],smooth[i+2]);
+  }
   out.computeBoundingSphere();
   return out;
 }

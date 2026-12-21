@@ -1,3 +1,5 @@
+import { neck } from './model/Portrait';
+import { Palm } from './model/Hands';
 import * as THREE from 'three';
 import { Brace } from './Brace';
 import { IdleMotion } from './IdleMotion';
@@ -80,6 +82,7 @@ export class FighterView {
   private soft = true;
   private gripBlend = 0;
   private neck: THREE.Mesh;
+  private palms = {} as Record<'L'|'R',Palm>;
   crown?: Crown;
 
   separateCrown(cut: { normal: THREE.Vector3; height: number }, dir: THREE.Vector3, loose: boolean) {
@@ -200,6 +203,12 @@ export class FighterView {
     for (const id of SEG_IDS) {
       const geo = buildSegmentGeometry(id, f.sk, look);
       const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.0, emissive: 0x000000 });
+      if (id==='handL'||id==='handR') {
+        const side=id==='handL'?'L':'R';
+        this.palms[side]=new Palm(sideSign(side),look,geo);
+      }
+      if(id==='head'||id.startsWith('hand'))mat.roughness=.74;
+      if(id.startsWith('foot'))mat.roughness=.61;
       const mesh = new THREE.Mesh(geo, mat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -237,9 +246,9 @@ export class FighterView {
       this.root.add(group);
       this.segs.set(id, sv);
     }
-    this.neck = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.058, 0.12, 10),
-      new THREE.MeshStandardMaterial({ color: palette.skin, roughness: 0.82 }));
-    this.neck.position.y = 0.2 * f.sk.build.height;
+    this.neck = new THREE.Mesh(neck(look),
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86 }));
+    this.neck.position.y = 0.202 * f.sk.build.height;
     this.segs.get('chest')!.group.add(this.neck);
     // заглушки у родителя: добавляем в группу родителя
     for (const id of SEG_IDS) {
@@ -279,6 +288,16 @@ export class FighterView {
   private readonly stains = new Map<SegId, THREE.Mesh>();
 
   runoffSurface(id: SegId) {
+    if(id==='handL'||id==='handR'){
+      const mesh=this.segs.get(id)!.mesh,inv=new THREE.Quaternion(),q=new THREE.Vector3(),n=new THREE.Vector3();
+      return (p:THREE.Vector3,normal:THREE.Vector3,out:THREE.Vector3,outN:THREE.Vector3)=>{
+        inv.copy(mesh.quaternion).invert();
+        if(!this.project(id,q.copy(p).sub(mesh.position).applyQuaternion(inv),n.copy(normal).applyQuaternion(inv),false,out,outN))return false;
+        out.applyQuaternion(mesh.quaternion).add(mesh.position);
+        outN.applyQuaternion(mesh.quaternion);
+        return true;
+      };
+    }
     return (p: THREE.Vector3, normal: THREE.Vector3, out: THREE.Vector3, outN: THREE.Vector3) =>
       this.project(id, p, normal, false, out, outN);
   }
@@ -290,7 +309,7 @@ export class FighterView {
       const prev = this.stains.get(id);
       const points: number[] = [];
       const head = id === 'head', width = head ? 0.075 : id === 'chest' ? 0.17 : 0.041;
-      const toward = at ? sv.group.worldToLocal(at.clone()).normalize() : new THREE.Vector3(0,0,1);
+      const toward = at ? sv.mesh.worldToLocal(at.clone()).normalize() : new THREE.Vector3(0,0,1);
       const count = Math.ceil(power * (head ? 11 : 15));
       for (let n = 0; n < count; n++) {
         const x = width * (Math.random() * 2 - 1);
@@ -324,7 +343,7 @@ export class FighterView {
       const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0x851124, side: THREE.DoubleSide,
         polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2, toneMapped: false }));
       this.stains.set(id, mesh);
-      sv.group.add(mesh);
+      sv.mesh.add(mesh);
     }
   }
 
@@ -594,6 +613,12 @@ export class FighterView {
     const sv = this.segs.get(id);
     if (!sv) return;
     const onArmor = armored && !!sv.armor && sv.armor.visible;
+    const palm=id==='handL'||id==='handR';
+    if(palm){
+      const inv=sv.mesh.quaternion.clone().invert();
+      m={...m,lp:m.lp.clone().sub(sv.mesh.position).applyQuaternion(inv),
+        ln:m.ln.clone().applyQuaternion(inv),lt:m.lt.clone().applyQuaternion(inv)};
+    }
     const center = new THREE.Vector3();
     const n0 = new THREE.Vector3();
 
@@ -619,7 +644,7 @@ export class FighterView {
       const depth = THREE.MathUtils.clamp(m.depth ?? (deep ? 0.78 : 0.14), 0, 1);
       const wound = { center, deep, normal: n0, tangent: tangent.normalize(), length: m.len, depth };
       this.remember({ seg: id, deep, armored: false, center, surface: sv.mesh, wound, meshes: [], colors: [] });
-      return center;
+      return palm?center.clone().applyQuaternion(sv.mesh.quaternion).add(sv.mesh.position):center;
     }
     // Металл получает только след, без деформации ткани под ним.
     const K = deep ? 7 : 5;
@@ -871,6 +896,11 @@ export class FighterView {
       sv.group.position.copy(_p);
       sv.group.quaternion.copy(_q);
       const seg = f.rag.seg[id];
+      if (seg.cutHere && id.startsWith('hand') && !sv.capSelf?.visible) {
+        // The socket no longer constrains the detached wrist.
+        sv.mesh.quaternion.identity();
+        sv.mesh.position.setScalar(0);
+      }
       if (seg.cutHere && sv.capSelf && !sv.capSelf.visible) {
         this.revealCap(id, sv.capSelf, seg.anchorSelf, true);
         const radius = Math.max(0.038, seg.def.hitR * 0.95);
@@ -909,6 +939,17 @@ export class FighterView {
     this.react(dt);
     this.idleMotion.update(this.segs, dt);
     this.syncGrip(alpha, dt);
+    const support=f.arms.supportHand(), main=f.caps.weaponHand;
+    for(const side of gripSides){
+      const id=ARM_CHAIN[side][2],sv=this.segs.get(id)!;
+      if(!f.rag.seg[id].attached)continue;
+      const paired=support===side;
+      const item=paired && main?f.hands[main]:f.hands[side];
+      const pose=item?'grip':this.brace.bracing(side)?'brace':
+        !main && f.status==='active' && f.motor.mode==='stand' && !f.combatOver?'fist':'free';
+      this.palms[side].update(sv.group,sv.mesh,pose,item,paired,alpha,
+        paired?this.gripBlend:item?.gripBlend??0,this.originals.has(sv.mesh));
+    }
     this.partialBridge();
     // обломки разрезов внутри звеньев
     const pcs = f.rag.pieces;
@@ -936,6 +977,7 @@ export class FighterView {
 
   dispose(): void {
     this.probeMat.dispose();
+    for(const side of gripSides)this.palms[side].dispose(this.segs.get(ARM_CHAIN[side][2])!.mesh.geometry);
     for (const [cap, pair] of this.stumps) {
       (cap.geometry === pair.open ? pair.plain : pair.open).dispose();
     }
