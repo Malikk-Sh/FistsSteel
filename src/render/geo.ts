@@ -16,7 +16,7 @@ export class PartBuilder {
     let geo = g.index ? g.toNonIndexed() : g.clone();
     // нормализуем набор атрибутов для слияния
     for (const name of Object.keys(geo.attributes)) {
-      if (name !== 'position' && name !== 'normal') geo.deleteAttribute(name);
+      if (name !== 'position' && name !== 'normal' && name !== 'uv' && name !== 'color') geo.deleteAttribute(name);
     }
     const m = new THREE.Matrix4().compose(
       new THREE.Vector3(...pos),
@@ -28,9 +28,9 @@ export class PartBuilder {
     const n = geo.attributes.position.count;
     const arr = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) {
-      arr[i * 3] = c.r;
-      arr[i * 3 + 1] = c.g;
-      arr[i * 3 + 2] = c.b;
+      arr[i * 3] = c.r * (geo.attributes.color?.getX(i) ?? 1);
+      arr[i * 3 + 1] = c.g * (geo.attributes.color?.getY(i) ?? 1);
+      arr[i * 3 + 2] = c.b * (geo.attributes.color?.getZ(i) ?? 1);
     }
     geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
     this.parts.push(geo);
@@ -50,6 +50,11 @@ export class PartBuilder {
   }
 
   build(): THREE.BufferGeometry {
+    if (this.parts.some(part => part.attributes.uv)) {
+      for (const part of this.parts) if (!part.attributes.uv) {
+        part.setAttribute('uv',new THREE.BufferAttribute(new Float32Array(part.attributes.position.count*2),2));
+      }
+    }
     const g = this.parts.length === 1 ? this.parts[0] : mergeGeometries(this.parts, false)!;
     g.computeBoundingSphere();
     return g;

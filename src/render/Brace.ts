@@ -24,6 +24,8 @@ export class Brace {
   private floor = false;
   private bend = new BendHistory();
 
+  bracing(side:LimbSide){return this.side===side && this.floor && this.weight>.1}
+
   reset() {
     this.bend.valid = false;
     this.side = undefined;
