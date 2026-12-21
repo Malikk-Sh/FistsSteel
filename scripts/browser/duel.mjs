@@ -34,14 +34,14 @@ async function client(id) {
     errors.push(e.message);
     console.log('error', id, e.message.slice(0, 200));
   });
-  await page.addInitScript((i) => {
+  await page.addInitScript(() => {
     const key = 'inertsiya-klinka.save.v1';
     if (!localStorage.getItem(key))
       localStorage.setItem(
         key,
         JSON.stringify({
           version: 1,
-          settings: { mirrorHud: i === 1, quality: 'low', fullscreen: false, sound: false },
+          settings: { quality: 'low', fullscreen: false, sound: false },
         }),
       );
     window.receipts = [];
@@ -58,7 +58,7 @@ async function client(id) {
         });
       }
     };
-  }, id);
+  });
   return page;
 }
 const a = await client(0),
@@ -88,12 +88,47 @@ const ready = async () => {
   await a.keyboard.up('KeyD');
   await both((p) => wait(p, 'fight'));
 };
+// Choosing a leading hand or entering as the guest must never swap the controls.
+// Check the actual stick and button positions, not just the saved preference.
+async function checkLayout(mirrorGuest = false) {
+  const layouts = await both((p) =>
+    p.evaluate(() => {
+      const centre = (selector) => {
+        const rect = document.querySelector(selector).getBoundingClientRect();
+        if (!rect.width || !rect.height) throw Error('Hidden control ' + selector);
+        return Math.round(rect.left + rect.width / 2);
+      };
+      return {
+        mirrored: window.__app.input.rec.leftHanded,
+        move: centre('#stick .base'),
+        aim: centre('#aimstick .base'),
+        parry: centre('#hud .parry'),
+        surrender: centre('#hud .pause'),
+      };
+    }),
+  );
+  for (const [i, layout] of layouts.entries()) {
+    const mirrored = i === 1 && mirrorGuest;
+    assert.equal(layout.mirrored, mirrored);
+    assert.equal(layout.move > 422, mirrored);
+    for (const x of [layout.aim, layout.parry, layout.surrender]) assert.equal(x < 422, mirrored);
+  }
+  if (!mirrorGuest) assert.deepEqual(...layouts);
+  console.log(mirrorGuest ? 'explicit mirror' : 'default HUD', layouts);
+}
 async function enterByCode() {
   await a.goto(base);
   await click(a, 'Дуэль с другом');
   await click(a, 'Создать комнату');
   await wait(a, 'lobby');
   const code = await a.locator('.room-code').textContent();
+  // Exercise an explicit mirror preference only in the separate code-entry test.
+  await b.evaluate(() => {
+    const key = 'inertsiya-klinka.save.v1';
+    const data = JSON.parse(localStorage.getItem(key));
+    data.settings.mirrorHud = true;
+    localStorage.setItem(key, JSON.stringify(data));
+  });
   await b.goto(base);
   await click(b, 'Дуэль с другом');
   await click(b, 'Ввести код');
@@ -231,9 +266,10 @@ try {
     ),
     [
       [1, 1, false],
-      [2, 2, true],
+      [2, 2, false],
     ],
   );
+  await checkLayout();
   if (video) await both(record);
   const dev = await a.context().newCDPSession(a);
   const touch = async (type, pts) =>
@@ -312,6 +348,7 @@ try {
   await click(b, 'Выйти');
   const room2 = await enterByCode();
   await ready();
+  await checkLayout(true);
   if (!process.env.WEBGL) {
     await b.setViewportSize({ width: 390, height: 844 });
     await wait(a, 'lost');
