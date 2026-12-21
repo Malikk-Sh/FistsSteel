@@ -1,3 +1,4 @@
+import { weaponRotation } from '../BladeLead';
 import { Matrix4, Quaternion, Vector3, type Mesh, type Group, type BufferGeometry } from 'three';
 import type { CharacterLook } from '../characterModels';
 import type { Item } from '../../sim/items/Item';
@@ -133,7 +134,7 @@ export class Palm {
     }
     const c = item.cache;
     inv.copy(hand.quaternion).invert();
-    rotation.copy(c.prevRot).slerp(c.rot, alpha);
+    weaponRotation(item, alpha, rotation);
     axis.set(0, 1, 0).applyQuaternion(rotation);
     delta
       .copy(c.prevPos)

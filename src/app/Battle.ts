@@ -1,4 +1,8 @@
+import { BladeLead } from '../render/BladeLead';
 import * as THREE from 'three';
+import { Projection } from '../duel/Projection';
+import type { Snapshot } from '../duel/Snapshot';
+import type { Seat } from '../duel/Round';
 import { Moment } from './Moment';
 import { frameImpact, BattleClock, IMPACT, impactOf, Landings } from './Impact';
 import { Lens } from '../ui/Lens';
@@ -7,7 +11,7 @@ import { Simulation, SimEvent } from '../sim/Simulation';
 import { Encounter, EncounterSetup } from '../sim/encounter/Encounter';
 import { PICKUP_HOLD, PICKUP_SHOW, reachableItem } from '../sim/ai/AIBrain';
 import { Fighter } from '../sim/fighter/Fighter';
-import { IntentFrame, frameToIntent, intentToFrame } from '../sim/fighter/Intent';
+import { clearOneShots, IntentFrame, frameToIntent, intentToFrame } from '../sim/fighter/Intent';
 import { GameRenderer } from '../render/GameRenderer';
 import { ArenaId } from '../render/arenas';
 import { AudioSys } from '../audio/AudioSys';
@@ -25,6 +29,7 @@ export interface BattleConfig {
   label: string;
   setup: EncounterSetup;
   missionId?: number;
+  duel?: { seat: Seat; reverse: boolean };
   series?: Series;
   offset?: number;
   training?: boolean;
@@ -46,6 +51,8 @@ const _v = new THREE.Vector3();
 export class Battle {
   readonly cfg: BattleConfig;
   sim!: Simulation;
+  projection?: Projection;
+  lead?: BladeLead;
   enc!: Encounter;
   readonly moment = new Moment();
   private readonly clock = new BattleClock();
@@ -126,15 +133,21 @@ export class Battle {
   private build(): void {
     this.sim = new Simulation({ arena: { radius: ARENA_RADIUS, curbHeight: 0.5,
       surface: this.cfg.arena === 'yard' ? 'sand' : this.cfg.arena === 'foundry' ? 'metal' : 'stone' }, seed: this.cfg.setup.seed });
-    this.sim.partialCuts = !this.cfg.series && this.settings.partialCuts;
+    this.sim.partialCuts = !this.cfg.duel && !this.cfg.series && this.settings.partialCuts;
     this.enc = new Encounter(this.sim, this.cfg.setup);
-    this.enc.start();
+    if (this.cfg.duel) {
+      this.enc.startDuel(this.cfg.duel.reverse);
+      if (this.cfg.duel.seat === 1) [this.enc.hero, this.enc.enemies[0]] = [this.enc.enemies[0], this.enc.hero];
+      this.projection = new Projection(this.sim);
+      this.lead = new BladeLead();
+      this.hud.duel();
+    } else this.enc.start();
     this.hero.followNearest = true;
     this.syncAttackMode();
     this.renderer.setArena(this.cfg.arena, ARENA_RADIUS);
+    this.renderer.heroId = this.enc.hero.id;
     this.renderer.attach(this.sim);
     this.audio.enter(this.cfg.arena,this.sim.fighters);
-    this.renderer.heroId = this.enc.hero.id;
     this.renderer.rig.snap(this.enc.hero.pelvisPos());
     this.updateCamera(0, true);
     this.hud.setLevel(this.cfg.label);
@@ -158,7 +171,7 @@ export class Battle {
 
   /** «Повторить» / сброс обмена: полностью пересоздать мир, без накопления тел и слушателей. */
   restart(): void {
-    if (this.cfg.series) return;
+    if (this.cfg.series || this.cfg.duel) return;
     this.input.cancelAll();
     this.audio.stopEffects();
     this.renderer.detach();
@@ -173,7 +186,7 @@ export class Battle {
   private get slowMotion(){ return !!this.cfg.series || this.settings.slowMotion; }
 
   syncEffects() {
-    this.sim.partialCuts = !this.cfg.series && this.settings.partialCuts;
+    this.sim.partialCuts = !this.cfg.duel && !this.cfg.series && this.settings.partialCuts;
     if (!this.sim.partialCuts) for (const f of this.sim.fighters) f.partial = null;
     if (!this.slowMotion) this.clock.cancel();
     if (!this.settings.cinematic) this.focus = null;
@@ -288,6 +301,36 @@ export class Battle {
     if (this.recording) this.recording.push(intentToFrame(it));
   }
 
+  sampleDuel(): IntentFrame {
+    this.heroIntent();
+    const it = this.hero.intent;
+    const {x,z,m,k,p,u,d,r,ax,ay,dx,dy,sn,sp,q} = intentToFrame(it);
+    clearOneShots(it);
+    const clamp = (x: number, max: number) => Math.max(-max, Math.min(max,x));
+    // Walking follows the projected right axis. The sword remains in body space.
+    const mat = this.renderer.rig.inputMatrix.elements;
+    const norm = Math.hypot(mat[0],mat[2]) || 1;
+    return {
+      x:clamp((x*mat[0]-z*mat[2])/norm,1), z:clamp((x*mat[2]+z*mat[0])/norm,1), m,
+      k,p,u,d,r,ax,ay,q,dx:dx && clamp(dx,4),dy:dy && clamp(dy,4),sn:sn && Math.min(1,sn),sp:sp && Math.min(100,sp),
+    };
+  }
+
+  receiveDuel(s:Snapshot) {
+    if (!this.projection || !this.cfg.duel) return;
+    this.projection.ack=s.ack[this.cfg.duel.seat];
+    this.projection.apply(s,performance.now(),batch=>this.handleEvents(batch),e=>{
+      if (e.type!=='hit' && e.type!=='sever') return;
+      const view=this.renderer.fighterView(e.fighter);
+      if (e.type==='hit' && e.mark && (e.cut==='mark'||e.cut==='deep')) view?.addMark(e.seg,e.mark,e.cut,e.armored);
+      if (e.type==='sever') {
+        if(e.plane)view?.cutAngle(e.seg,e.plane);
+        if(e.crown)view?.separateCrown(e.crown,e.dir,false);
+      }
+    });
+    this.syncAttackMode();
+  }
+
   /** Один фиксированный тик игровых часов. */
   private tick(): void {
     this.heroIntent();
@@ -340,6 +383,7 @@ export class Battle {
   private handleEvents(events: SimEvent[]): void {
     const heroId = this.enc.hero.id;
     const { main, wound } = impactOf(events, heroId);
+    if (this.lead && events.some(e=>e.type==='clash'||e.type==='hit'||e.type==='disarm')) this.lead.settle();
     this.renderer.handleEvents(events, main?.fatal);
     this.buzz = 0;
     if (wound && this.settings.screenBlood && this.settings.hitMarks && !this.anatomy) {
@@ -350,7 +394,7 @@ export class Battle {
       const sever = e.type === 'sever';
       this.contactHold = { fighter: e.fighter, pos: e.pos.clone(), until: this.sim.time + (sever ? 2.2 : 1.3),
         piece: sever ? e.segs[0] ?? e.seg : null };
-      const running = !this.anatomy && !this.stepMode;
+      const running = !this.cfg.duel && !this.anatomy && !this.stepMode;
       if (running && this.settings.momentReplay) this.moment.mark(main);
       const slow = this.clock.start(main, this.slowMotion && running);
       if (slow) this.audio.slow();
@@ -386,7 +430,7 @@ export class Battle {
           const solidCut = e.by === heroId && e.source === 'weapon' && e.cut === 'deep' && e.intensity >= 0.75
             && this.hero.intent.swordStick && !this.hero.intent.legacyStickMode
             && this.hero.weaponProfile()?.kind === 'long_sword';
-          if (solidCut) this.sim.combat.hitstopRequest = Math.max(this.sim.combat.hitstopRequest, 0.036);
+          if (solidCut && !this.cfg.duel) this.sim.combat.hitstopRequest = Math.max(this.sim.combat.hitstopRequest, 0.036);
           // звук по результату контакта кромки: след — короткий шорох, проруб — тяжёлый рубящий;
           // отделение звучит своим событием
           if (e.cut === 'sever') {
@@ -526,7 +570,11 @@ export class Battle {
       this.clock.acc = 0;
     }
     let sceneDt = 0;
-    if (this.anatomy && this.anatomySteps>0) {
+    if (this.projection) {
+      this.lead?.update(this.hero,this.projection.ack,realDt,performance.now());
+      this.clock.now = this.sim.time;
+      sceneDt = this.paused ? 0 : Math.min(realDt,0.1);
+    } else if (this.anatomy && this.anatomySteps>0) {
       this.clock.acc = this.hitstop = 0;
       this.stepped=true;
       while (this.anatomySteps>0) { this.anatomySteps--; this.tick(); sceneDt+=DT; }
@@ -548,8 +596,8 @@ export class Battle {
     }
     // события, не доставшиеся тикам (кадр без тиков), — в распознаватель: HUD показывает пальцы сразу
     this.syncAttackMode();
-    this.input.flushAll();
-    const alpha = this.stepMode || this.stepped ? 1 : this.clock.alpha;
+    if (!this.projection) this.input.flushAll();
+    const alpha = this.projection ? this.projection.alpha(performance.now()) : this.stepMode || this.stepped ? 1 : this.clock.alpha;
     if (this.anatomy) {
       this.anatomy.frame(this.renderer, realDt);
       for (const f of this.sim.fighters) this.renderer.fighterView(f.id)?.inspectBones(this.anatomy.inspecting(f.id), this.anatomy.soft);

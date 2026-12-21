@@ -185,6 +185,13 @@ export class Hud {
     this.aim.classList.toggle('mirror', m);
   }
 
+  duel(): void {
+    this.root.classList.add('duel-hud');
+    const exit=this.root.querySelector('button.pause')!;
+    exit.setAttribute('aria-label','Сдаться');
+    exit.textContent='Сдаться';
+  }
+
   setLevel(text: string): void {
     this.level.textContent = text;
   }

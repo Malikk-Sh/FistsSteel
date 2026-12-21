@@ -1,3 +1,4 @@
+import { weaponRotation } from './BladeLead';
 import * as THREE from 'three';
 import { Simulation, SimEvent } from '../sim/Simulation';
 import { Item } from '../sim/items/Item';
@@ -195,7 +196,7 @@ export class GameRenderer {
     for (const f of sim.fighters) {
       alive.add(f.id);
       if (!this.fighters.has(f.id)) {
-        const fv = new FighterView(f, this.blobTex);
+        const fv = new FighterView(f, this.blobTex, f.isHero && f.id === this.heroId);
         fv.setHitMarks(this.hitMarks,this.detailed,this.organs);
         this.fighters.set(f.id, fv);
         this.scene.add(fv.root);
@@ -475,7 +476,7 @@ export class GameRenderer {
         iv.group.visible = show;
         const c = iv.item.cache;
         _p.copy(c.prevPos).lerp(c.pos, alpha);
-        _q.copy(c.prevRot).slerp(c.rot, alpha);
+        weaponRotation(iv.item, alpha, _q);
         iv.group.position.copy(_p);
         iv.group.quaternion.copy(_q);
         if (iv.trail) {

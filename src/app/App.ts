@@ -1,3 +1,5 @@
+import { FriendDuel } from './FriendDuel';
+import { duelSetup } from '../duel/Round';
 import { ArenaRecord, Series } from './Series';
 import { planRound, type Kit } from '../sim/encounter/Endless';
 import { lobby, rest, result } from '../ui/Endless';
@@ -19,7 +21,7 @@ import { ITEM_PROFILES, ItemKind } from '../sim/items/profiles';
 import { Behavior, BEHAVIORS, FighterSpec, Resilience } from '../sim/fighter/profiles';
 import { LimbSide, SegId } from '../sim/body/skeleton';
 
-type Screen = 'endless' | 'menu' | 'missions' | 'weapons' | 'training' | 'settings' | 'battle';
+type Screen = 'duel' | 'endless' | 'menu' | 'missions' | 'weapons' | 'training' | 'settings' | 'battle';
 
 export interface TrainingConfig {
   behavior: Behavior;
@@ -43,6 +45,7 @@ export class App {
   readonly ui: HTMLElement;
   readonly renderer: GameRenderer;
   private lab?: SoundLab;
+  private duel?: FriendDuel;
   readonly audio = new AudioSys();
   readonly input: TouchControls;
   private rotateEl: HTMLElement | null = null;
@@ -79,6 +82,7 @@ export class App {
     // покадровая съёмка: время касаний идёт по ровному шагу кадров, а не по часам браузера
     if (this.manual) this.input.clock = () => this.captureMs;
     this.input.onPauseKey = () => {
+      if (this.duel) return this.duel.surrender();
       if (this.battle && !this.battle.paused && !this.battle.enc.outcome) this.openPause();
     };
     this.applySettings();
@@ -92,7 +96,7 @@ export class App {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         this.audio.suspend();
-        if (this.battle && !this.battle.paused && !this.battle.enc.outcome) this.openPause();
+        if (!this.duel && this.battle && !this.battle.paused && !this.battle.enc.outcome) this.openPause();
       } else this.audio.resume();
     });
     let fsTried = false;
@@ -113,7 +117,8 @@ export class App {
     }
     const m = this.params.get('mission');
     const tr = this.params.get('training');
-    if (this.params.has('challenge')) this.showEndless(this.params.get('challenge')!,this.params.get('score'));
+    if (this.params.has('duel')) this.showDuel(this.params.get('duel')!);
+    else if (this.params.has('challenge')) this.showEndless(this.params.get('challenge')!,this.params.get('score'));
     else if (m) this.startMission(Number(m));
     else if (tr !== null) {
       // ?training[=боец|none]&arena=…&passive=1 — сразу тренировочная дуэль или пустая тренировка
@@ -145,6 +150,7 @@ export class App {
       this.rotateEl = h('div', { class: 'rotate' }, h('div', { class: 'phone' }), h('div', { class: 'rt' }, 'Альбомный режим'));
       document.body.append(this.rotateEl);
       this.input.cancelAll();
+      if (this.duel) return this.duel.orientation(true);
       if (this.battle && !this.battle.paused && !this.battle.enc.outcome) {
         this.battle.setPaused(true);
         this.rotatePaused = true;
@@ -152,6 +158,7 @@ export class App {
     } else if (!portrait && this.rotateEl) {
       this.rotateEl.remove();
       this.rotateEl = null;
+      this.duel?.orientation(false);
       // возвращение к тому же бою с новыми касаниями
       this.input.cancelAll();
       if (this.battle && this.rotatePaused && !this.overlayEl) this.battle.setPaused(false);
@@ -204,6 +211,7 @@ export class App {
 
   /** Один кадр игры с заданным шагом (для записи ролика с ровной частотой). */
   stepFrame(dt: number): void {
+    if (this.duel) return;
     this.captureMs += dt * 1000;
     this.tickFrame(dt);
   }
@@ -211,7 +219,7 @@ export class App {
   private loop(now: number): void {
     const dt = Math.min(0.5, (now - this.last) / 1000);
     this.last = now;
-    if (!this.manual) this.tickFrame(dt);
+    if (!this.manual || this.duel) this.tickFrame(dt);
     requestAnimationFrame((t) => this.loop(t));
   }
 
@@ -221,6 +229,7 @@ export class App {
     if (this.battle) {
       if (document.hidden && !this.manual) return;
       this.battle.frame(dt);
+      this.duel?.frame();
       this.physics?.draw();
       if (this.perfEl && this.battle) {
         const st = this.battle.frameStats();
@@ -261,7 +270,26 @@ export class App {
     this.overlayEl = null;
   }
 
+  private showDuel(code?:string) {
+    this.setScreen('duel',null);
+    this.input.clock=null;
+    this.duel = new FriendDuel(this.input,this.ui,(s,seat)=>{
+      this.endBattle();
+      this.setScreen('battle',null);
+      this.battle=new Battle({
+        arena:'yard',label:'Дуэль',setup:duelSetup(s.hands),duel:{seat,reverse:s.reverse},
+      },this.renderer,this.audio,this.input,this.ui,{
+        onPause:()=>this.duel?.surrender(),onOutcome:()=>{},
+      },{...this.save.data.settings,swordControl:'analog',slowMotion:false,cinematic:false,partialCuts:false,momentReplay:false});
+      return this.battle;
+    },()=>this.showMenu());
+    this.duel.start(code);
+  }
+
   showMenu(): void {
+    this.duel?.dispose();
+    this.duel=undefined;
+    if(this.manual)this.input.clock=()=>this.captureMs;
     this.endBattle();
     this.series = undefined;
     const d = this.save.data;
@@ -277,6 +305,7 @@ export class App {
         h('h1', { class: 'wordmark' }, 'FistsSteel'),
         h('nav', { class: 'menu-buttons' }, play,
           menuButton('Бесконечная арена', 'endless', () => this.showEndless()),
+          menuButton('Дуэль с другом', 'friends', () => this.showDuel()),
           menuButton('Бои', 'arena', () => this.showMissions()),
           menuButton('Тренировка', 'target', () => this.showTraining()),
           menuButton('Оружие', 'blade', () => this.showWeapons()),

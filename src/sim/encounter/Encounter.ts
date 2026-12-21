@@ -109,6 +109,19 @@ export class Encounter {
     });
   }
 
+  /** Both seats have the same manual controls. The actor order stays fixed when spawns swap. */
+  startDuel(reverse: boolean): void {
+    const sign = reverse ? -1 : 1;
+    const add = (spec: FighterSpec, team: number, dir: number) => {
+      const f = this.sim.addFighter(spec, new Vector3(-1.35 * dir, 0, 0), dir * Math.PI / 2, team, true);
+      f.followNearest = true;
+      return f;
+    };
+    this.hero = add(this.setup.hero, 0, sign);
+    this.enemies = [add(this.setup.waves[0].enemies[0], 1, -sign)];
+    this.lastAliveSnapshot.enemies = 1;
+  }
+
   start(): void {
     // альбомная композиция: герой слева, соперник справа, лицом друг к другу
     this.sim.arenaLoot = !!this.setup.endless;
