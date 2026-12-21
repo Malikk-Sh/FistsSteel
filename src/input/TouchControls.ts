@@ -8,6 +8,8 @@ import type { AttackDir } from '../sim/fighter/Intent';
  */
 export class TouchControls {
   readonly rec = new TwoThumb();
+  // Flush touch edges in a network match even when no render frame falls between them.
+  onDuelEdge?:(move?:boolean)=>void;
   private readonly el: HTMLElement;
   private readonly handlers: [EventTarget, string, EventListener, AddEventListenerOptions | undefined][] = [];
   private readonly keys = new Set<string>();
@@ -33,7 +35,7 @@ export class TouchControls {
     on(el, 'pointerdown', (e) => this.down(e as PointerEvent));
     on(window, 'pointermove', (e) => this.move(e as PointerEvent), { passive: true });
     on(window, 'pointerup', (e) => this.up(e as PointerEvent));
-    on(window, 'pointercancel', (e) => this.rec.post('cancel', this.sample(e as PointerEvent)));
+    on(window, 'pointercancel', (e) => {this.rec.post('cancel', this.sample(e as PointerEvent)); this.onDuelEdge?.()});
     on(el, 'lostpointercapture', (e) => this.lost(e as PointerEvent));
     on(window, 'blur', () => this.cancelAll());
     on(document, 'visibilitychange', () => {
@@ -41,8 +43,8 @@ export class TouchControls {
     });
     on(window, 'orientationchange', () => this.cancelAll());
     on(el, 'contextmenu', (e) => e.preventDefault());
-    on(window, 'keydown', (e) => this.keyDown(e as KeyboardEvent));
-    on(window, 'keyup', (e) => this.keyUp(e as KeyboardEvent));
+    on(window, 'keydown', (e) => {this.keyDown(e as KeyboardEvent); this.onDuelEdge?.()});
+    on(window, 'keyup', (e) => {this.keyUp(e as KeyboardEvent); this.onDuelEdge?.()});
     this.resize();
     on(window, 'resize', () => this.resize());
   }
@@ -178,6 +180,7 @@ export class TouchControls {
   /** Команда кнопки HUD: идёт в очередь касаний со временем в часах касаний (тик получает её по времени нажатия). */
   pushTouch(cmd: InputCommand): void {
     this.rec.postCommand({ ...cmd, t: this.now() });
+    this.onDuelEdge?.();
   }
 
   drain(out?: InputCommand[]): InputCommand[] {
@@ -219,7 +222,9 @@ export class TouchControls {
     }
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     // касание идёт в очередь до тика (зону и занятость решает распознаватель); захват указателя — сразу
+    this.onDuelEdge?.();
     this.rec.post('down', this.sample(e));
+    this.onDuelEdge?.();
     try {
       this.el.setPointerCapture(e.pointerId);
     } catch {
@@ -234,15 +239,19 @@ export class TouchControls {
 
   private move(e: PointerEvent): void {
     this.rec.post('move', this.sample(e));
+    if(this.rec.moveId===e.pointerId||this.rec.attackTouch?.id===e.pointerId)this.onDuelEdge?.(true);
   }
 
   private up(e: PointerEvent): void {
+    this.onDuelEdge?.();
     this.rec.post('up', this.sample(e));
+    this.onDuelEdge?.();
   }
 
   private lost(e: PointerEvent): void {
     // захват теряется и при обычном отпускании (после pointerup) — тогда указатель уже свободен
     this.rec.post('cancel', this.sample(e));
+    this.onDuelEdge?.();
   }
 
   /** Удары клавишами (для безоружного бойца и быстрых шаблонных дуг): F — центр, R/V — верх/низ, Q/T — бока. */

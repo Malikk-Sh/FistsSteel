@@ -1,3 +1,4 @@
+import { weaponRotation } from './BladeLead';
 import { neck } from './model/Portrait';
 import { Palm } from './model/Hands';
 import * as THREE from 'three';
@@ -194,10 +195,11 @@ export class FighterView {
   /** Материалы заглушек срезов внутри звеньев (цвет зависит от настройки следов). */
   private readonly midCapMats: THREE.MeshStandardMaterial[] = [];
 
-  constructor(f: Fighter, blobTex: THREE.Texture) {
+  constructor(f: Fighter, blobTex: THREE.Texture, local = f.isHero) {
     this.fighter = f;
     this.idleMotion = new IdleMotion(f);
-    const palette = PALETTES[f.info.palette];
+    const base = PALETTES[f.info.palette];
+    const palette = f.spec.id === 'duel1' ? { ...base, belt: 0xb73523, accent: 0xb73523 } : base;
     const look = this.look = lookFor(f.spec.behavior, palette, f.spec.resilience);
     const capGeoCache = new Map<number, THREE.BufferGeometry>();
     for (const id of SEG_IDS) {
@@ -269,7 +271,7 @@ export class FighterView {
     this.shadowBlob.rotation.x = -Math.PI / 2;
     this.shadowBlob.renderOrder = 1;
     this.root.add(this.shadowBlob);
-    if (f.isHero) {
+    if (local) {
       // Маленькая метка курса на полу совпадает с серединой замаха.
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute([
@@ -811,7 +813,7 @@ export class FighterView {
     const chest = this.segs.get('chest')!.group;
     const c = item.cache;
     _p.copy(c.prevPos).lerp(c.pos, alpha);
-    _q.copy(c.prevRot).slerp(c.rot, alpha);
+    weaponRotation(item, alpha, _q);
     hiltAxis.set(0, 1, 0).applyQuaternion(_q);
     for (const side of [main, support]) {
       if (f.partial?.seg.endsWith(side)) continue;

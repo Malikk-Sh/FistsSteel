@@ -2,6 +2,7 @@ import { button } from './dom';
 
 // Single-colour cuts keep the same weight at phone and desktop sizes.
 const marks = {
+  friends: 'M1 3h7l3 3v5L6 15 1 11ZM23 3h-7l-3 3v5l5 4 5-4ZM0 22v-4l5-2 6 3v3Zm24 0v-4l-5-2-6 3v3Z',
   shield:'M12 1 22 5 21 13Q19 20 12 23 5 20 3 13L2 5ZM12 4 5 7 6 13Q7 17 12 20Z',
   endless:'M3 4H6L5 21H2ZM9 2H12L10 22H7ZM15 3H18L16 21H13ZM21 2H24L22 20H19ZM0 17 23 5 24 7 1 20Z',
   duel: 'M1 1l5 2 11 12 3-2 1 1-2 3 4 4-2 2-4-4-3 2-1-1 2-3L3 6ZM23 1l-2 5-6 5-2-2 5-6ZM9 13l2 2-2 2 2 3-1 1-3-2-4 4-2-2 4-4-2-3 1-1 3 2Z',

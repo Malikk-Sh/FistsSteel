@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: fistssteel-duel
+    runtime: node
+    region: frankfurt
+    plan: free
+    numInstances: 1
+    autoDeployTrigger: "off"
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm run duel
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: 22.22.0
+      - key: MAX_ROOMS
+        value: "4"

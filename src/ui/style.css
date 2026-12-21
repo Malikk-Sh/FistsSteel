@@ -477,3 +477,38 @@ select { background:#222a2e; border:1px solid var(--line); font-size:14px; paddi
   #hud .skip,#hud.incoming .level { font-size:12px; gap:5px; padding-left:7px; }
   #hud.incoming .level { padding-right:7px; }
 }
+
+/* Private bouts share the menu's paper, brass and stamped type. */
+.menu .entry:not(.primary) { min-height:max(36px,9.5vh); }
+.private-duel .run-sheet { width:min(88vw,760px); }
+.private-duel h2 { font-size:clamp(28px,8.5vh,64px); margin-block:.14em .32em; }
+.duel-invite,.duel-seats,.duel-rules,.duel-rules label { display:flex; align-items:center; gap:1.6vw; flex-wrap:wrap; }
+.duel-invite { gap:8px; }
+.duel-invite .btn { padding:0 12px; font-size:clamp(14px,3.8vh,19px); }
+.room-code { letter-spacing:.14em; color:var(--gold); font:600 clamp(28px,8vh,54px) var(--display); padding-right:1vw; user-select:text; -webkit-user-select:text; }
+.duel-seats { margin-block:3.6vh 1vh; }
+.side-0 { --belt:#75b5fa; }
+.side-1 { --belt:#ff8869; }
+.duelist { min-width:clamp(134px,20vw,220px); display:grid; border-left:5px solid var(--belt); padding-left:12px; gap:4px; font-size:14px; }
+.duelist b { color:var(--belt); font:600 clamp(16px,4.5vh,22px) var(--display); text-transform:uppercase; }
+.duel-rules { font-size:14px; color:var(--muted); }
+.duel-rules label { display:flex; margin:.4em 0; align-items:center; gap:10px; color:var(--ink); }
+.duel-rules select { padding:0 8px; background:var(--night); border:1px solid var(--line); }
+.private-duel .run-actions { margin-top:1.7vh; }
+.duel-copy:not(:empty) { font-size:14px; margin-top:5px; }
+.duel-copy input { width:min(74vw,480px); text-transform:none; letter-spacing:0; }
+#hud.duel-hud .pause { width:auto; padding-inline:12px; }
+.duel-result { justify-content:safe center; background:linear-gradient(90deg,#090f13a8,#090f136b,#090f13a8); }
+.duel-result section { text-align:center; text-shadow:0 2px 6px #000; }
+.duel-result .run-tag,.duel-result .run-actions { justify-content:center; }
+.duel-result h2,.count-in { font:600 clamp(38px,12vh,96px)/1.2 var(--display); text-transform:uppercase; margin:1.5vh 0; }
+.count-in,.duel-tag { position:fixed; z-index:8; pointer-events:none; }
+.count-in { left:50%; top:35%; transform:translateX(-50%); font-size:22vh; text-shadow:0 3px 15px #16120d; }
+.duel-tag { left:0; top:0; background:#0b141ce6; color:var(--belt); padding:1px 9px; font:600 14px var(--display); text-transform:uppercase; border-bottom:2px solid currentColor; }
+.duel-ui button:disabled { opacity:.64; cursor:default; }
+@media (max-height:350px) {
+  .menu .entry:not(.primary) { min-height:9.5vh; }
+  .private-duel .run-tag { display:none; }
+  .private-duel h2 { font-size:24px; }
+  .duel-seats { margin-top:2vh; }
+}
