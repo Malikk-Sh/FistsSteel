@@ -15,6 +15,7 @@ import { TouchControls } from '../input/TouchControls';
 import type { InputCommand } from '../input/TwoThumb';
 import type { Movement } from '../ui/Movement';
 import type { Anatomy } from '../ui/Anatomy';
+import type { Series } from './Series';
 import { Hud } from '../ui/Hud';
 import type { Settings } from '../save/Save';
 import type { SegId } from '../sim/body/skeleton';
@@ -24,6 +25,8 @@ export interface BattleConfig {
   label: string;
   setup: EncounterSetup;
   missionId?: number;
+  series?: Series;
+  offset?: number;
   training?: boolean;
 }
 
@@ -108,6 +111,7 @@ export class Battle {
     this.cfg = cfg;
     for (let i = 0; i < 20; i++) this.framePts.push(new THREE.Vector3());
     this.hud = new Hud(hudParent, {
+      onSkip: cfg.series ? () => { if (!this.paused && !document.hidden) this.enc.skipBreak(); } : undefined,
       onPause: () => this.hooks.onPause(this),
       onParry: (t) => this.input.pushTouch({ kind: 'parry', t }),
       onPickup: (t) => this.input.pushTouch({ kind: 'pickup', t }),
@@ -122,7 +126,7 @@ export class Battle {
   private build(): void {
     this.sim = new Simulation({ arena: { radius: ARENA_RADIUS, curbHeight: 0.5,
       surface: this.cfg.arena === 'yard' ? 'sand' : this.cfg.arena === 'foundry' ? 'metal' : 'stone' }, seed: this.cfg.setup.seed });
-    this.sim.partialCuts = this.settings.partialCuts;
+    this.sim.partialCuts = !this.cfg.series && this.settings.partialCuts;
     this.enc = new Encounter(this.sim, this.cfg.setup);
     this.enc.start();
     this.hero.followNearest = true;
@@ -134,7 +138,7 @@ export class Battle {
     this.renderer.rig.snap(this.enc.hero.pelvisPos());
     this.updateCamera(0, true);
     this.hud.setLevel(this.cfg.label);
-    this.hud.setWaves(this.enc.totalWaves, 0);
+    this.updateScore();
     this.hud.setVisible(true);
     this.moment.clear();
     this.clock.reset();
@@ -154,6 +158,7 @@ export class Battle {
 
   /** «Повторить» / сброс обмена: полностью пересоздать мир, без накопления тел и слушателей. */
   restart(): void {
+    if (this.cfg.series) return;
     this.input.cancelAll();
     this.audio.stopEffects();
     this.renderer.detach();
@@ -165,10 +170,12 @@ export class Battle {
     this.build();
   }
 
+  private get slowMotion(){ return !!this.cfg.series || this.settings.slowMotion; }
+
   syncEffects() {
-    this.sim.partialCuts = this.settings.partialCuts;
+    this.sim.partialCuts = !this.cfg.series && this.settings.partialCuts;
     if (!this.sim.partialCuts) for (const f of this.sim.fighters) f.partial = null;
-    if (!this.settings.slowMotion) this.clock.cancel();
+    if (!this.slowMotion) this.clock.cancel();
     if (!this.settings.cinematic) this.focus = null;
     const mode = [this.settings.hitMarks,this.settings.gore,this.settings.arenaBlood,this.settings.detailed,
       this.settings.organs,this.settings.quality].join('/');
@@ -184,6 +191,7 @@ export class Battle {
       this.input.cancelAll();
       this.audio.stopEffects();
       this.enc.hero.arms.clearBuffer();
+      this.hud.setPickup(null);
     }
   }
 
@@ -288,11 +296,17 @@ export class Battle {
     this.movement?.trial.beforeTick(this.enc);
     this.sim.tick();
     const wave = this.enc.waveIndex;
+    const cleared = this.enc.cleared;
     this.enc.postTick(DT);
+    if (this.enc.cleared !== cleared) this.cfg.series?.confirm(this.cfg.offset! + this.enc.cleared);
     if (wave !== this.enc.waveIndex) {
       this.contactHold = this.focus = null;
       this.clock.cancel();
       this.landings.reset();
+      if (this.cfg.series) {
+        this.moment.clear();
+        this.hudPickup=null;
+      }
       this.audio.roster(this.sim.fighters);
     }
     this.handleEvents(this.sim.events);
@@ -338,10 +352,10 @@ export class Battle {
         piece: sever ? e.segs[0] ?? e.seg : null };
       const running = !this.anatomy && !this.stepMode;
       if (running && this.settings.momentReplay) this.moment.mark(main);
-      const slow = this.clock.start(main, this.settings.slowMotion && running);
+      const slow = this.clock.start(main, this.slowMotion && running);
       if (slow) this.audio.slow();
       const followUp = main.fatal && this.focus && this.clock.now-this.focus.at < 0.08;
-      if (running && this.settings.cinematic && (slow || followUp || (!this.settings.slowMotion && (sever || main.fatal) && !this.focus))) {
+      if (running && this.settings.cinematic && (slow || followUp || (!this.slowMotion && (sever || main.fatal) && !this.focus))) {
         const cache = this.sim.fighterById(e.fighter)!.rag.seg[e.seg].cache;
         const local = e.pos.clone().sub(cache.pos).applyQuaternion(cache.rot.clone().invert());
         // Если бой продолжается, оставляем место для героя и следующей угрозы.
@@ -575,15 +589,20 @@ export class Battle {
     if (this.frameTimes.length > 600) this.frameTimes.shift();
   }
 
+  private updateScore() {
+    if (this.cfg.series) this.hud.setSeries(this.enc,this.cfg.offset!,this.cfg.series.record.best);
+    else this.hud.setWaves(this.enc.totalWaves, this.enc.waveIndex);
+  }
+
   private updateHud(): void {
     const hero = this.enc.hero;
-    this.hud.setWaves(this.enc.totalWaves, this.enc.waveIndex);
+    this.updateScore();
     // контекстное действие: «Взять» при доступной рукояти, «Бросить» — удержанием
     let mode: 'take' | 'drop' | null = null;
     if (hero.status === 'active' && !this.enc.outcome) {
       // «Взять» появляется в досягаемости и держится чуть дальше: кнопка не мигает на краю, пока палец к ней идёт
       // (тянущийся боец сам делает шаг к предмету)
-      if (!hero.caps.weaponHand && hero.caps.freeHand && reachableItem(this.sim, hero, this.hudPickup === 'take' ? PICKUP_HOLD : PICKUP_SHOW)) mode = 'take';
+      if ((this.cfg.series || (!hero.caps.weaponHand && hero.caps.freeHand)) && reachableItem(this.sim, hero, this.hudPickup === 'take' ? PICKUP_HOLD : PICKUP_SHOW)) mode = 'take';
       else if (hero.caps.weaponHand || hero.caps.shieldHand) mode = 'drop';
     }
     this.hudPickup = mode;
@@ -603,6 +622,14 @@ export class Battle {
         const ex = cx + dx * k, ey = cy + dy * k;
         edges.push({ x: ex * W, y: ey * Hh, ang: Math.atan2(dy, dx) + Math.PI / 2 });
       }
+    }
+    for (const pos of this.enc.entrances) {
+      const p = this.renderer.rig.project(this.tmp.copy(pos).setY(1));
+      const sign = p.z > 1 ? -1 : 1;
+      const dx = (p.x - 0.5) * sign,
+        dy = (p.y - 0.5) * sign;
+      const k = Math.min(1, 0.46 / Math.max(0.001, Math.abs(dx)), 0.3 / Math.max(0.001, Math.abs(dy)));
+      edges.push({ x: (0.5 + dx * k) * W, y: (0.5 + dy * k) * Hh, ang: Math.atan2(dy * Hh, dx * W) + Math.PI / 2 });
     }
     this.hud.update(this.sim.time, this.input.state, this.input.rec, hero, edges);
   }

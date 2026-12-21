@@ -1,3 +1,5 @@
+import type { Encounter } from '../sim/encounter/Encounter';
+import { roster } from './Endless';
 import { button, h } from './dom';
 import type { StickState, TwoThumb } from '../input/TwoThumb';
 import type { Fighter } from '../sim/fighter/Fighter';
@@ -25,6 +27,7 @@ const SIL: Record<SegId, { x: number; y: number; w: number; h: number; r?: numbe
 };
 
 export interface HudCallbacks {
+  onSkip?: () => void;
   onPause(): void;
   /** Отбив: время события касания (мс). */
   onParry(t: number): void;
@@ -48,6 +51,9 @@ export class Hud {
   readonly root: HTMLElement;
   private level: HTMLElement;
   private waves: HTMLElement;
+  private preview?: HTMLElement;
+  private skip?: HTMLButtonElement;
+  private previewWave=-1;
   private pickupBtn: HTMLButtonElement;
   private pickupFill: HTMLElement;
   private pickupLabel: HTMLElement;
@@ -126,6 +132,13 @@ export class Hud {
       this.injuryRects.set(id, r);
     }
     this.root = h('div', { class: 'layer', id: 'hud' }, top, pause, this.parryBtn, this.pickupBtn);
+    if (cb.onSkip) {
+      this.preview = h('span');
+      this.skip = button('', 'skip', cb.onSkip);
+      this.skip.append(this.preview, h('b'));
+      this.skip.hidden = true;
+      top.append(this.skip);
+    }
     if (cb.onReset) {
       this.resetBtn = button('↺ Обмен', 'reset', () => cb.onReset?.());
       this.resetBtn.setAttribute('aria-label', 'Повторить обмен');
@@ -174,6 +187,23 @@ export class Hud {
 
   setLevel(text: string): void {
     this.level.textContent = text;
+  }
+
+  setSeries(enc: Encounter, offset: number, best: number) {
+    const index = enc.waveIndex;
+    const label = 'Волна ' + (offset + index + 1) + ' · Рекорд ' + best;
+    if (this.level.textContent !== label) this.setLevel(label);
+    const skip = this.skip!;
+    skip.hidden = !enc.betweenWaves;
+    this.root.classList.toggle('incoming', enc.betweenWaves);
+    if (!enc.betweenWaves) return;
+    if (this.previewWave !== index) {
+      this.previewWave = index;
+      const champion = index + 2 === enc.totalWaves;
+      const names = roster(enc.setup.waves[index + 1].enemies, champion);
+      this.preview!.textContent = (champion ? 'Чемпион · ' : '') + names;
+    }
+    skip.lastElementChild!.textContent = 'Начать · ' + enc.countdown.toFixed(1).replace('.', ',');
   }
 
   setWaves(total: number, index: number): void {

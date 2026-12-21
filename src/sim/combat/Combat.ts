@@ -334,6 +334,20 @@ export class Combat {
     this.sim = sim;
   }
 
+  /** Only called between arena waves, after all contacts have resolved. */
+  clearWave() {
+    this.weakSurfaces.clear();
+    this.limbArcs.clear();
+    this.decisions.clear();
+    this.shieldBlocks.clear();
+    this.gripCredit.clear();
+    this.clashCooldown.clear();
+    this.touch.clear();
+    this.touchNow.clear();
+    this.weakKeys.clear();
+    this.passiveKeys.clear();
+  }
+
   /** Подтверждённая дуга: новый идентификатор, сброс начислений и отслеживания пика скорости. */
   newWeaponArc(f: Fighter): void {
     const h = f.caps.weaponHand;

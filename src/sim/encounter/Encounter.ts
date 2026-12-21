@@ -4,6 +4,7 @@ import { Fighter } from '../fighter/Fighter';
 import { FighterSpec } from '../fighter/profiles';
 import { AIBrain, reachableItem } from '../ai/AIBrain';
 import { MissionDef } from './missions';
+import { BREAK_SECONDS } from './Endless';
 import { yawOf } from '../math';
 
 export type Outcome = 'victory' | 'defeat' | 'draw';
@@ -21,6 +22,7 @@ export interface EncounterSetup {
   objective?: 'disarm';
   /** Кампания после обучения. Предыдущее ранение и новый удар открывают ранний исход. */
   arcadeFinish?: boolean;
+  endless?: boolean;
 }
 
 /**
@@ -43,7 +45,50 @@ export class Encounter {
   /** Сколько секунд сцена остаётся без итогового экрана после решающего события. */
   outcomeDelay = 1.3;
   private readonly openedBy = new Map<number, string>();
+  /** Confirmed waves within this world. Only postTick can advance this. */
+  cleared = 0;
   private waveClearedAt = -1;
+  private skipRequested = false;
+  readonly entrances: Vector3[] = [];
+  private gateAngle = 0;
+
+  get betweenWaves() {
+    return !!this.setup.endless && this.waveClearedAt >= 0 && !this.outcome;
+  }
+
+  get countdown() {
+    return this.betweenWaves ? Math.max(0, BREAK_SECONDS - (this.sim.time - this.waveClearedAt)) : 0;
+  }
+
+  skipBreak() {
+    // Defer to the next post-contact check, including a possible death on this tick.
+    if (this.betweenWaves) this.skipRequested = true;
+  }
+
+  private planEntrances(first: boolean) {
+    const hp = this.hero.pelvisPos();
+    const n = this.setup.waves[this.waveIndex + 1].enemies.length;
+    const r = this.sim.arena.radius - 1.15;
+    if (first) {
+      this.gateAngle = Math.atan2(-hp.x, -hp.z);
+      for (let k = 0; k < n; k++) this.entrances.push(new Vector3());
+    }
+    // Keep the advertised gates fixed. If the hero approaches one, slide the
+    // formation around the rim just far enough to retain a 3.2 m clearance.
+    const d = Math.hypot(hp.x, hp.z);
+    const spread = n === 2 ? 1.95 : 1.12;
+    if (d > r - 3.2) {
+      const away = Math.atan2(-hp.x, -hp.z);
+      const arc = Math.acos(Math.min(1, (r * r + d * d - 3.2 * 3.2) / (2 * r * d)));
+      const limit = Math.PI - ((n - 1) * spread) / 2 - arc;
+      const delta = this.gateAngle - away;
+      this.gateAngle = away + Math.max(-limit, Math.min(limit, Math.atan2(Math.sin(delta), Math.cos(delta))));
+    }
+    for (let k = 0; k < n; k++) {
+      const a = this.gateAngle + (k - (n - 1) / 2) * spread;
+      this.entrances[k].set(r * Math.sin(a), 0, r * Math.cos(a));
+    }
+  }
   private stalemateT = 0;
   private lastAliveSnapshot = { hero: true, enemies: 0 };
   private seedCounter = 1;
@@ -54,15 +99,23 @@ export class Encounter {
   }
 
   static fromMission(sim: Simulation, m: MissionDef, hero: FighterSpec, seed = 1): Encounter {
-    return new Encounter(sim, { hero, waves: m.waves, maxAttackers: m.maxAttackers, seed, objective: m.objective, arcadeFinish: !m.objective });
+    return new Encounter(sim, {
+      hero,
+      waves: m.waves,
+      maxAttackers: m.maxAttackers,
+      seed,
+      objective: m.objective,
+      arcadeFinish: !m.objective,
+    });
   }
 
   start(): void {
     // альбомная композиция: герой слева, соперник справа, лицом друг к другу
+    this.sim.arenaLoot = !!this.setup.endless;
     this.hero = this.sim.addFighter(this.setup.hero, new Vector3(-1.4, 0, 0.3), Math.PI / 2, 0, true);
     this.spawnWave(0, true);
     this.lastAliveSnapshot.enemies = this.enemies.length;
-    this.ensureSpareBlade();
+    if (!this.setup.endless) this.ensureSpareBlade();
   }
 
   get totalWaves(): number {
@@ -78,6 +131,21 @@ export class Encounter {
       this.sim.removeFighter(e);
     }
     this.enemies = [];
+    if (this.setup.endless && !initial) {
+      this.sim.combat.clearWave();
+      this.trimLoot();
+      // Keep any simultaneous hero pickup/step, discard signals from retired bodies.
+      const events = this.sim.events;
+      for (let j = events.length - 1; j >= 0; j--) {
+        const event = events[j];
+        if (
+          event.type === 'clash' ||
+          ('fighter' in event && event.fighter !== this.hero.id) ||
+          ('item' in event && !this.sim.items.some((it) => it.id === event.item))
+        )
+          events.splice(j, 1);
+      }
+    }
     const wave = this.setup.waves[i];
     const n = wave.enemies.length;
     const hp = this.hero.pelvisPos();
@@ -85,7 +153,8 @@ export class Encounter {
       const spec = wave.enemies[k];
       let pos: Vector3;
       // один соперник — чуть дальше обычной досягаемости длинного меча
-      if (initial && n === 1) pos = new Vector3(1.3, 0, -0.2);
+      if (this.setup.endless && !initial) pos = this.entrances[k];
+      else if (initial && n === 1) pos = new Vector3(1.3, 0, -0.2);
       else if (initial) pos = new Vector3(1.7 + (k % 2) * 0.5, 0, -1.3 + k * 2.4);
       else {
         // вход с края арены напротив героя
@@ -102,6 +171,25 @@ export class Encounter {
         this.brains.set(f.id, b);
       }
     }
+    this.entrances.length = 0;
+    if (this.setup.endless) this.ensureSpareBlade();
+  }
+
+  /** Keep a usable blade and shield through the next wave. Never evict a pickup in progress. */
+  private trimLoot() {
+    const hp = this.hero.pelvisPos();
+    const available = this.sim.items
+      .filter(
+        (it) =>
+          !it.held && !it.unreachable && Math.hypot(it.cache.pos.x, it.cache.pos.z) <= this.sim.arena.radius + 0.05,
+      )
+      .sort((a, b) => a.cache.pos.distanceToSquared(hp) - b.cache.pos.distanceToSquared(hp));
+    const blade = available.find((it) => it.profile.damage === 'cut');
+    const shield = available.find((it) => it.profile.kind === 'round_shield');
+    for (let i = this.sim.items.length - 1; i >= 0; i--) {
+      const it = this.sim.items[i];
+      if (it !== blade && it !== shield) this.sim.removeLooseItem(it);
+    }
   }
 
   /** Перед физическим шагом: ИИ и координация группы. */
@@ -111,6 +199,14 @@ export class Encounter {
     // не более N одновременно подготовленных атак: разрешаем ближайшим
     const active = this.enemies.filter((e) => e.status === 'active');
     active.sort((a, b) => a.distTo(this.hero) - b.distTo(this.hero));
+    // Уже начатый замах занимает слот даже при смене ближайшей цели.
+    if (this.setup.endless && active.length > 1) {
+      const engaged = (f: Fighter) => {
+        const state = this.brains.get(f.id)?.state;
+        return state === 'windup' || state === 'attack' || f.arms.isAttacking() || f.arms.isPreparing();
+      };
+      active.sort((a, b) => Number(engaged(b)) - Number(engaged(a)));
+    }
     let slots = this.setup.maxAttackers;
     for (const e of active) {
       const br = this.brains.get(e.id);
@@ -147,7 +243,7 @@ export class Encounter {
     let enemiesAlive = this.enemies.filter((e) => e.status === 'active').length;
     const lastWave = this.waveIndex >= this.setup.waves.length - 1;
     // одновременный исход: итоги после всех контактов тика
-    if (!heroAlive && enemiesAlive === 0 && lastWave && this.lastAliveSnapshot.enemies > 0) {
+    if (!heroAlive && enemiesAlive === 0 && (lastWave || this.setup.endless) && this.lastAliveSnapshot.enemies > 0) {
       this.finish('draw', 'Оба бойца выведены из боя одновременно');
       return;
     }
@@ -156,13 +252,20 @@ export class Encounter {
       return;
     }
     if (enemiesAlive === 0) {
+      this.cleared = this.waveIndex + 1;
       if (lastWave) {
-        const last = this.enemies.map((e) => e.lastEvent).filter(Boolean).pop();
+        const last = this.enemies
+          .map((e) => e.lastEvent)
+          .filter(Boolean)
+          .pop();
         this.finish('victory', last || 'Противник выведен из боя');
         return;
       }
-      if (this.waveClearedAt < 0) this.waveClearedAt = t;
-      else if (t - this.waveClearedAt > 1.2) {
+      const first = this.waveClearedAt < 0;
+      if (first) this.waveClearedAt = t;
+      if (this.setup.endless) this.planEntrances(first);
+      if (this.setup.endless ? this.skipRequested || this.countdown <= 0 : t - this.waveClearedAt > 1.2) {
+        this.skipRequested = false;
         this.waveClearedAt = -1;
         this.spawnWave(this.waveIndex + 1, false);
         enemiesAlive = this.enemies.length;
@@ -177,12 +280,15 @@ export class Encounter {
   private resolveFinish(): void {
     for (const e of this.sim.events) {
       if (e.type !== 'hit' || e.by !== this.hero.id || !e.attackKey || e.source !== 'weapon' || e.armored) continue;
-      const foe = this.enemies.find(f => f.id === e.fighter);
+      const foe = this.enemies.find((f) => f.id === e.fighter);
       if (!foe || foe.invulnerable || foe.status !== 'active') continue;
       if (e.cut === 'sever') {
         if (this.openedBy.has(foe.id)) continue;
-        const lost = Number(!foe.limbAttached('arm', 'R')) + Number(!foe.limbAttached('arm', 'L'))
-          + Number(!foe.limbAttached('leg', 'R')) + Number(!foe.limbAttached('leg', 'L'));
+        const lost =
+          Number(!foe.limbAttached('arm', 'R')) +
+          Number(!foe.limbAttached('arm', 'L')) +
+          Number(!foe.limbAttached('leg', 'R')) +
+          Number(!foe.limbAttached('leg', 'L'));
         if (lost >= (foe.spec.resilience === 2 ? 2 : 1)) this.openedBy.set(foe.id, e.attackKey);
         continue;
       }
@@ -207,8 +313,16 @@ export class Encounter {
   private reachableBlade(f: Fighter): boolean {
     if (f.caps.move === 'none' && !reachableItem(this.sim, f, 1.0)) return false;
     if (!f.caps.freeHand && !f.caps.canDropShield) return false;
-    return this.sim.items.some((it) => !it.held && !it.removed && !it.unreachable && it.profile.damage === 'cut' &&
-      Math.hypot(it.cache.pos.x, it.cache.pos.z) <= this.sim.arena.radius + 0.05);
+    const brain = this.setup.endless ? this.brains.get(f.id) : undefined;
+    return this.sim.items.some(
+      (it) =>
+        (!brain || brain.canReach(it.id)) &&
+        !it.held &&
+        !it.removed &&
+        !it.unreachable &&
+        it.profile.damage === 'cut' &&
+        Math.hypot(it.cache.pos.x, it.cache.pos.z) <= this.sim.arena.radius + 0.05,
+    );
   }
 
   /**
@@ -248,10 +362,28 @@ export class Encounter {
   /** Состав без режущего оружия: на арене лежит запасной клинок, иначе бой зайдёт в тупик. */
   private ensureSpareBlade(): void {
     if (this.setup.practice) return;
+    if (this.setup.endless) {
+      const alive = this.sim.fighters.filter((f) => f.status === 'active');
+      if (alive.some((f) => Encounter.hasBlade(f) || this.reachableBlade(f))) return;
+      const picker = alive.find((f) => f.caps.move !== 'none' && (f.caps.freeHand || f.caps.canDropShield));
+      if (!picker) return; // true stalemate
+      const p = picker.pelvisPos();
+      const a = Math.atan2(-p.x, -p.z);
+      this.sim.spawnItem(
+        'long_sword',
+        new Vector3(p.x + Math.sin(a), 0.08, p.z + Math.cos(a)),
+        new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), Math.PI / 2),
+      );
+      return;
+    }
     const specs = [this.setup.hero, ...this.setup.waves.flatMap((w) => w.enemies)];
     const blade = (k: unknown) => k === 'long_sword' || k === 'short_sword';
     if (specs.some((sp) => blade(sp.equipment.left) || blade(sp.equipment.right))) return;
-    this.sim.spawnItem('long_sword', new Vector3(-0.2, 0.05, -2.2), new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), Math.PI / 2));
+    this.sim.spawnItem(
+      'long_sword',
+      new Vector3(-0.2, 0.05, -2.2),
+      new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), Math.PI / 2),
+    );
   }
 
   private finish(o: Outcome, line: string): void {
