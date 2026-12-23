@@ -6,6 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { ALPHABET, VERSION, type ServerMessage } from '../src/duel/Protocol';
 import type { Seat } from '../src/duel/Round';
 import { DuelRound } from '../src/duel/Round';
+import { snapshotEncoder } from '../src/duel/Wire';
 import { initPhysics } from '../src/sim/physics';
 import { parseClient } from './input';
 import { Room, type Peer } from './Room';
@@ -99,6 +100,7 @@ export async function serve(opts: {
     const limited = ++rate.count > 40;
     wss.handleUpgrade(req, socket, head, (ws) => {
       ws.on('error', () => ws.terminate());
+      const encode = snapshotEncoder();
       const peer: Peer = {
         send(msg: ServerMessage) {
           if (ws.readyState !== WebSocket.OPEN) return;
@@ -106,9 +108,9 @@ export async function serve(opts: {
             ws.terminate();
             return;
           }
-          const data = JSON.stringify(msg);
-          ws.send(data);
-          stats.tx += Buffer.byteLength(data);
+          const data = msg.t === 'snapshot' ? encode(msg) : Buffer.from(JSON.stringify(msg));
+          ws.send(data, { binary: msg.t === 'snapshot' });
+          stats.tx += data.byteLength;
           stats.maxQueue = Math.max(stats.maxQueue, ws.bufferedAmount);
         },
         queued: () => ws.bufferedAmount,

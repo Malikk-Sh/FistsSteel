@@ -3,6 +3,7 @@ import { chromium } from 'playwright';
 import { strict as assert } from 'node:assert';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { serve } from '../../server/server.ts';
+import { wireScript } from './wire.mjs';
 const host = process.env.DUEL_TEST_HOST || '127.0.0.1';
 const app = await serve({ host, port: 0 });
 const base = 'http://' + host + ':' + app.http.address().port;
@@ -34,6 +35,7 @@ async function client(id) {
     errors.push(e.message);
     console.log('error', id, e.message.slice(0, 200));
   });
+  await page.addInitScript(wireScript);
   await page.addInitScript(() => {
     const key = 'inertsiya-klinka.save.v1';
     if (!localStorage.getItem(key))
@@ -49,8 +51,9 @@ async function client(id) {
     window.WebSocket = class extends WS {
       constructor(...args) {
         super(...args);
+        const decode = window.Wire.snapshotDecoder();
         this.addEventListener('message', (e) => {
-          const m = JSON.parse(e.data);
+          const m = typeof e.data === 'string' ? JSON.parse(e.data) : decode(e.data);
           if (m.t === 'state') window.st = m.state;
           if (m.t !== 'snapshot') return;
           for (const ev of m.events) window.receipts.push([m.round, ev.id, ev.data.type]);

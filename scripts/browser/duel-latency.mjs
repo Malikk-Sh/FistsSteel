@@ -4,6 +4,8 @@ import { chromium } from 'playwright';
 import { WebSocket, WebSocketServer } from 'ws';
 import { strict as assert } from 'node:assert';
 import { serve } from '../../server/server.ts';
+import { VERSION } from '../../src/duel/Protocol.ts';
+import { wireScript } from './wire.mjs';
 import { writeFileSync } from 'node:fs';
 const app = await serve({ host: '127.0.0.1', port: 0 });
 const base = 'http://127.0.0.1:' + app.http.address().port;
@@ -20,14 +22,14 @@ relay.on('connection', (client) => {
   let seed = 5;
   function route(from, to) {
     let last = 0;
-    from.on('message', (data) => {
+    from.on('message', (data, binary) => {
       seed = (1664525 * seed + 1013904223) >>> 0;
       const latency = delay === 'jitter' ? 18 + (44 * seed) / 4294967296 : delay / 2;
       const now = performance.now();
       last = Math.max(last, now + latency);
       setTimeout(
         () => {
-          if (to.readyState === 1) to.send(data.toString());
+          if (to.readyState === 1) to.send(data, { binary });
         },
         Math.ceil(last - now),
       );
@@ -47,6 +49,7 @@ try {
     const p = await browser.newPage({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
     const errors = [];
     p.on('pageerror', (e) => errors.push(e.message));
+    await p.addInitScript(wireScript);
     await p.addInitScript((url) => {
       localStorage.setItem(
         'inertsiya-klinka.save.v1',
@@ -59,10 +62,11 @@ try {
       window.WebSocket = class extends native {
         constructor() {
           super(url);
+          this.decode = window.Wire.snapshotDecoder();
         }
         set onmessage(handler) {
           super.onmessage = (e) => {
-            const m = JSON.parse(e.data),
+            const m = typeof e.data === 'string' ? JSON.parse(e.data) : this.decode(e.data),
               now = performance.now();
             if (m.t === 'pong' && lastPing !== m.timestamp) {
               ping.push(now - m.timestamp);
@@ -94,8 +98,9 @@ try {
     await click('Создать комнату');
     const code = await p.locator('.room-code').textContent();
     const bot = new WebSocket(base.replace('http:', 'ws:') + '/duel', { origin: base });
-    bot.on('open', () => bot.send(JSON.stringify({ t: 'enter', code, version: 1 })));
-    bot.on('message', (raw) => {
+    bot.on('open', () => bot.send(JSON.stringify({ t: 'enter', code, version: VERSION })));
+    bot.on('message', (raw, binary) => {
+      if (binary) return;
       const m = JSON.parse(raw);
       if (m.t === 'seat') bot.send(JSON.stringify({ t: 'ready', round: 0, epoch: 0, hand: 'right' }));
       if (m.t === 'state' && m.state.phase === 'loading')

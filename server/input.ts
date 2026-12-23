@@ -74,8 +74,24 @@ export function parseClient(text: string): ClientMessage | null {
   return m as ClientMessage;
 }
 
+// Frames allowed to wait in the queue to ride out network jitter.
+const SLACK = 2;
+const turns = (a: number, b: number, c: number) => (b - a) * (c - b) < 0 && Math.min(Math.abs(b - a), Math.abs(c - b)) > 0.05;
+
+// Can frame a be folded into the following frame b without losing anything a player meant?
+function redundant(prev: IntentFrame | undefined, a: IntentFrame, b: IntentFrame) {
+  if (a.k || a.p || a.u || a.d) return false; // one-shot commands
+  if (a.r !== b.r || a.q !== b.q || a.m > 0 !== b.m > 0 || (a.ax === undefined) !== (b.ax === undefined)) return false;
+  // Keep the far point of a swing or a step reversal.
+  if (a.ax !== undefined && prev?.ax !== undefined)
+    if (turns(prev.ax, a.ax, b.ax!) || turns(prev.ay!, a.ay!, b.ay!)) return false;
+  return !prev || !(turns(prev.x * prev.m, a.x * a.m, b.x * b.m) || turns(prev.z * prev.m, a.z * a.m, b.z * b.m));
+}
+
 // Reliable, in-order WebSocket. A short FIFO preserves reversals and down/up
-// between physics ticks. Overload is rejected before accepting another command.
+// between physics ticks. A backlog left by a network stall is thinned out, because
+// frames arrive as fast as they are consumed and it would otherwise never drain.
+// Overload is rejected before accepting another command.
 export class InputStream {
   ack = 0;
   private last = 0;
@@ -85,8 +101,24 @@ export class InputStream {
   get pending() {
     return this.queue.length;
   }
+  private thin() {
+    for (let i = 0; i + 1 < this.queue.length; i++) {
+      const a = this.queue[i].frame,
+        b = this.queue[i + 1].frame;
+      if (!redundant(i ? this.queue[i - 1].frame : this.held, a, b)) continue;
+      // Finger travel is relative, so it is added up rather than dropped.
+      if (a.dx !== undefined) {
+        const sum = (x = 0, y = 0) => Math.max(-4, Math.min(4, x + y));
+        this.queue[i + 1].frame = { ...b, dx: sum(a.dx, b.dx), dy: sum(a.dy, b.dy), sn: Math.min(1, a.sn! + (b.sn ?? 0)) };
+      }
+      this.queue.splice(i, 1);
+      return;
+    }
+  }
   accept(seq: number, frame: IntentFrame, now: number) {
-    if (seq <= this.last || this.queue.length >= 12) return false;
+    if (seq <= this.last) return false;
+    if (this.queue.length >= 12) this.thin();
+    if (this.queue.length >= 12) return false;
     this.queue.push({ seq, frame });
     this.last = seq;
     this.at = now;
@@ -98,6 +130,7 @@ export class InputStream {
       this.held = undefined;
       return;
     }
+    if (this.queue.length > SLACK) this.thin();
     const next = this.queue.shift();
     if (!next) return this.held;
     this.ack = next.seq;
