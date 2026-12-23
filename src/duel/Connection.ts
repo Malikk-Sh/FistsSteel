@@ -1,6 +1,7 @@
 import { VERSION, readMessage, type ClientMessage, type ServerMessage } from './Protocol';
 import type { IntentFrame } from '../sim/fighter/Intent';
 import type { State } from './Protocol';
+import { snapshotDecoder } from './Wire';
 
 // Only a deployment may configure the endpoint. Invitations contain no server or session key.
 export function endpoint(): string | null {
@@ -70,13 +71,15 @@ export class Connection {
   private connect() {
     this.since = this.last = performance.now();
     const ws = (this.socket = new WebSocket(this.url));
+    ws.binaryType = 'arraybuffer';
+    const decode = snapshotDecoder();
     ws.onopen = () => {
       if (ws === this.socket) this.send({ t: 'enter', version: VERSION, code: this.code || undefined, key: this.key });
     };
     ws.onmessage = (e) => {
       if (ws !== this.socket) return;
       this.last = performance.now();
-      const m = readMessage(e.data);
+      const m = typeof e.data === 'string' ? readMessage(e.data) : decode(e.data);
       if (m.t === 'pong') {
         this.ping = Math.round(this.last - m.timestamp);
         return;

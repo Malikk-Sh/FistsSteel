@@ -3,17 +3,39 @@ import { BodyCache } from '../sim/physics';
 import type { SimEvent, Simulation } from '../sim/Simulation';
 import type { Snapshot } from './Snapshot';
 
+const TICK_MS = 1000 / 60;
+const STEP_MS = 2 * TICK_MS; // one snapshot interval
+const MAX_LATE_MS = 40; // most extra view delay spent on hiding network jitter
+
 // A render-only mirror. No simulation steps, impulses or combat queries on the client.
 // Existing views interpolate prevPos/pos and prevRot/rot, including weapons and grip IK.
 export class Projection {
   private at = 0;
   private span = 0;
   private tick = -1;
+  // Arrival time minus server time on the fastest recent path, and the cushion above it.
+  private base = 0;
+  private cushion = 0;
   lastEvent = 0;
   ack = 0;
   constructor(readonly sim: Simulation) {}
   alpha(now: number) {
     return this.span ? Math.min(1, Math.max(0, (now - this.at) / this.span)) : 1;
+  }
+  // Aim each new pose at a time derived from the server tick, not from its arrival, so that
+  // an early or late packet does not change the speed of motion on screen.
+  private duration(tick: number, now: number, snap: boolean) {
+    const server = tick * TICK_MS;
+    const offset = now - server;
+    // A first pose, a full resync or the pause of a countdown starts a new clock.
+    if (snap || offset - this.base > 250) {
+      this.base = offset;
+      this.cushion = 0;
+      return snap ? 0 : STEP_MS;
+    }
+    this.base = Math.max(Math.min(offset, this.base + 0.5), offset - MAX_LATE_MS);
+    this.cushion = Math.max(offset - this.base, this.cushion * 0.99);
+    return server + this.base + STEP_MS + this.cushion - now;
   }
   apply(s: Snapshot, now: number, events: (batch: SimEvent[]) => void, restore: (e: SimEvent) => void) {
     if (s.tick < this.tick || (s.tick === this.tick && !s.marks)) return;
@@ -21,7 +43,7 @@ export class Projection {
     const delta = s.tick - this.tick;
     const snap = this.tick < 0 || delta > 5 || !!s.marks;
     const prevAlpha = this.alpha(now);
-    this.span = snap ? 0 : Math.min(34, (delta * 1000) / 60);
+    this.span = this.duration(s.tick, now, snap);
     this.tick = sim.tickCount = s.tick;
     sim.time = s.tick / 60;
     this.at = now;

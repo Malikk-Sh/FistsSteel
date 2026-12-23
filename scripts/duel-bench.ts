@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { serve } from '../server/server';
 import { VERSION, type ClientMessage, type ServerMessage, type State } from '../src/duel/Protocol';
 import type { Snapshot } from '../src/duel/Snapshot';
+import { snapshotDecoder } from '../src/duel/Wire';
 import type { IntentFrame } from '../src/sim/fighter/Intent';
 
 const costs: number[] = [],
@@ -37,10 +38,11 @@ class Phone {
   frame?: Snapshot;
   seq = 0;
   events: number[] = [];
+  private decode = snapshotDecoder();
   constructor(code?: string) {
     this.socket.on('open', () => this.send({ t: 'enter', code, version: VERSION }));
-    this.socket.on('message', (raw) => {
-      const m: ServerMessage = JSON.parse(raw.toString());
+    this.socket.on('message', (raw: Buffer, binary) => {
+      const m: ServerMessage = binary ? this.decode(new Uint8Array(raw).buffer) : JSON.parse(raw.toString());
       if (m.t === 'error') throw Error(m.message);
       if (m.t === 'seat') this.code = m.code;
       if (m.t === 'state') {

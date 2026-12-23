@@ -4,7 +4,7 @@ import type { IntentFrame } from '../sim/fighter/Intent';
 import type { Hand, Pair, Seat, Winner } from './Round';
 import type { Snapshot } from './Snapshot';
 
-export const VERSION = 1;
+export const VERSION = 2;
 export const ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 export const validCode = (s: string) => s.length === 6 && [...s].every((c) => ALPHABET.includes(c));
 export type Phase = 'lobby' | 'loading' | 'countdown' | 'fight' | 'break' | 'drawOffer' | 'final' | 'lost' | 'closed';
@@ -45,8 +45,9 @@ export type ClientMessage =
     ));
 
 // Encode Three vectors as their public components. Never revive arbitrary objects on the server.
+export const revive = (_: string, v: any) =>
+  v && typeof v.x === 'number' && typeof v.y === 'number' && typeof v.z === 'number' ? new Vector3(v.x, v.y, v.z) : v;
+// Text control messages. Snapshots are binary, see Wire.ts.
 export function readMessage(json: string): ServerMessage {
-  return JSON.parse(json, (_, v) =>
-    v && typeof v.x === 'number' && typeof v.y === 'number' && typeof v.z === 'number' ? new Vector3(v.x, v.y, v.z) : v,
-  );
+  return JSON.parse(json, revive);
 }

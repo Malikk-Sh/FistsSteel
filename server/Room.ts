@@ -13,7 +13,8 @@ const seats = [0, 1] as const;
 const both = (p: Pair<boolean>) => p[0] && p[1];
 const other = (i: Seat) => (i === 0 ? 1 : 0);
 const GRACE = 15000;
-const MAX_QUEUE = 24000;
+// About a dozen binary snapshots, i.e. ~400 ms of backlog.
+const MAX_QUEUE = 8000;
 
 // No timers or socket listeners per world. The server advances all rooms from one monotonic clock.
 export class Room {
