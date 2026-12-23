@@ -1,5 +1,6 @@
 import { beforeAll, expect, it } from 'vitest';
 import { InputStream } from '../server/input';
+import { Projection } from '../src/duel/Projection';
 import { readMessage } from '../src/duel/Protocol';
 import { DuelRound } from '../src/duel/Round';
 import { capture, type Snapshot } from '../src/duel/Snapshot';
@@ -56,4 +57,33 @@ it('drains a backlog left by a stall without losing actions, reversals or finger
   expect(got.map((f) => f.ax)).toContain(0.9);
   expect(got.reduce((a, f) => a + (f.dx ?? 0), 0)).toBeCloseTo(0.8);
   expect(s.ack).toBe(sent.length);
+});
+
+it('plays jittery snapshots at a steady speed', () => {
+  const server = new DuelRound(['right', 'right'], false),
+    client = new DuelRound(['right', 'right'], false);
+  try {
+    const base = capture(server.sim, 1, 1, [0, 0], 0);
+    const view = new Projection(client.sim);
+    const body = Object.values(client.sim.fighters[0].rag.seg)[0].cache;
+    const late = [0, 30, 5, 28, 0, 22, 10, 30];
+    let n = 0,
+      prev = 0,
+      frozen = 0;
+    for (let now = 0; now < 3000; now += 1000 / 60) {
+      while ((n * 1000) / 30 + late[n % late.length] <= now) {
+        const pose = base.pose.slice();
+        pose[0] = n * 33; // 1 m/s along x
+        view.apply({ ...base, tick: 2 * (n + 1), pose, events: [] }, (n * 1000) / 30 + late[n % late.length], () => {}, () => {});
+        n++;
+      }
+      const x = body.prevPos.x + (body.pos.x - body.prevPos.x) * view.alpha(now);
+      if (now > 1000 && x - prev < 0.008) frozen++;
+      prev = x;
+    }
+    expect(frozen).toBe(0);
+  } finally {
+    server.dispose();
+    client.dispose();
+  }
 });
