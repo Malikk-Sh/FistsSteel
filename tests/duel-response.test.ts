@@ -1,5 +1,6 @@
-import { beforeAll, expect, it } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 import { Quaternion } from 'three';
+import { DuelWarmup } from '../server/DuelWarmup';
 import { InputStream } from '../server/input';
 import { DuelRound } from '../src/duel/Round';
 import { BladeLead, weaponRotation } from '../src/render/BladeLead';
@@ -11,6 +12,31 @@ beforeAll(async () => { await initPhysics(); });
 const idle = { x: 0, z: 0, m: 0 };
 const walk = { x: 1, z: 0, m: 1 };
 const stick = (ax: number) => ({ ...idle, ax, ay: 0, q: 1 });
+
+it('paces idle warmup, never catches up and frees the world at the hard limit or on early exit', () => {
+  const step = vi.spyOn(DuelRound.prototype, 'step').mockReturnValue(null);
+  const dispose = vi.spyOn(DuelRound.prototype, 'dispose');
+  const warm = new DuelWarmup();
+  try {
+    expect(step).toHaveBeenCalledTimes(96);
+    warm.idle(1);
+    warm.idle(10);
+    warm.idle(5000);
+    expect(step).toHaveBeenCalledTimes(98);
+    for (let i = 1; i <= 300; i++) warm.idle(5000 + 50 * i);
+    expect(step).toHaveBeenCalledTimes(96 + 256);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    const early = new DuelWarmup();
+    early.dispose();
+    early.idle(1000);
+    early.dispose();
+    expect(step).toHaveBeenCalledTimes(96 + 256 + 96);
+    expect(dispose).toHaveBeenCalledTimes(2);
+  } finally {
+    warm.dispose();
+    vi.restoreAllMocks();
+  }
+});
 
 it('consumes the newest compatible axis in the same tick, preserving press, turn, parry and release', () => {
   const stream = new InputStream();

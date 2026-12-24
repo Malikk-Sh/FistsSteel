@@ -5,9 +5,9 @@ import { extname, resolve, sep } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { ALPHABET, VERSION, type ServerMessage } from '../src/duel/Protocol';
 import type { Seat } from '../src/duel/Round';
-import { DuelRound } from '../src/duel/Round';
 import { snapshotEncoder } from '../src/duel/Wire';
 import { initPhysics } from '../src/sim/physics';
+import { DuelWarmup } from './DuelWarmup';
 import { parseClient } from './input';
 import { Room, type Peer } from './Room';
 
@@ -33,19 +33,7 @@ export async function serve(opts: {
   measure?: (cost: number, late: number) => void;
 }) {
   await initPhysics();
-  // Compile Rapier's lazy paths before the first two players see the countdown.
-  const warm = new DuelRound(['right', 'right'], false);
-  try {
-    for (let i = 0; i < 96 && warm.winner === null; i++) {
-      const ax = Math.sin(i * 0.32) * 0.92;
-      warm.step([
-        { x: 1, z: 0, m: i < 32 ? 0.85 : 0, ax, ay: 0.2, q: 1 },
-        { x: -1, z: 0, m: 0, p: i === 29 ? 1 : undefined },
-      ]);
-    }
-  } finally {
-    warm.dispose();
-  }
+  const warm = new DuelWarmup();
   const rooms = new Map<string, Room>();
   const limit = opts.maxRooms ?? 8;
   const stats = { rx: 0, tx: 0, maxQueue: 0, connections: 0 };
@@ -176,7 +164,11 @@ export async function serve(opts: {
           seat = result;
           life.entered = true;
         } else if (!room || seat === undefined || m.t === 'enter') reject('Сначала войдите в комнату');
-        else room.receive(seat, peer, m, t);
+        else {
+          // A player can start immediately, even during the first seconds of uptime.
+          if (m.t === 'ready') warm.dispose();
+          room.receive(seat, peer, m, t);
+        }
       });
       ws.once('close', () => {
         health.delete(ws);
@@ -191,10 +183,14 @@ export async function serve(opts: {
       http.off('error', fail);
       ok();
     });
+  }).catch((error) => {
+    warm.dispose();
+    throw error;
   });
   let sweep = 0;
   const timer = setInterval(() => {
     const now = performance.now();
+    warm.idle(now);
     for (const [code, room] of rooms) {
       room.advance(performance.now(), opts.measure);
       if (room.state.phase === 'closed') rooms.delete(code);
@@ -217,6 +213,7 @@ export async function serve(opts: {
     wss,
     async stop() {
       clearInterval(timer);
+      warm.dispose();
       for (const r of rooms.values()) r.close('disconnect');
       rooms.clear();
       for (const ws of wss.clients) ws.terminate();
