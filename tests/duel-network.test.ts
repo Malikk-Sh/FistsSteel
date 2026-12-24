@@ -269,3 +269,32 @@ it('resumes a backed up channel with a fresh silent snapshot without stalling it
     room.close('leave');
   }
 });
+
+it('acknowledges control edges on odd ticks without flooding the peer or a busy socket', () => {
+  const { room, p, go } = pair();
+  try {
+    go(0);
+    room.advance(3017);
+    const { round, epoch } = room.state;
+    const send = (seq: number, time: number, m: number) =>
+      room.receive(0, p[0], { t: 'input', seq, round, epoch, frame: { x: 1, z: 0, m } }, time);
+    const latest = (i: Seat) => p[i].messages.at(-1) as Snapshot;
+    send(1, 3020, 1);
+    room.advance(3034);
+    expect(latest(0)).toMatchObject({ t: 'snapshot', tick: 3, ack: [1, 0] });
+    expect(latest(1).tick).toBe(2);
+    room.advance(3051);
+    send(2, 3055, 1);
+    room.advance(3067);
+    expect(latest(0).tick).toBe(4);
+    room.advance(3084);
+    p[0].wait = 1024;
+    send(3, 3090, 0);
+    room.advance(3101);
+    expect(latest(0).tick).toBe(6);
+    p[0].wait = 0;
+    room.advance(3117);
+    expect(latest(0)).toMatchObject({ tick: 8, ack: [3, 0] });
+    expect(latest(1).tick).toBe(8);
+  } finally { room.close('leave'); }
+});

@@ -14,10 +14,16 @@ export class FriendDuel {
   private readonly view: DuelUI;
   private readonly listeners = new AbortController();
   private timer = 0;
+  private trailing = 0;
   private confirmOpen = false;
   private sent = '';
   private lastSent = 0;
   private nextSample = 0;
+  private readonly sends = new Map<number, number>();
+  private ackMs = 0;
+  private rateFrom = 0;
+  private rateTick = 0;
+  private tickRate = 0;
   private scene = '';
   private readonly point = new Vector3();
   private readonly url = endpoint();
@@ -73,36 +79,86 @@ export class FriendDuel {
     this.input.enabled = false;
     this.confirmOpen = false;
     clearInterval(this.timer);
+    clearTimeout(this.trailing);
+    this.trailing = 0;
+    this.battle?.stepLead?.reset();
+    this.battle?.lead?.settle();
+    this.sends.clear();
+    this.ackMs = this.rateFrom = this.tickRate = 0;
     this.sent = '';
   }
   private enable() {
     this.input.cancelAll();
     this.input.enabled = true;
-    this.input.onDuelEdge = (move) => this.sample(!move);
+    this.input.onDuelEdge = (move) => this.sample(!move, !!move);
     this.nextSample = 0;
     this.timer = window.setInterval(() => this.sample(), 1000 / 60);
     this.sample();
   }
-  private sample(urgent = false) {
+  private sample(urgent = false, moved = false) {
     const s = this.state,
       b = this.battle;
     if (!this.input.enabled || !b || s?.phase !== 'fight' || !this.connection) return;
     // setInterval truncates 1000/60 to 16 ms. Share one clock with pointermove so that
     // continuous motion cannot outpace the 60 Hz server. Press/release always flush now.
     const now = performance.now();
-    if (!urgent && now < this.nextSample) return;
+    if (!urgent && now < this.nextSample) {
+      if (moved) {
+        // Reflect both sticks in the HUD now. The network sample still drains
+        // finger travel and one-shots exactly once, at the next send slot.
+        this.input.flushAll();
+        if (!this.trailing) this.trailing = window.setTimeout(() => {
+          this.trailing = 0;
+          this.sample(false, true);
+        }, Math.ceil(this.nextSample - now));
+      }
+      return;
+    }
+    if (this.trailing) {
+      clearTimeout(this.trailing);
+      this.trailing = 0;
+    }
     const frame = b.sampleDuel();
     // Only the axes and touch sequence persist. Finger velocity decays on every read,
     // including while stationary. Never enqueue those tiny changes as extra physics ticks.
     const { x, z, m, ax, ay, q, r } = frame;
     const signature = JSON.stringify([m && x, m && z, m, ax, ay, q, r]);
     const edge = frame.k || frame.p || frame.d || frame.u || frame.dx || frame.dy;
-    if (!edge && signature === this.sent && now - this.lastSent < 80) return;
-    this.nextSample = urgent ? now + 12 : Math.max(now + 12, this.nextSample + 1000 / 60);
+    const changed = edge || signature !== this.sent;
+    if (!changed && now - this.lastSent < 80) return;
+    // A keepalive must not force the next real motion to wait a full tick.
+    if (changed) this.nextSample = urgent ? now + 12 : Math.max(now + 12, this.nextSample + 1000 / 60);
     this.sent = signature;
     this.lastSent = now;
     const seq = this.connection.input(s, frame);
-    if (seq) b.lead?.sample(b.hero, frame, seq, now);
+    if (seq) {
+      b.lead?.sample(b.hero, frame, seq, now);
+      b.stepLead?.sample(frame, seq, now);
+      this.sends.set(seq, now);
+      this.sends.delete(seq - 64);
+    }
+  }
+  // Time to the first snapshot covering the oldest outstanding command.
+  // Includes network and server queue, excludes interpolation and display.
+  private measure(tick: number, ack: number) {
+    const now = performance.now();
+    let first: number | undefined;
+    for (const [seq, at] of this.sends) {
+      if (seq > ack) break;
+      first ??= at;
+      this.sends.delete(seq);
+    }
+    if (first !== undefined) this.ackMs = Math.round(now - first);
+    if (!this.rateFrom || now - this.rateFrom >= 1500) {
+      if (this.rateFrom) this.tickRate = Math.round((tick - this.rateTick) * 1000 / (now - this.rateFrom));
+      this.rateTick = tick;
+      this.rateFrom = now;
+    }
+  }
+  diagnostics() {
+    if (this.state?.phase !== 'fight') return '';
+    const ping = this.connection?.ping || '…';
+    return `\nпинг ${ping} мс  ввод ${this.ackMs || '…'} мс  физика ${this.tickRate || '…'} Гц`;
   }
   private receive(m: ServerMessage) {
     const link = this.connection!;
@@ -128,7 +184,6 @@ export class FriendDuel {
           this.battle.hud.setVisible(s.phase === 'fight');
         }
         if (s.phase === 'fight') this.enable();
-        else this.battle?.lead?.settle();
         this.view.show(s, this.me, link.code);
         break;
       }
@@ -136,6 +191,7 @@ export class FriendDuel {
         const s = this.state,
           b = this.battle;
         if (!s || !b || m.epoch !== s.epoch || m.round !== s.round) return;
+        if (s.phase === 'fight') this.measure(m.tick, m.ack[this.me]);
         b.receiveDuel(m);
         if (m.marks && s.phase === 'loading') {
           // Compile/draw this specific scene before acknowledging the load barrier.
@@ -156,7 +212,8 @@ export class FriendDuel {
       b = this.battle;
     if (!s || !b) return;
     if (this.view.tag.isConnected) {
-      const xy = b.renderer.rig.project(b.hero.rag.seg.head.cache.pos, this.point);
+      const head = b.renderer.fighterView(b.hero.id)?.segs.get('head')?.group.position;
+      const xy = b.renderer.rig.project(head ?? b.hero.rag.seg.head.cache.pos, this.point);
       this.view.tag.style.transform =
         'translate(' +
         Math.round(innerWidth * xy.x) +

@@ -888,7 +888,7 @@ export class FighterView {
     }
   }
 
-  sync(alpha: number, dt: number): void {
+  sync(alpha: number, dt: number, localStep?: THREE.Vector3): void {
     const f = this.fighter;
     for (const id of SEG_IDS) {
       const sv = this.segs.get(id)!;
@@ -975,6 +975,13 @@ export class FighterView {
     const s = 0.9 + Math.min(h, 1.2) * 0.25;
     this.shadowBlob.scale.set(s, s, s);
     (this.shadowBlob.material as THREE.MeshBasicMaterial).opacity = 0.45 * Math.max(0.3, 1 - Math.max(0, h - 1) * 0.6);
+    // Apply after grip IK, in the same space as the rendered weapon. Loose
+    // limbs and pieces stay where the server placed them.
+    if (localStep) {
+      for (const [id, sv] of this.segs) if (f.rag.seg[id].attached) sv.group.position.add(localStep);
+      this.shadowBlob.position.add(localStep);
+      this.facing?.position.add(localStep);
+    }
   }
 
   dispose(): void {

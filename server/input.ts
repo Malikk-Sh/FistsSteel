@@ -74,18 +74,27 @@ export function parseClient(text: string): ClientMessage | null {
   return m as ClientMessage;
 }
 
-// Frames allowed to wait in the queue to ride out network jitter.
-const SLACK = 2;
 const turns = (a: number, b: number, c: number) => (b - a) * (c - b) < 0 && Math.min(Math.abs(b - a), Math.abs(c - b)) > 0.05;
+
+function changed(old: IntentFrame | undefined, f: IntentFrame) {
+  return !!(f.k || f.p || f.u || f.d || f.dx || f.dy) || f.m !== (old?.m ?? 0) ||
+    (f.m > 0 && (f.x !== old?.x || f.z !== old?.z)) || f.ax !== old?.ax || f.ay !== old?.ay ||
+    f.r !== old?.r || f.q !== old?.q;
+}
 
 // Can frame a be folded into the following frame b without losing anything a player meant?
 function redundant(prev: IntentFrame | undefined, a: IntentFrame, b: IntentFrame) {
   if (a.k || a.p || a.u || a.d) return false; // one-shot commands
+  if (!changed(prev, a)) return true; // keepalive ahead of a press or release
   if (a.r !== b.r || a.q !== b.q || a.m > 0 !== b.m > 0 || (a.ax === undefined) !== (b.ax === undefined)) return false;
+  // The first pose of a touch anchors the sword. Folding it into the first
+  // swipe would turn the swipe into a stationary press.
+  if (a.ax !== undefined && (prev?.ax === undefined || prev.q !== a.q)) return false;
   // Keep the far point of a swing or a step reversal.
   if (a.ax !== undefined && prev?.ax !== undefined)
     if (turns(prev.ax, a.ax, b.ax!) || turns(prev.ay!, a.ay!, b.ay!)) return false;
-  return !prev || !(turns(prev.x * prev.m, a.x * a.m, b.x * b.m) || turns(prev.z * prev.m, a.z * a.m, b.z * b.m));
+  return !(turns(prev ? prev.x * prev.m : 0, a.x * a.m, b.x * b.m) ||
+    turns(prev ? prev.z * prev.m : 0, a.z * a.m, b.z * b.m));
 }
 
 // Reliable, in-order WebSocket. A short FIFO preserves reversals and down/up
@@ -94,6 +103,8 @@ function redundant(prev: IntentFrame | undefined, a: IntentFrame, b: IntentFrame
 // Overload is rejected before accepting another command.
 export class InputStream {
   ack = 0;
+  urgent = false;
+  private lastChange = -Infinity;
   private last = 0;
   private at = -Infinity;
   private held?: IntentFrame;
@@ -109,14 +120,24 @@ export class InputStream {
       // Finger travel is relative, so it is added up rather than dropped.
       if (a.dx !== undefined) {
         const sum = (x = 0, y = 0) => Math.max(-4, Math.min(4, x + y));
-        this.queue[i + 1].frame = { ...b, dx: sum(a.dx, b.dx), dy: sum(a.dy, b.dy), sn: Math.min(1, a.sn! + (b.sn ?? 0)) };
+        this.queue[i + 1].frame = {
+          ...b, dx: sum(a.dx, b.dx), dy: sum(a.dy, b.dy), sn: Math.min(1, a.sn! + (b.sn ?? 0)),
+          sp: Math.max(a.sp ?? 0, b.sp ?? 0),
+        };
       }
       this.queue.splice(i, 1);
-      return;
+      return true;
     }
+    return false;
+  }
+  private expire(now: number) {
+    if (now - this.at <= 250) return;
+    this.queue.length = 0;
+    this.held = undefined;
   }
   accept(seq: number, frame: IntentFrame, now: number) {
     if (seq <= this.last) return false;
+    this.expire(now);
     if (this.queue.length >= 12) this.thin();
     if (this.queue.length >= 12) return false;
     this.queue.push({ seq, frame });
@@ -125,16 +146,26 @@ export class InputStream {
     return true;
   }
   consume(now: number) {
-    if (now - this.at > 250) {
-      this.queue.length = 0;
-      this.held = undefined;
-      return;
-    }
-    if (this.queue.length > SLACK) this.thin();
+    this.urgent = false;
+    this.expire(now);
+    // At 60 commands/s even a two-frame queue can stay a tick behind forever.
+    // Only collapse compatible axes; the queue is bounded to 12 entries.
+    while (this.queue.length > 1 && this.thin()) { /* drain redundant samples */ }
     const next = this.queue.shift();
     if (!next) return this.held;
     this.ack = next.seq;
-    const { x, z, m, ax, ay, q, r } = next.frame;
+    const old = this.held;
+    const { x, z, m, ax, ay, q, r, k, p, u, d } = next.frame;
+    if (changed(old, next.frame)) {
+      // Prioritize starts, stops, large reversals and actions. A continuous
+      // stream of small adjustments should not double snapshot traffic.
+      this.urgent = !!(k || p || u || d) || now - this.lastChange > 50 ||
+        (m > 0) !== ((old?.m ?? 0) > 0) || q !== old?.q || r !== old?.r ||
+        (ax === undefined) !== (old?.ax === undefined) ||
+        (ax ?? 0) * (old?.ax ?? 0) + (ay ?? 0) * (old?.ay ?? 0) < -0.15 ||
+        (m > 0 && !!old?.m && x * old.x + z * old.z < -0.15);
+      this.lastChange = now;
+    }
     this.held = { x, z, m, ax, ay, q, r };
     return next.frame;
   }

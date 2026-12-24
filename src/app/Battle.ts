@@ -1,4 +1,5 @@
 import { BladeLead } from '../render/BladeLead';
+import { StepLead } from '../render/StepLead';
 import * as THREE from 'three';
 import { Projection } from '../duel/Projection';
 import type { Snapshot } from '../duel/Snapshot';
@@ -53,6 +54,8 @@ export class Battle {
   sim!: Simulation;
   projection?: Projection;
   lead?: BladeLead;
+  stepLead?: StepLead;
+  private lastSnapshot = -Infinity;
   enc!: Encounter;
   readonly moment = new Moment();
   private readonly clock = new BattleClock();
@@ -140,6 +143,7 @@ export class Battle {
       if (this.cfg.duel.seat === 1) [this.enc.hero, this.enc.enemies[0]] = [this.enc.enemies[0], this.enc.hero];
       this.projection = new Projection(this.sim);
       this.lead = new BladeLead();
+      this.stepLead = new StepLead();
       this.hud.duel();
     } else this.enc.start();
     this.hero.followNearest = true;
@@ -318,8 +322,13 @@ export class Battle {
 
   receiveDuel(s:Snapshot) {
     if (!this.projection || !this.cfg.duel) return;
+    this.lastSnapshot = performance.now();
+    if (s.marks || s.tick - this.sim.tickCount > 5) {
+      this.stepLead?.reset();
+      this.lead?.settle();
+    }
     this.projection.ack=s.ack[this.cfg.duel.seat];
-    this.projection.apply(s,performance.now(),batch=>this.handleEvents(batch),e=>{
+    this.projection.apply(s,this.lastSnapshot,batch=>this.handleEvents(batch),e=>{
       if (e.type!=='hit' && e.type!=='sever') return;
       const view=this.renderer.fighterView(e.fighter);
       if (e.type==='hit' && e.mark && (e.cut==='mark'||e.cut==='deep')) view?.addMark(e.seg,e.mark,e.cut,e.armored);
@@ -384,6 +393,8 @@ export class Battle {
     const heroId = this.enc.hero.id;
     const { main, wound } = impactOf(events, heroId);
     if (this.lead && events.some(e=>e.type==='clash'||e.type==='hit'||e.type==='disarm')) this.lead.settle();
+    if (this.stepLead && events.some(e => (e.type === 'hit' || e.type === 'sever') && e.fighter === heroId))
+      this.stepLead.reset();
     this.renderer.handleEvents(events, main?.fatal);
     this.buzz = 0;
     if (wound && this.settings.screenBlood && this.settings.hitMarks && !this.anatomy) {
@@ -571,7 +582,12 @@ export class Battle {
     }
     let sceneDt = 0;
     if (this.projection) {
-      this.lead?.update(this.hero,this.projection.ack,realDt,performance.now());
+      if (this.paused || t0 - this.lastSnapshot > 250) {
+        this.lead?.settle();
+        this.stepLead?.reset();
+      }
+      this.lead?.update(this.hero,this.projection.ack,realDt,t0);
+      this.stepLead?.update(this.hero,this.projection.ack,realDt,t0);
       this.clock.now = this.sim.time;
       sceneDt = this.paused ? 0 : Math.min(realDt,0.1);
     } else if (this.anatomy && this.anatomySteps>0) {
@@ -604,7 +620,7 @@ export class Battle {
     }
     else if (this.movement) this.movement.camera();
     else this.updateCamera(this.paused ? 0 : realDt);
-    this.renderer.render(alpha, sceneDt, this.sim.time);
+    this.renderer.render(alpha, sceneDt, this.sim.time, this.stepLead?.offset);
     if (this.settings.momentReplay && !this.anatomy && !this.movement && !this.paused && !this.stepMode && !this.outcomeNotified) {
       this.moment.capture(this.renderer.renderer.domElement,realDt,this.renderer.quality==='low');
     }

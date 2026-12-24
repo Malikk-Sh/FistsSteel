@@ -1,5 +1,5 @@
 // One rendering browser, a passive independent WebSocket peer and a FIFO delay in both directions.
-// Run with node --import tsx scripts/browser/duel-latency.mjs
+// Run with node --import tsx scripts/browser/duel-latency.mjs. Set STEPS=1 for walking starts.
 import { chromium } from 'playwright';
 import { WebSocket, WebSocketServer } from 'ws';
 import { strict as assert } from 'node:assert';
@@ -44,7 +44,7 @@ const stats = (a) => {
   return [b.length, ...[0.5, 0.95].map((k) => +(b[Math.ceil(k * b.length) - 1] ?? 0).toFixed(1))];
 };
 try {
-  for (const rtt of [20, 80, 150, 'jitter', 'control']) {
+  for (const rtt of process.env.STEPS ? [20, 80, 150, 'jitter'] : [20, 80, 150, 'jitter', 'control']) {
     delay = rtt === 'control' ? 80 : rtt;
     const p = await browser.newPage({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
     const errors = [];
@@ -87,7 +87,10 @@ try {
         send(data) {
           const m = JSON.parse(data),
             s = samples.at(-1);
-          if (m.t === 'input' && s && !s.seq && m.frame.ax * s.sign > 0.5) s.seq = m.seq;
+          if (m.t === 'input' && s && !s.seq && (s.walk ? m.frame.z * m.frame.m : m.frame.ax) * s.sign > 0.5) {
+            s.seq = m.seq;
+            s.sent = performance.now() - s.at;
+          }
           super.send(data);
         }
       };
@@ -108,6 +111,54 @@ try {
     });
     await click('Готов');
     await p.waitForFunction(() => window.__app.duel.state.phase === 'fight');
+    if (process.env.STEPS) {
+      const raw = await p.evaluate(async () => {
+        const app = window.__app, b = app.battle;
+        const pelvis = app.renderer.fighterView(b.hero.id).segs.get('pelvis').group.position;
+        const touch = (type, y) => app.surface.dispatchEvent(new PointerEvent(type, {
+          bubbles: true, pointerType: 'touch', pointerId: 7, clientX: 120, clientY: y,
+        }));
+        const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+        const track = () => {
+          const s = samples.at(-1);
+          if (s && !s.done) {
+            const dt = performance.now() - s.at;
+            const dz = (pelvis.z - s.origin) * s.sign;
+            if (!s.start && dz >= 0.02) s.start = dt;
+            if (!s.travel && dz >= 0.10) s.travel = dt;
+            if (!s.ack && s.seq && b.projection.ack >= s.seq) s.ack = dt;
+          }
+          requestAnimationFrame(track);
+        };
+        requestAnimationFrame(track);
+        await wait(1000);
+        for (let i = 0; i < 12; i++) {
+          const sign = i % 2 ? -1 : 1;
+          touch('pointerdown', 210);
+          await wait(50);
+          const s = { walk: true, at: performance.now(), origin: pelvis.z, sign };
+          samples.push(s);
+          touch('pointermove', 210 + sign * 64);
+          await wait(400);
+          touch('pointerup', 210 + sign * 64);
+          await wait(250);
+          s.done = true;
+          await wait(480);
+        }
+        return { samples, ping };
+      });
+      assert.deepEqual(errors, []);
+      const report = { rtt, ping: stats(raw.ping),
+        ...Object.fromEntries(['sent', 'ack', 'start', 'travel'].map((k) => [k, stats(raw.samples.map((s) => s[k]))])) };
+      console.log(report);
+      results.push({ report, raw });
+      if (process.env.OUT) writeFileSync(process.env.OUT, JSON.stringify(results));
+      assert.equal(report.ack[0], 12);
+      assert.equal(report.travel[0], 12);
+      bot.send(JSON.stringify({ t: 'leave' }));
+      await p.close();
+      continue;
+    }
     const raw = await p.evaluate(async (control) => {
       const app = window.__app,
         battle = app.battle,

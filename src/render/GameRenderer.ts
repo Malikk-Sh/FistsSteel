@@ -445,7 +445,7 @@ export class GameRenderer {
     if (this.renderer instanceof THREE.WebGLRenderer) this.particles.setScale(h * this.renderer.getPixelRatio() * 0.9);
   }
 
-  render(alpha: number, dt: number, simTime: number): void {
+  render(alpha: number, dt: number, simTime: number, localStep?: THREE.Vector3): void {
     this.time += dt;
     const sim = this.sim;
     if (sim) {
@@ -456,7 +456,7 @@ export class GameRenderer {
         const chest = fv.fighter.rag.seg.chest.cache.pos;
         fv.fine = this.visible.containsPoint(chest) && cam.position.distanceToSquared(chest) <
           (this.quality==='low' ? 16 : this.extreme ? 144 : 81);
-        fv.sync(alpha, dt);
+        fv.sync(alpha, dt, fv.fighter.id === this.heroId ? localStep : undefined);
         const f = fv.fighter;
         if (this.hitMarks) {
           this.wounds.track(f.id, f.pelvisPos(), f.motor.mode === 'crawl');
@@ -476,6 +476,7 @@ export class GameRenderer {
         iv.group.visible = show;
         const c = iv.item.cache;
         _p.copy(c.prevPos).lerp(c.pos, alpha);
+        if (localStep && iv.item.holder?.fighterId === this.heroId) _p.add(localStep);
         weaponRotation(iv.item, alpha, _q);
         iv.group.position.copy(_p);
         iv.group.quaternion.copy(_q);

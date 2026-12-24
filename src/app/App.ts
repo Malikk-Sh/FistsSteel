@@ -234,7 +234,8 @@ export class App {
       if (this.perfEl && this.battle) {
         const st = this.battle.frameStats();
         const bodies = this.battle.sim.pw.world.bodies.len();
-        this.perfEl.textContent = `кадр p50 ${st.p50.toFixed(1)} мс  p95 ${st.p95.toFixed(1)} мс\nтел ${bodies}  t ${this.battle.sim.time.toFixed(1)} c`;
+        this.perfEl.textContent = `кадр p50 ${st.p50.toFixed(1)} мс  p95 ${st.p95.toFixed(1)} мс\nтел ${bodies}  t ${this.battle.sim.time.toFixed(1)} c`
+          + (this.duel?.diagnostics() ?? '');
       }
     }
   }

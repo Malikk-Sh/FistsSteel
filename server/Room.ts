@@ -254,12 +254,17 @@ export class Room {
     }
   }
 
-  private snapshot(full = false) {
+  private snapshot(full = false, extra = false) {
     const s = this.state;
+    // Send control edges back on the very tick that consumes them.
+    // Impacts go to both players. Never grow a slow socket's queue for this.
+    const impact = extra && this.world!.sim.events.some(e =>
+      e.type === 'hit' || e.type === 'clash' || e.type === 'sever' || e.type === 'disarm');
     let base: ReturnType<typeof capture> | undefined;
     for (const i of seats) {
       const peer = this.peers[i];
       if (!peer) continue;
+      if (extra && ((!impact && !this.streams[i].urgent) || peer.queued() > 0)) continue;
       if (full) this.full[i] = true;
       if (peer.queued() > MAX_QUEUE) {
         // After ~200 ms catch up silently instead of playing an old burst of hits.
@@ -333,6 +338,7 @@ export class Room {
       this.steps++;
       this.events();
       if (d.sim.tickCount % 2 === 0 || winner !== null || (!this.tail && s.phase !== 'fight')) this.snapshot();
+      else if (s.phase === 'fight') this.snapshot(false, true);
       measure?.(performance.now() - begin, late);
       if (winner !== null) {
         this.score(winner, now);

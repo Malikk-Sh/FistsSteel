@@ -217,6 +217,7 @@ export class TouchControls {
     if (e.pointerType === 'mouse' && e.button === 2) {
       // правая кнопка мыши — отбив
       this.rec.push({ kind: 'parry', t: performance.now() });
+      this.onDuelEdge?.();
       e.preventDefault();
       return;
     }
