@@ -554,13 +554,19 @@ export class AIBrain {
     }
   }
 
+  canReach(id: number) {
+    return !this.unreachable.has(id);
+  }
+
   /** Ближайший доступный предмет-оружие. */
   private pickCandidate(): Item | null {
     const f = this.f;
     const p = f.pelvisPos();
     let best: Item | null = null;
     // выбитое оружие отлетает и вращается — ищем по всей арене
-    let bd = 6;
+    // A replacement blade can be on the opposite rim if only the AI has hands.
+    let bd = this.sim.arenaLoot && !this.sim.fighters.some(o=>o.status==='active' && o.caps.weaponHand)
+      ? 2 * this.sim.arena.radius + 0.2 : 6;
     for (const it of this.sim.items) {
       if (it.held || it.removed || it.profile.category !== 'weapon' || it.unreachable) continue;
       if (this.unreachable.has(it.id)) continue;
@@ -585,7 +591,10 @@ export const PICKUP_SHOW = 1.25;
 export const PICKUP_HOLD = 1.45;
 
 export function reachableItem(sim: Simulation, f: Fighter, maxDist = PICKUP_SHOW): { item: Item; hand: LimbSide } | null {
-  const hand = f.caps.freeHand;
+  // In the arena the supporting hand may leave the hilt for a real shield.
+  // Never pick a second blade, override an occupied hand or bypass armOk.
+  const shieldOnly = sim.arenaLoot && f.isHero && !!f.caps.weaponHand;
+  const hand = f.caps.freeHand ?? (shieldOnly ? f.arms.supportHand() : null);
   if (!hand) return null;
   const hp = f.rag.seg[ARM_CHAIN[hand][2]].cache.pos;
   const pp = f.pelvisPos();
@@ -593,6 +602,8 @@ export function reachableItem(sim: Simulation, f: Fighter, maxDist = PICKUP_SHOW
   let bd = maxDist;
   for (const it of sim.items) {
     if (it.held || it.removed || it.unreachable) continue;
+    if (shieldOnly && it.profile.kind !== 'round_shield') continue;
+    if (sim.arenaLoot && it.profile.category === 'shield' && (!f.isHero || f.caps.shieldHand)) continue;
     if (sim.time - it.droppedAt < 0.6 && it.lastHolderId === f.id) continue;
     const ip = it.cache.pos;
     if (Math.hypot(ip.x, ip.z) > sim.arena.radius + 0.05) continue;

@@ -1,3 +1,4 @@
+import { weaponRotation } from './BladeLead';
 import * as THREE from 'three';
 import { Simulation, SimEvent } from '../sim/Simulation';
 import { Item } from '../sim/items/Item';
@@ -195,7 +196,7 @@ export class GameRenderer {
     for (const f of sim.fighters) {
       alive.add(f.id);
       if (!this.fighters.has(f.id)) {
-        const fv = new FighterView(f, this.blobTex);
+        const fv = new FighterView(f, this.blobTex, f.isHero && f.id === this.heroId);
         fv.setHitMarks(this.hitMarks,this.detailed,this.organs);
         this.fighters.set(f.id, fv);
         this.scene.add(fv.root);
@@ -444,7 +445,7 @@ export class GameRenderer {
     if (this.renderer instanceof THREE.WebGLRenderer) this.particles.setScale(h * this.renderer.getPixelRatio() * 0.9);
   }
 
-  render(alpha: number, dt: number, simTime: number): void {
+  render(alpha: number, dt: number, simTime: number, localStep?: THREE.Vector3): void {
     this.time += dt;
     const sim = this.sim;
     if (sim) {
@@ -455,7 +456,7 @@ export class GameRenderer {
         const chest = fv.fighter.rag.seg.chest.cache.pos;
         fv.fine = this.visible.containsPoint(chest) && cam.position.distanceToSquared(chest) <
           (this.quality==='low' ? 16 : this.extreme ? 144 : 81);
-        fv.sync(alpha, dt);
+        fv.sync(alpha, dt, fv.fighter.id === this.heroId ? localStep : undefined);
         const f = fv.fighter;
         if (this.hitMarks) {
           this.wounds.track(f.id, f.pelvisPos(), f.motor.mode === 'crawl');
@@ -475,7 +476,8 @@ export class GameRenderer {
         iv.group.visible = show;
         const c = iv.item.cache;
         _p.copy(c.prevPos).lerp(c.pos, alpha);
-        _q.copy(c.prevRot).slerp(c.rot, alpha);
+        if (localStep && iv.item.holder?.fighterId === this.heroId) _p.add(localStep);
+        weaponRotation(iv.item, alpha, _q);
         iv.group.position.copy(_p);
         iv.group.quaternion.copy(_q);
         if (iv.trail) {

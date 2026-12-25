@@ -1,3 +1,4 @@
+import { weaponRotation } from './BladeLead';
 import { neck } from './model/Portrait';
 import { Palm } from './model/Hands';
 import * as THREE from 'three';
@@ -194,10 +195,11 @@ export class FighterView {
   /** Материалы заглушек срезов внутри звеньев (цвет зависит от настройки следов). */
   private readonly midCapMats: THREE.MeshStandardMaterial[] = [];
 
-  constructor(f: Fighter, blobTex: THREE.Texture) {
+  constructor(f: Fighter, blobTex: THREE.Texture, local = f.isHero) {
     this.fighter = f;
     this.idleMotion = new IdleMotion(f);
-    const palette = PALETTES[f.info.palette];
+    const base = PALETTES[f.info.palette];
+    const palette = f.spec.id === 'duel1' ? { ...base, belt: 0xb73523, accent: 0xb73523 } : base;
     const look = this.look = lookFor(f.spec.behavior, palette, f.spec.resilience);
     const capGeoCache = new Map<number, THREE.BufferGeometry>();
     for (const id of SEG_IDS) {
@@ -269,7 +271,7 @@ export class FighterView {
     this.shadowBlob.rotation.x = -Math.PI / 2;
     this.shadowBlob.renderOrder = 1;
     this.root.add(this.shadowBlob);
-    if (f.isHero) {
+    if (local) {
       // Маленькая метка курса на полу совпадает с серединой замаха.
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute([
@@ -811,7 +813,7 @@ export class FighterView {
     const chest = this.segs.get('chest')!.group;
     const c = item.cache;
     _p.copy(c.prevPos).lerp(c.pos, alpha);
-    _q.copy(c.prevRot).slerp(c.rot, alpha);
+    weaponRotation(item, alpha, _q);
     hiltAxis.set(0, 1, 0).applyQuaternion(_q);
     for (const side of [main, support]) {
       if (f.partial?.seg.endsWith(side)) continue;
@@ -886,7 +888,7 @@ export class FighterView {
     }
   }
 
-  sync(alpha: number, dt: number): void {
+  sync(alpha: number, dt: number, localStep?: THREE.Vector3): void {
     const f = this.fighter;
     for (const id of SEG_IDS) {
       const sv = this.segs.get(id)!;
@@ -973,6 +975,13 @@ export class FighterView {
     const s = 0.9 + Math.min(h, 1.2) * 0.25;
     this.shadowBlob.scale.set(s, s, s);
     (this.shadowBlob.material as THREE.MeshBasicMaterial).opacity = 0.45 * Math.max(0.3, 1 - Math.max(0, h - 1) * 0.6);
+    // Apply after grip IK, in the same space as the rendered weapon. Loose
+    // limbs and pieces stay where the server placed them.
+    if (localStep) {
+      for (const [id, sv] of this.segs) if (f.rag.seg[id].attached) sv.group.position.add(localStep);
+      this.shadowBlob.position.add(localStep);
+      this.facing?.position.add(localStep);
+    }
   }
 
   dispose(): void {

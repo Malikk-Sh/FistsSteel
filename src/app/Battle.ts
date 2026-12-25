@@ -1,4 +1,9 @@
+import { BladeLead } from '../render/BladeLead';
+import { StepLead } from '../render/StepLead';
 import * as THREE from 'three';
+import { Projection } from '../duel/Projection';
+import type { Snapshot } from '../duel/Snapshot';
+import type { Seat } from '../duel/Round';
 import { Moment } from './Moment';
 import { frameImpact, BattleClock, IMPACT, impactOf, Landings } from './Impact';
 import { Lens } from '../ui/Lens';
@@ -7,7 +12,7 @@ import { Simulation, SimEvent } from '../sim/Simulation';
 import { Encounter, EncounterSetup } from '../sim/encounter/Encounter';
 import { PICKUP_HOLD, PICKUP_SHOW, reachableItem } from '../sim/ai/AIBrain';
 import { Fighter } from '../sim/fighter/Fighter';
-import { IntentFrame, frameToIntent, intentToFrame } from '../sim/fighter/Intent';
+import { clearOneShots, IntentFrame, frameToIntent, intentToFrame } from '../sim/fighter/Intent';
 import { GameRenderer } from '../render/GameRenderer';
 import { ArenaId } from '../render/arenas';
 import { AudioSys } from '../audio/AudioSys';
@@ -15,6 +20,7 @@ import { TouchControls } from '../input/TouchControls';
 import type { InputCommand } from '../input/TwoThumb';
 import type { Movement } from '../ui/Movement';
 import type { Anatomy } from '../ui/Anatomy';
+import type { Series } from './Series';
 import { Hud } from '../ui/Hud';
 import type { Settings } from '../save/Save';
 import type { SegId } from '../sim/body/skeleton';
@@ -24,6 +30,9 @@ export interface BattleConfig {
   label: string;
   setup: EncounterSetup;
   missionId?: number;
+  duel?: { seat: Seat; reverse: boolean };
+  series?: Series;
+  offset?: number;
   training?: boolean;
 }
 
@@ -43,6 +52,10 @@ const _v = new THREE.Vector3();
 export class Battle {
   readonly cfg: BattleConfig;
   sim!: Simulation;
+  projection?: Projection;
+  lead?: BladeLead;
+  stepLead?: StepLead;
+  private lastSnapshot = -Infinity;
   enc!: Encounter;
   readonly moment = new Moment();
   private readonly clock = new BattleClock();
@@ -108,6 +121,7 @@ export class Battle {
     this.cfg = cfg;
     for (let i = 0; i < 20; i++) this.framePts.push(new THREE.Vector3());
     this.hud = new Hud(hudParent, {
+      onSkip: cfg.series ? () => { if (!this.paused && !document.hidden) this.enc.skipBreak(); } : undefined,
       onPause: () => this.hooks.onPause(this),
       onParry: (t) => this.input.pushTouch({ kind: 'parry', t }),
       onPickup: (t) => this.input.pushTouch({ kind: 'pickup', t }),
@@ -122,19 +136,26 @@ export class Battle {
   private build(): void {
     this.sim = new Simulation({ arena: { radius: ARENA_RADIUS, curbHeight: 0.5,
       surface: this.cfg.arena === 'yard' ? 'sand' : this.cfg.arena === 'foundry' ? 'metal' : 'stone' }, seed: this.cfg.setup.seed });
-    this.sim.partialCuts = this.settings.partialCuts;
+    this.sim.partialCuts = !this.cfg.duel && !this.cfg.series && this.settings.partialCuts;
     this.enc = new Encounter(this.sim, this.cfg.setup);
-    this.enc.start();
+    if (this.cfg.duel) {
+      this.enc.startDuel(this.cfg.duel.reverse);
+      if (this.cfg.duel.seat === 1) [this.enc.hero, this.enc.enemies[0]] = [this.enc.enemies[0], this.enc.hero];
+      this.projection = new Projection(this.sim);
+      this.lead = new BladeLead();
+      this.stepLead = new StepLead();
+      this.hud.duel();
+    } else this.enc.start();
     this.hero.followNearest = true;
     this.syncAttackMode();
     this.renderer.setArena(this.cfg.arena, ARENA_RADIUS);
+    this.renderer.heroId = this.enc.hero.id;
     this.renderer.attach(this.sim);
     this.audio.enter(this.cfg.arena,this.sim.fighters);
-    this.renderer.heroId = this.enc.hero.id;
     this.renderer.rig.snap(this.enc.hero.pelvisPos());
     this.updateCamera(0, true);
     this.hud.setLevel(this.cfg.label);
-    this.hud.setWaves(this.enc.totalWaves, 0);
+    this.updateScore();
     this.hud.setVisible(true);
     this.moment.clear();
     this.clock.reset();
@@ -154,6 +175,7 @@ export class Battle {
 
   /** «Повторить» / сброс обмена: полностью пересоздать мир, без накопления тел и слушателей. */
   restart(): void {
+    if (this.cfg.series || this.cfg.duel) return;
     this.input.cancelAll();
     this.audio.stopEffects();
     this.renderer.detach();
@@ -165,10 +187,12 @@ export class Battle {
     this.build();
   }
 
+  private get slowMotion(){ return !!this.cfg.series || this.settings.slowMotion; }
+
   syncEffects() {
-    this.sim.partialCuts = this.settings.partialCuts;
+    this.sim.partialCuts = !this.cfg.duel && !this.cfg.series && this.settings.partialCuts;
     if (!this.sim.partialCuts) for (const f of this.sim.fighters) f.partial = null;
-    if (!this.settings.slowMotion) this.clock.cancel();
+    if (!this.slowMotion) this.clock.cancel();
     if (!this.settings.cinematic) this.focus = null;
     const mode = [this.settings.hitMarks,this.settings.gore,this.settings.arenaBlood,this.settings.detailed,
       this.settings.organs,this.settings.quality].join('/');
@@ -184,6 +208,7 @@ export class Battle {
       this.input.cancelAll();
       this.audio.stopEffects();
       this.enc.hero.arms.clearBuffer();
+      this.hud.setPickup(null);
     }
   }
 
@@ -280,6 +305,41 @@ export class Battle {
     if (this.recording) this.recording.push(intentToFrame(it));
   }
 
+  sampleDuel(): IntentFrame {
+    this.heroIntent();
+    const it = this.hero.intent;
+    const {x,z,m,k,p,u,d,r,ax,ay,dx,dy,sn,sp,q} = intentToFrame(it);
+    clearOneShots(it);
+    const clamp = (x: number, max: number) => Math.max(-max, Math.min(max,x));
+    // Walking follows the projected right axis. The sword remains in body space.
+    const mat = this.renderer.rig.inputMatrix.elements;
+    const norm = Math.hypot(mat[0],mat[2]) || 1;
+    return {
+      x:clamp((x*mat[0]-z*mat[2])/norm,1), z:clamp((x*mat[2]+z*mat[0])/norm,1), m,
+      k,p,u,d,r,ax,ay,q,dx:dx && clamp(dx,4),dy:dy && clamp(dy,4),sn:sn && Math.min(1,sn),sp:sp && Math.min(100,sp),
+    };
+  }
+
+  receiveDuel(s:Snapshot) {
+    if (!this.projection || !this.cfg.duel) return;
+    this.lastSnapshot = performance.now();
+    if (s.marks || s.tick - this.sim.tickCount > 5) {
+      this.stepLead?.reset();
+      this.lead?.settle();
+    }
+    this.projection.ack=s.ack[this.cfg.duel.seat];
+    this.projection.apply(s,this.lastSnapshot,batch=>this.handleEvents(batch),e=>{
+      if (e.type!=='hit' && e.type!=='sever') return;
+      const view=this.renderer.fighterView(e.fighter);
+      if (e.type==='hit' && e.mark && (e.cut==='mark'||e.cut==='deep')) view?.addMark(e.seg,e.mark,e.cut,e.armored);
+      if (e.type==='sever') {
+        if(e.plane)view?.cutAngle(e.seg,e.plane);
+        if(e.crown)view?.separateCrown(e.crown,e.dir,false);
+      }
+    });
+    this.syncAttackMode();
+  }
+
   /** Один фиксированный тик игровых часов. */
   private tick(): void {
     this.heroIntent();
@@ -288,11 +348,17 @@ export class Battle {
     this.movement?.trial.beforeTick(this.enc);
     this.sim.tick();
     const wave = this.enc.waveIndex;
+    const cleared = this.enc.cleared;
     this.enc.postTick(DT);
+    if (this.enc.cleared !== cleared) this.cfg.series?.confirm(this.cfg.offset! + this.enc.cleared);
     if (wave !== this.enc.waveIndex) {
       this.contactHold = this.focus = null;
       this.clock.cancel();
       this.landings.reset();
+      if (this.cfg.series) {
+        this.moment.clear();
+        this.hudPickup=null;
+      }
       this.audio.roster(this.sim.fighters);
     }
     this.handleEvents(this.sim.events);
@@ -326,6 +392,9 @@ export class Battle {
   private handleEvents(events: SimEvent[]): void {
     const heroId = this.enc.hero.id;
     const { main, wound } = impactOf(events, heroId);
+    if (this.lead && events.some(e=>e.type==='clash'||e.type==='hit'||e.type==='disarm')) this.lead.settle();
+    if (this.stepLead && events.some(e => (e.type === 'hit' || e.type === 'sever') && e.fighter === heroId))
+      this.stepLead.reset();
     this.renderer.handleEvents(events, main?.fatal);
     this.buzz = 0;
     if (wound && this.settings.screenBlood && this.settings.hitMarks && !this.anatomy) {
@@ -336,12 +405,12 @@ export class Battle {
       const sever = e.type === 'sever';
       this.contactHold = { fighter: e.fighter, pos: e.pos.clone(), until: this.sim.time + (sever ? 2.2 : 1.3),
         piece: sever ? e.segs[0] ?? e.seg : null };
-      const running = !this.anatomy && !this.stepMode;
+      const running = !this.cfg.duel && !this.anatomy && !this.stepMode;
       if (running && this.settings.momentReplay) this.moment.mark(main);
-      const slow = this.clock.start(main, this.settings.slowMotion && running);
+      const slow = this.clock.start(main, this.slowMotion && running);
       if (slow) this.audio.slow();
       const followUp = main.fatal && this.focus && this.clock.now-this.focus.at < 0.08;
-      if (running && this.settings.cinematic && (slow || followUp || (!this.settings.slowMotion && (sever || main.fatal) && !this.focus))) {
+      if (running && this.settings.cinematic && (slow || followUp || (!this.slowMotion && (sever || main.fatal) && !this.focus))) {
         const cache = this.sim.fighterById(e.fighter)!.rag.seg[e.seg].cache;
         const local = e.pos.clone().sub(cache.pos).applyQuaternion(cache.rot.clone().invert());
         // Если бой продолжается, оставляем место для героя и следующей угрозы.
@@ -372,7 +441,7 @@ export class Battle {
           const solidCut = e.by === heroId && e.source === 'weapon' && e.cut === 'deep' && e.intensity >= 0.75
             && this.hero.intent.swordStick && !this.hero.intent.legacyStickMode
             && this.hero.weaponProfile()?.kind === 'long_sword';
-          if (solidCut) this.sim.combat.hitstopRequest = Math.max(this.sim.combat.hitstopRequest, 0.036);
+          if (solidCut && !this.cfg.duel) this.sim.combat.hitstopRequest = Math.max(this.sim.combat.hitstopRequest, 0.036);
           // звук по результату контакта кромки: след — короткий шорох, проруб — тяжёлый рубящий;
           // отделение звучит своим событием
           if (e.cut === 'sever') {
@@ -512,7 +581,16 @@ export class Battle {
       this.clock.acc = 0;
     }
     let sceneDt = 0;
-    if (this.anatomy && this.anatomySteps>0) {
+    if (this.projection) {
+      if (this.paused || t0 - this.lastSnapshot > 250) {
+        this.lead?.settle();
+        this.stepLead?.reset();
+      }
+      this.lead?.update(this.hero,this.projection.ack,realDt,t0);
+      this.stepLead?.update(this.hero,this.projection.ack,realDt,t0);
+      this.clock.now = this.sim.time;
+      sceneDt = this.paused ? 0 : Math.min(realDt,0.1);
+    } else if (this.anatomy && this.anatomySteps>0) {
       this.clock.acc = this.hitstop = 0;
       this.stepped=true;
       while (this.anatomySteps>0) { this.anatomySteps--; this.tick(); sceneDt+=DT; }
@@ -534,15 +612,15 @@ export class Battle {
     }
     // события, не доставшиеся тикам (кадр без тиков), — в распознаватель: HUD показывает пальцы сразу
     this.syncAttackMode();
-    this.input.flushAll();
-    const alpha = this.stepMode || this.stepped ? 1 : this.clock.alpha;
+    if (!this.projection) this.input.flushAll();
+    const alpha = this.projection ? this.projection.alpha(performance.now()) : this.stepMode || this.stepped ? 1 : this.clock.alpha;
     if (this.anatomy) {
       this.anatomy.frame(this.renderer, realDt);
       for (const f of this.sim.fighters) this.renderer.fighterView(f.id)?.inspectBones(this.anatomy.inspecting(f.id), this.anatomy.soft);
     }
     else if (this.movement) this.movement.camera();
     else this.updateCamera(this.paused ? 0 : realDt);
-    this.renderer.render(alpha, sceneDt, this.sim.time);
+    this.renderer.render(alpha, sceneDt, this.sim.time, this.stepLead?.offset);
     if (this.settings.momentReplay && !this.anatomy && !this.movement && !this.paused && !this.stepMode && !this.outcomeNotified) {
       this.moment.capture(this.renderer.renderer.domElement,realDt,this.renderer.quality==='low');
     }
@@ -575,15 +653,20 @@ export class Battle {
     if (this.frameTimes.length > 600) this.frameTimes.shift();
   }
 
+  private updateScore() {
+    if (this.cfg.series) this.hud.setSeries(this.enc,this.cfg.offset!,this.cfg.series.record.best);
+    else this.hud.setWaves(this.enc.totalWaves, this.enc.waveIndex);
+  }
+
   private updateHud(): void {
     const hero = this.enc.hero;
-    this.hud.setWaves(this.enc.totalWaves, this.enc.waveIndex);
+    this.updateScore();
     // контекстное действие: «Взять» при доступной рукояти, «Бросить» — удержанием
     let mode: 'take' | 'drop' | null = null;
     if (hero.status === 'active' && !this.enc.outcome) {
       // «Взять» появляется в досягаемости и держится чуть дальше: кнопка не мигает на краю, пока палец к ней идёт
       // (тянущийся боец сам делает шаг к предмету)
-      if (!hero.caps.weaponHand && hero.caps.freeHand && reachableItem(this.sim, hero, this.hudPickup === 'take' ? PICKUP_HOLD : PICKUP_SHOW)) mode = 'take';
+      if ((this.cfg.series || (!hero.caps.weaponHand && hero.caps.freeHand)) && reachableItem(this.sim, hero, this.hudPickup === 'take' ? PICKUP_HOLD : PICKUP_SHOW)) mode = 'take';
       else if (hero.caps.weaponHand || hero.caps.shieldHand) mode = 'drop';
     }
     this.hudPickup = mode;
@@ -603,6 +686,14 @@ export class Battle {
         const ex = cx + dx * k, ey = cy + dy * k;
         edges.push({ x: ex * W, y: ey * Hh, ang: Math.atan2(dy, dx) + Math.PI / 2 });
       }
+    }
+    for (const pos of this.enc.entrances) {
+      const p = this.renderer.rig.project(this.tmp.copy(pos).setY(1));
+      const sign = p.z > 1 ? -1 : 1;
+      const dx = (p.x - 0.5) * sign,
+        dy = (p.y - 0.5) * sign;
+      const k = Math.min(1, 0.46 / Math.max(0.001, Math.abs(dx)), 0.3 / Math.max(0.001, Math.abs(dy)));
+      edges.push({ x: (0.5 + dx * k) * W, y: (0.5 + dy * k) * Hh, ang: Math.atan2(dy * Hh, dx * W) + Math.PI / 2 });
     }
     this.hud.update(this.sim.time, this.input.state, this.input.rec, hero, edges);
   }

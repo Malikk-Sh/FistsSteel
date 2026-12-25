@@ -74,6 +74,14 @@ export class Simulation implements SimContext {
   readonly arena: ArenaGeom;
   readonly fighters: Fighter[] = [];
   readonly items: Item[] = [];
+  arenaLoot = false;
+
+  removeLooseItem(item: Item): void {
+    const i = this.items.indexOf(item);
+    if (i<0 || item.held || this.fighters.some(f=>f.arms.reachItem===item)) return;
+    this.items.splice(i,1);
+    item.dispose();
+  }
   readonly combat: Combat;
   readonly rng: Rng;
   readonly friendlyFire: boolean;
@@ -133,6 +141,10 @@ export class Simulation implements SimContext {
     if (i < 0) return;
     for (const s of ['L', 'R'] as LimbSide[]) if (f.hands[s]) f.releaseItem(s, this.time);
     this.fighters.splice(i, 1);
+    for (const other of this.fighters) {
+      if (other.focus===f) other.focus=null;
+      if (other.softAimTarget===f) other.softAimTarget=null;
+    }
     f.dispose();
     this.freeSlots.push(f.slot);
     this.freeSlots.sort();

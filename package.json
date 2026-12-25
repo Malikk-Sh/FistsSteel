@@ -10,14 +10,21 @@
     "preview": "vite preview --host",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "bench": "node --import tsx scripts/weight-bench.ts"
+    "bench": "node --import tsx scripts/weight-bench.ts",
+    "duel": "node --import tsx server/main.ts",
+    "test:duel": "vitest run tests/duel*.test.ts",
+    "bench:duel": "node --expose-gc --import tsx scripts/duel-bench.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",
-    "three": "^0.187.0"
+    "three": "^0.187.0",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
+    "@types/node": "^22.20.8",
     "@types/three": "^0.187.0",
+    "@types/ws": "^8.18.2",
+    "playwright": "^1.61.1",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "vite": "^7.3.8",
